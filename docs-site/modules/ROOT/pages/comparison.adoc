@@ -66,6 +66,6 @@ Source reports and attempt CSVs:
 
 * {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77.md[CPU-gated Triumph vs HotSwap report (`3f25f77`)] and {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77-attempts.csv[all 27 recorded attempts CSV].
 * {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 incremental speed report] (21-edit structural Triumph & DevTools `DEVTOOLS` / `DEVTOOLS_BOOTRUN` baselines).
-* Historical October 2026 full-Gradle-compile baselines (superseded by incremental compilation and the Groovy compiler worker) are archived under {repo-url}/verification/results/README.md[verification/results/README.md].
+* Full manifest: {repo-url}/verification/results/README.md[verification/results/README.md].
 
 Source: {repo-url}/samples/grails-scale/README.md[sample application README] and {repo-url}/verification/README.md[verification guide].

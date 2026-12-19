@@ -85,6 +85,6 @@ The architecture guard's module-list addition expands coverage; no forbidden-mec
 
 [Verification](verification/README.md) separates unit tests, engine probes, HTTP reload proofs, and four-way comparisons. HTTP proofs check changed behavior as well as PID, expected identity, and engine decisions. A successful log line with stale HTTP behavior is a failure.
 
-The [results manifest](verification/results/README.md) links the retained October four-way comparison. Its full-Gradle HotSwap/DevTools compile path isn't an IntelliJ-style incremental compile baseline. Performance evidence must keep its fixture, timing boundary, sample count, and limitations attached to the numbers.
+The [results manifest](verification/results/README.md) links the retained incremental Grails scale comparison reports and raw CSV logs. Performance evidence must keep its fixture, timing boundary, sample count, and limitations attached to the numbers.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for module-scoped checks and the regression-test bar.
