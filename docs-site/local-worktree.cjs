@@ -17,4 +17,17 @@ module.exports.register = function () {
     source.url = path.dirname(common)
     source.branches = head.slice('ref: refs/heads/'.length)
   })
+
+  this.on('contentClassified', ({ contentCatalog }) => {
+    for (const page of contentCatalog.getPages()) {
+      if (!page.src) continue
+      if (typeof page.src.fileUri === 'string' && page.src.fileUri.startsWith('file://')) {
+        delete page.src.fileUri
+      }
+      if (!page.src.editUrl || page.src.editUrl.startsWith('file://')) {
+        const startPath = page.src.origin && page.src.origin.startPath ? `${page.src.origin.startPath}/` : ''
+        page.src.editUrl = `https://github.com/triumphreload/triumph-reload/edit/1.0.x/${startPath}${page.src.path}`
+      }
+    }
+  })
 }

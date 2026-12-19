@@ -3,6 +3,7 @@ site:
   start_page: ROOT::index.adoc
 
 content:
+  edit_url: 'https://github.com/triumphreload/triumph-reload/edit/1.0.x/{path}'
   sources:
     - url: .
       branches: HEAD
