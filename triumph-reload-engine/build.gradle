@@ -2,7 +2,7 @@ dependencies {
     api project(':triumph-reload-core')
     api project(':triumph-reload-agent')
     api project(':triumph-reload-watch')
-    testImplementation 'org.apache.groovy:groovy:4.0.32'
+    testImplementation 'org.apache.groovy:groovy:6.0.1'
     testImplementation platform("org.springframework.boot:spring-boot-dependencies:${rootProject.frameworkVersions.springBoot}")
     testImplementation 'org.springframework:spring-webmvc'
     testImplementation 'com.fasterxml.jackson.core:jackson-databind'
