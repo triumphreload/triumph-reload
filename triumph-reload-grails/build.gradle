@@ -2,11 +2,11 @@ dependencies {
     api project(':triumph-reload-engine')
     implementation project(':triumph-reload-browser')
     implementation "org.ow2.asm:asm-tree:${rootProject.frameworkVersions.asm}"
+    api platform("org.apache.grails:grails-bom:${rootProject.frameworkVersions.grails}")
     api "org.apache.grails:grails-core:${rootProject.frameworkVersions.grails}"
     api 'org.springframework:spring-web'
     testImplementation "org.apache.grails:grails-core:${rootProject.frameworkVersions.grails}"
     testImplementation "org.apache.grails:grails-validation:${rootProject.frameworkVersions.grails}"
-    testImplementation platform("org.apache.grails:grails-bom:${rootProject.frameworkVersions.grails}")
     testImplementation "org.apache.grails.views:grails-web-taglib:${rootProject.frameworkVersions.grails}"
     testImplementation "org.apache.grails.data:grails-data-simple:${rootProject.frameworkVersions.grails}"
     testRuntimeOnly 'jakarta.servlet:jakarta.servlet-api'
