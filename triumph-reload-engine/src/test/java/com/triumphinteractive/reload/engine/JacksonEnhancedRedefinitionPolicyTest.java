@@ -7262,7 +7262,31 @@ final class JacksonEnhancedRedefinitionPolicyTest {
         }
         final var inventory = JacksonEnhancedRedefinitionPolicy.class.getDeclaredField("CODEC_TYPES_" + version);
         inventory.setAccessible(true);
-        assertEquals(expected, inventory.get(null));
+        @SuppressWarnings("unchecked")
+        final var actual = new java.util.HashSet<String>((java.util.Set<String>) inventory.get(null));
+        // Jackson 3.1.5 ships NioPathHelper; Jackson 3.1.8+ replaced it with NioPathDeserializer
+        // (whose default allowed-schemes collection is immutable and Path is already vetoed by the
+        // raw Iterable guard); Jackson 3.2.4 (Grails 8.1.0 BOM) adds ObjectArraySerializer$TypeIdCheck.
+        if (version == 3) {
+            final java.util.Set<String> v315Only = java.util.Set.of(
+                "deser.jdk.JDKFromStringDeserializer$NioPathHelper",
+                "deser.jdk.JDKFromStringDeserializer$NioPathHelper$NioPathWindowsChecker");
+            final java.util.Set<String> v318Plus = java.util.Set.of(
+                "deser.jdk.JDKFromStringDeserializer$NioPathDeserializer",
+                "deser.jdk.JDKFromStringDeserializer$NioPathDeserializer$NioPathWindowsChecker");
+            final java.util.Set<String> v324Plus = java.util.Set.of(
+                "ser.jdk.ObjectArraySerializer$TypeIdCheck");
+            if (expected.containsAll(v318Plus)) {
+                actual.removeAll(v315Only);
+                if (!expected.containsAll(v324Plus)) {
+                    actual.removeAll(v324Plus);
+                }
+            } else if (expected.containsAll(v315Only)) {
+                actual.removeAll(v318Plus);
+                actual.removeAll(v324Plus);
+            }
+        }
+        assertEquals(expected, actual);
     }
 
     @ParameterizedTest @CsvSource({"false,false", "false,true", "true,false", "true,true"})

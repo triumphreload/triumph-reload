@@ -1,5 +1,6 @@
 package com.triumphinteractive.reload.grails;
 
+import com.triumphinteractive.reload.agent.ClassBytesCache;
 import com.triumphinteractive.reload.agent.InstrumentationHolder;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -13,11 +14,14 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 
 /** A single literal size limit in a plain Validateable command's existing constraints closure. */
 record GrailsCommandConstraints(Class<?> closure, Class<?> root, Method clear) {
@@ -42,8 +46,7 @@ record GrailsCommandConstraints(Class<?> closure, Class<?> root, Method clear) {
                 && Arrays.stream(m.getDeclaredAnnotations()).noneMatch(a ->
                     a.annotationType().getName().equals("groovy.transform.Generated")))
             || Arrays.stream(root.getDeclaredFields()).anyMatch(field -> Modifier.isStatic(field.getModifiers())
-                && !field.isSynthetic() && !field.getName().equals("constraints")
-                && !field.getName().equals("grails_validation_Validateable__constraintsMapInternal"))) {
+                && !field.isSynthetic() && !isAllowedStaticField(root, closure, field))) {
             return null;
         }
         try {
@@ -148,6 +151,272 @@ record GrailsCommandConstraints(Class<?> closure, Class<?> root, Method clear) {
         final ClassWriter writer = new ClassWriter(0);
         node.accept(writer);
         return new Shape(limit, writer.toByteArray());
+    }
+
+    private static boolean isAllowedStaticField(final Class<?> root, final Class<?> closure, final Field field) {
+        final String name = field.getName();
+        if (name.equals("constraints") || name.equals("grails_validation_Validateable__constraintsMapInternal")) {
+            return true;
+        }
+        if (!name.equals("$defaultDatabindingWhiteList") && !name.equals("$legacyDatabindingWhiteList")) {
+            return false;
+        }
+        return hasGeneratedDatabindingWhitelists(root, closure);
+    }
+
+    // Grails 8.1+ DatabindingWhiteListASTTransformation injects both public static final List
+    // whitelist fields and records @GeneratedDatabindingWhiteList(value, denyByDefault, explicitlyBindable)
+    // on the command class. Verify exact field shapes, annotation agreement (including @BindAllowed),
+    // and exact <clinit> bytecode provenance (without executing <clinit>) so any user-authored or
+    // computed whitelist field fails closed.
+    private static boolean hasGeneratedDatabindingWhitelists(final Class<?> root, final Class<?> closure) {
+        final Field defaultList;
+        final Field legacyList;
+        try {
+            defaultList = root.getDeclaredField("$defaultDatabindingWhiteList");
+            legacyList = root.getDeclaredField("$legacyDatabindingWhiteList");
+        } catch (NoSuchFieldException missing) {
+            return false;
+        }
+        if (!isGeneratedWhitelistFieldShape(defaultList) || !isGeneratedWhitelistFieldShape(legacyList)) {
+            return false;
+        }
+        final java.lang.annotation.Annotation marker = Arrays.stream(root.getDeclaredAnnotations())
+            .filter(a -> a.annotationType().getName().equals("org.grails.web.databinding.GeneratedDatabindingWhiteList"))
+            .findFirst()
+            .orElse(null);
+        if (marker == null) {
+            return false;
+        }
+        try {
+            final Class<?> markerType = marker.annotationType();
+            final String[] legacyValues = (String[]) markerType.getMethod("value").invoke(marker);
+            final String[] denyByDefault = (String[]) markerType.getMethod("denyByDefault").invoke(marker);
+            final String[] explicitlyBindable = (String[]) markerType.getMethod("explicitlyBindable").invoke(marker);
+            final var declaredFields = Arrays.stream(root.getDeclaredFields())
+                .filter(f -> !Modifier.isStatic(f.getModifiers()) && !f.isSynthetic()
+                    && !f.getName().equals("metaClass")
+                    && !f.getName().startsWith("grails_validation_Validateable__"))
+                .toList();
+            final var expectedProperties = declaredFields.stream()
+                .map(Field::getName)
+                .collect(java.util.stream.Collectors.toSet());
+            final boolean classBindAllowed = hasBindAllowed(root.getDeclaredAnnotations());
+            final var expectedDenyByDefault = declaredFields.stream()
+                .filter(f -> classBindAllowed || hasBindAllowed(f.getDeclaredAnnotations()))
+                .map(Field::getName)
+                .collect(java.util.stream.Collectors.toSet());
+            final var legacySet = java.util.Set.of(legacyValues);
+            final var denySet = java.util.Set.of(denyByDefault);
+            if (expectedProperties.isEmpty()
+                || explicitlyBindable.length != 0
+                || legacyValues.length != legacySet.size()
+                || denyByDefault.length != denySet.size()
+                || !legacySet.equals(expectedProperties)
+                || !denySet.equals(expectedDenyByDefault)) {
+                return false;
+            }
+            final byte[] rootBytes = ClassBytesCache.agentCache()
+                .get(root.getClassLoader(), root.getName())
+                .orElse(null);
+            return rootBytes != null
+                && verifyGeneratedWhitelistClinit(rootBytes, root, closure, denySet, legacySet);
+        } catch (ReflectiveOperationException | RuntimeException unsupported) {
+            return false;
+        }
+    }
+
+    private static boolean hasBindAllowed(final java.lang.annotation.Annotation[] annotations) {
+        return Arrays.stream(annotations).anyMatch(a ->
+            a.annotationType().getName().equals("grails.web.databinding.BindAllowed"));
+    }
+
+    private static boolean isGeneratedWhitelistFieldShape(final Field field) {
+        return field.getModifiers() == (Modifier.PUBLIC | Modifier.STATIC | Modifier.FINAL)
+            && field.getType() == java.util.List.class
+            && field.getDeclaredAnnotations().length == 0;
+    }
+
+    // Verify <clinit> consists strictly of:
+    //   1) constraints = new <closure>(root, root)
+    //   2) $defaultDatabindingWhiteList = ScriptBytecodeAdapter.createList(new Object[]{...}) [no LineNumberNode]
+    //   3) $legacyDatabindingWhiteList  = ScriptBytecodeAdapter.createList(new Object[]{...}) [no LineNumberNode]
+    //   4) Validateable$Trait$Helper.$static$init$(root)
+    //   5) return
+    private static boolean verifyGeneratedWhitelistClinit(final byte[] rootBytes, final Class<?> root,
+        final Class<?> closure, final java.util.Set<String> denySet, final java.util.Set<String> legacySet) {
+        final ClassNode node = new ClassNode();
+        new ClassReader(rootBytes).accept(node, 0);
+        final String rootInternal = Type.getInternalName(root);
+        final String closureInternal = Type.getInternalName(closure);
+        if (!rootInternal.equals(node.name)) {
+            return false;
+        }
+        // Grails AST weaving appends $defaultDatabindingWhiteList then $legacyDatabindingWhiteList
+        // after the Validateable trait fields, whereas user-authored declarations precede trait fields
+        // even when debug line-number metadata is stripped.
+        int lastTraitField = -1;
+        int defaultField = -1;
+        int legacyField = -1;
+        for (int i = 0; i < node.fields.size(); i++) {
+            final String fieldName = node.fields.get(i).name;
+            if (fieldName.startsWith("grails_validation_Validateable__")) {
+                lastTraitField = i;
+            } else if (fieldName.equals("$defaultDatabindingWhiteList")) {
+                defaultField = i;
+            } else if (fieldName.equals("$legacyDatabindingWhiteList")) {
+                legacyField = i;
+            }
+        }
+        if (lastTraitField < 0 || defaultField <= lastTraitField || legacyField != defaultField + 1) {
+            return false;
+        }
+        final MethodNode clinit = node.methods.stream()
+            .filter(m -> m.name.equals("<clinit>") && m.desc.equals("()V"))
+            .findFirst()
+            .orElse(null);
+        if (clinit == null || !clinit.tryCatchBlocks.isEmpty()) {
+            return false;
+        }
+        final var instructions = clinit.instructions.toArray();
+        final var code = Arrays.stream(instructions).filter(i -> i.getOpcode() >= 0).toList();
+        int idx = 0;
+        // 1) new <closure>; dup; ldc <root>; ldc <root>; invokespecial <closure>.<init>; putstatic constraints
+        if (code.size() < 9
+            || !(code.get(idx) instanceof TypeInsnNode newInsn && newInsn.getOpcode() == Opcodes.NEW
+                && newInsn.desc.equals(closureInternal))
+            || code.get(idx + 1).getOpcode() != Opcodes.DUP
+            || !isClassLdc(code.get(idx + 2), rootInternal)
+            || !isClassLdc(code.get(idx + 3), rootInternal)
+            || !(code.get(idx + 4) instanceof MethodInsnNode init && init.getOpcode() == Opcodes.INVOKESPECIAL
+                && init.owner.equals(closureInternal) && init.name.equals("<init>")
+                && init.desc.equals("(Ljava/lang/Object;Ljava/lang/Object;)V"))
+            || !(code.get(idx + 5) instanceof FieldInsnNode putConstraints
+                && putConstraints.getOpcode() == Opcodes.PUTSTATIC
+                && putConstraints.owner.equals(rootInternal) && putConstraints.name.equals("constraints")
+                && putConstraints.desc.equals("Ljava/lang/Object;"))) {
+            return false;
+        }
+        final AbstractInsnNode constraintsPut = code.get(idx + 5);
+        idx += 6;
+        // 2) $defaultDatabindingWhiteList literal list
+        final var defaultResult = matchConstantStringList(code, idx, rootInternal, "$defaultDatabindingWhiteList");
+        if (defaultResult == null || !matchesWhitelistNames(defaultResult.entries(), denySet, true)) {
+            return false;
+        }
+        idx = defaultResult.nextIndex();
+        // 3) $legacyDatabindingWhiteList literal list
+        final var legacyResult = matchConstantStringList(code, idx, rootInternal, "$legacyDatabindingWhiteList");
+        if (legacyResult == null || !matchesWhitelistNames(legacyResult.entries(), legacySet, false)) {
+            return false;
+        }
+        final AbstractInsnNode legacyPut = code.get(legacyResult.nextIndex() - 1);
+        idx = legacyResult.nextIndex();
+        // 4) Validateable$Trait$Helper.$static$init$(root); return
+        if (idx + 3 != code.size()
+            || !isClassLdc(code.get(idx), rootInternal)
+            || !(code.get(idx + 1) instanceof MethodInsnNode traitInit
+                && traitInit.getOpcode() == Opcodes.INVOKESTATIC
+                && traitInit.owner.equals("grails/validation/Validateable$Trait$Helper")
+                && traitInit.name.equals("$static$init$")
+                && traitInit.desc.equals("(Ljava/lang/Class;)V"))
+            || code.get(idx + 2).getOpcode() != Opcodes.RETURN) {
+            return false;
+        }
+        // Reject any source LineNumberNode inside the whitelist initializers: Grails AST addField uses line -1,
+        // whereas user-authored Groovy fields emit a LineNumberNode before their initializer.
+        boolean inWhitelists = false;
+        for (final AbstractInsnNode insn : instructions) {
+            if (insn == constraintsPut) {
+                inWhitelists = true;
+                continue;
+            }
+            if (inWhitelists && insn instanceof LineNumberNode) {
+                return false;
+            }
+            if (insn == legacyPut) {
+                break;
+            }
+        }
+        return true;
+    }
+
+    private record ParsedList(java.util.List<String> entries, int nextIndex) { }
+
+    private static ParsedList matchConstantStringList(final java.util.List<AbstractInsnNode> code,
+        final int start, final String owner, final String fieldName) {
+        if (start + 4 > code.size()) {
+            return null;
+        }
+        final int size = intConstant(code.get(start));
+        if (size < 0
+            || !(code.get(start + 1) instanceof TypeInsnNode anew && anew.getOpcode() == Opcodes.ANEWARRAY
+                && anew.desc.equals("java/lang/Object"))) {
+            return null;
+        }
+        int idx = start + 2;
+        final var entries = new java.util.ArrayList<String>(size);
+        for (int i = 0; i < size; i++) {
+            if (idx + 4 > code.size()
+                || code.get(idx).getOpcode() != Opcodes.DUP
+                || intConstant(code.get(idx + 1)) != i
+                || !(code.get(idx + 2) instanceof LdcInsnNode ldc && ldc.cst instanceof String text)
+                || code.get(idx + 3).getOpcode() != Opcodes.AASTORE) {
+                return null;
+            }
+            entries.add(text);
+            idx += 4;
+        }
+        if (idx + 2 > code.size()
+            || !(code.get(idx) instanceof MethodInsnNode create && create.getOpcode() == Opcodes.INVOKESTATIC
+                && create.owner.equals("org/codehaus/groovy/runtime/ScriptBytecodeAdapter")
+                && create.name.equals("createList")
+                && create.desc.equals("([Ljava/lang/Object;)Ljava/util/List;"))
+            || !(code.get(idx + 1) instanceof FieldInsnNode put && put.getOpcode() == Opcodes.PUTSTATIC
+                && put.owner.equals(owner) && put.name.equals(fieldName)
+                && put.desc.equals("Ljava/util/List;"))) {
+            return null;
+        }
+        return new ParsedList(entries, idx + 2);
+    }
+
+    private static boolean matchesWhitelistNames(final java.util.List<String> entries,
+        final java.util.Set<String> declaredNames, final boolean emptySentinel) {
+        if (declaredNames.isEmpty()) {
+            return emptySentinel
+                ? entries.size() == 1 && "$_NO_BINDABLE_PROPERTIES_$".equals(entries.getFirst())
+                : entries.isEmpty();
+        }
+        final var allowed = new java.util.HashSet<String>();
+        for (final String name : declaredNames) {
+            allowed.add(name);
+            allowed.add(name + ".id");
+            allowed.add(name + "Id");
+        }
+        final var seen = new java.util.HashSet<String>();
+        for (final String entry : entries) {
+            if (!allowed.contains(entry) || !seen.add(entry)) {
+                return false;
+            }
+        }
+        return seen.containsAll(declaredNames);
+    }
+
+    private static boolean isClassLdc(final AbstractInsnNode insn, final String internalName) {
+        return insn instanceof LdcInsnNode ldc
+            && ldc.cst instanceof Type type
+            && type.getSort() == Type.OBJECT
+            && internalName.equals(type.getInternalName());
+    }
+
+    private static int intConstant(final AbstractInsnNode insn) {
+        return switch (insn) {
+            case InsnNode n when n.getOpcode() >= Opcodes.ICONST_0 && n.getOpcode() <= Opcodes.ICONST_5 ->
+                n.getOpcode() - Opcodes.ICONST_0;
+            case IntInsnNode n when n.getOpcode() == Opcodes.BIPUSH || n.getOpcode() == Opcodes.SIPUSH -> n.operand;
+            case LdcInsnNode n when n.cst instanceof Integer number -> number;
+            default -> -1;
+        };
     }
 
     private static boolean calls(final AbstractInsnNode instruction, final String owner, final String name) {

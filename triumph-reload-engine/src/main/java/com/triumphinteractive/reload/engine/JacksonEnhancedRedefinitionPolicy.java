@@ -183,7 +183,9 @@ public final class JacksonEnhancedRedefinitionPolicy {
         deser.jdk.CollectionDeserializer$CollectionReferringAccumulator deser.jdk.DateBasedDeserializer deser.jdk.DateBasedDeserializer$1
         deser.jdk.EnumDeserializer deser.jdk.EnumDeserializer$1 deser.jdk.EnumMapDeserializer deser.jdk.EnumSetDeserializer
         deser.jdk.FactoryBasedEnumDeserializer deser.jdk.InetAddressValidator deser.jdk.JDKDateDeserializers
-        deser.jdk.JDKFromStringDeserializer deser.jdk.JDKFromStringDeserializer$NioPathHelper
+        deser.jdk.JDKFromStringDeserializer deser.jdk.JDKFromStringDeserializer$NioPathDeserializer
+        deser.jdk.JDKFromStringDeserializer$NioPathDeserializer$NioPathWindowsChecker
+        deser.jdk.JDKFromStringDeserializer$NioPathHelper
         deser.jdk.JDKFromStringDeserializer$NioPathHelper$NioPathWindowsChecker
         deser.jdk.JDKFromStringDeserializer$StringBufferDeserializer deser.jdk.JDKFromStringDeserializer$StringBuilderDeserializer
         deser.jdk.JDKKeyDeserializer deser.jdk.JDKKeyDeserializer$DelegatingKD deser.jdk.JDKKeyDeserializer$EnumKD
@@ -255,7 +257,8 @@ public final class JacksonEnhancedRedefinitionPolicy {
         ser.jdk.NumberSerializers ser.jdk.NumberSerializers$1 ser.jdk.NumberSerializers$Base ser.jdk.NumberSerializers$DoubleSerializer
         ser.jdk.NumberSerializers$FloatSerializer ser.jdk.NumberSerializers$IntLikeSerializer ser.jdk.NumberSerializers$IntegerSerializer
         ser.jdk.NumberSerializers$LongSerializer ser.jdk.NumberSerializers$ShortSerializer ser.jdk.NumberToStringWithRadixSerializer
-        ser.jdk.ObjectArraySerializer ser.jdk.ObjectArraySerializer$1 ser.jdk.StaticListSerializerBase ser.jdk.StaticListSerializerBase$1
+        ser.jdk.ObjectArraySerializer ser.jdk.ObjectArraySerializer$1 ser.jdk.ObjectArraySerializer$TypeIdCheck
+        ser.jdk.StaticListSerializerBase ser.jdk.StaticListSerializerBase$1
         ser.jdk.StringArraySerializer ser.jdk.StringArraySerializer$1 ser.jdk.StringCollectionSerializer ser.jdk.StringSerializer
         ser.jdk.TimeZoneSerializer ser.jdk.UUIDSerializer ser.std.ArraySerializerBase ser.std.ArraySerializerBase$1
         ser.std.AsArraySerializerBase ser.std.AsArraySerializerBase$1 ser.std.DelegatingSerializer ser.std.NullSerializer
