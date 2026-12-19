@@ -1,0 +1,34 @@
+dependencies {
+    api project(':triumph-reload-engine')
+    implementation project(':triumph-reload-browser')
+    api platform("org.springframework.boot:spring-boot-dependencies:${rootProject.frameworkVersions.springBoot}")
+    api 'org.springframework:spring-context'
+    api 'org.springframework:spring-web'
+    implementation "org.ow2.asm:asm:${rootProject.frameworkVersions.asm}"
+    implementation 'org.springframework.boot:spring-boot'
+    implementation 'org.springframework.boot:spring-boot-autoconfigure'
+    compileOnly 'org.springframework:spring-webmvc'
+    compileOnly 'jakarta.servlet:jakarta.servlet-api'
+    testImplementation 'org.yaml:snakeyaml'
+    testImplementation 'org.springframework:spring-test'
+    testImplementation 'org.springframework:spring-webmvc'
+    testImplementation 'org.springframework:spring-webflux'
+    testImplementation 'jakarta.servlet:jakarta.servlet-api'
+    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    testImplementation 'org.springframework.boot:spring-boot-starter-thymeleaf'
+    testImplementation 'org.springframework:spring-context-support'
+    testImplementation 'org.freemarker:freemarker'
+}
+
+sourceSets {
+    consumer {
+        java.srcDir 'src/consumerTest/java'
+        compileClasspath = sourceSets.main.output + configurations.consumerCompileClasspath
+    }
+}
+
+configurations.consumerCompileClasspath.extendsFrom(configurations.api)
+
+tasks.named('test') {
+    dependsOn tasks.named('compileConsumerJava')
+}

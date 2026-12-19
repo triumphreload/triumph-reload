@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://www.triumphreload.com/docs/
+    about: Configuration, supported behavior, and verification guidance.
+  - name: Report a security vulnerability privately
+    url: https://github.com/triumphreload/triumph-reload/security/advisories/new
+    about: Don't disclose vulnerabilities in public issues.
+  - name: Commercial support
+    url: https://www.triumphreload.com/support/
+    about: Contact Triumph Interactive for commercial support, SLAs, and version-line backports.

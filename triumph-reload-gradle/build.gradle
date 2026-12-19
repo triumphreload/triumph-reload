@@ -1,0 +1,63 @@
+plugins {
+    id 'java-gradle-plugin'
+    id 'maven-publish'
+    id 'com.gradle.plugin-publish' version '2.2.1'
+}
+
+dependencies {
+    implementation gradleApi()
+    implementation project(':triumph-reload-engine')
+    testImplementation gradleTestKit()
+}
+
+gradlePlugin {
+    website = 'https://www.triumphreload.com'
+    vcsUrl = 'https://github.com/triumphreload/triumph-reload.git'
+    plugins {
+        triumphReload {
+            id = 'com.triumphinteractive.reload'
+            implementationClass = 'com.triumphinteractive.reload.gradle.TriumphReloadPlugin'
+            displayName = 'Triumph Reload'
+            description = 'Development-time code reloading for Grails and Spring Boot applications on JetBrains Runtime.'
+            tags.set(['grails', 'spring-boot', 'hot-reload', 'development', 'jbr'])
+        }
+    }
+}
+
+tasks.named('jar') {
+    manifest {
+        attributes('Implementation-Version': project.version)
+    }
+}
+
+publishing {
+    repositories {
+        maven {
+            name = 'testLocal'
+            url = rootProject.layout.buildDirectory.dir('tmp/test-maven-repo')
+        }
+    }
+}
+
+def testMavenRepoDir = rootProject.layout.buildDirectory.dir('tmp/test-maven-repo').get().asFile
+def cleanTestMavenRepo = tasks.register('cleanTestMavenRepo', Delete) {
+    delete testMavenRepoDir
+}
+rootProject.allprojects { candidate ->
+    candidate.tasks.matching { it.name.endsWith('ToTestLocalRepository') }.configureEach {
+        dependsOn cleanTestMavenRepo
+    }
+}
+tasks.named('test') {
+    systemProperty 'triumph.testMavenRepo', testMavenRepoDir.absolutePath
+    dependsOn(
+        ':triumph-reload-core:publishAllPublicationsToTestLocalRepository',
+        ':triumph-reload-browser:publishAllPublicationsToTestLocalRepository',
+        ':triumph-reload-watch:publishAllPublicationsToTestLocalRepository',
+        ':triumph-reload-agent:publishAllPublicationsToTestLocalRepository',
+        ':triumph-reload-engine:publishAllPublicationsToTestLocalRepository',
+        ':triumph-reload-spring:publishAllPublicationsToTestLocalRepository',
+        ':triumph-reload-grails:publishAllPublicationsToTestLocalRepository',
+        ':triumph-reload-gradle:publishAllPublicationsToTestLocalRepository'
+    )
+}

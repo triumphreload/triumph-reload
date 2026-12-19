@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose a focused improvement to development-time reloads.
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and use case
+      description: What workflow is blocked? Include relevant framework and runtime versions.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the user-visible contract, reload tier, and state or identity expectations.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: textarea
+    id: proof
+    attributes:
+      label: Verification and safety
+      description: How could a test prove changed behavior and reject unsafe or stale outcomes?
+    validations:
+      required: true

@@ -1,0 +1,31 @@
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+    id 'com.gradleup.nmcp.settings' version '1.6.2'
+}
+
+nmcpSettings {
+    centralPortal {
+        username = providers.gradleProperty('centralPortalUsername')
+        password = providers.gradleProperty('centralPortalPassword')
+        publishingType = 'USER_MANAGED'
+    }
+}
+
+rootProject.name = 'triumph-reload'
+
+include 'triumph-reload-core'
+include 'triumph-reload-browser'
+include 'triumph-reload-agent'
+include 'triumph-reload-watch'
+include 'triumph-reload-engine'
+include 'triumph-reload-gradle'
+include 'triumph-reload-spring'
+include 'samples:spring-sample'
+include 'triumph-reload-grails'
+include 'verification-runner'
+include 'samples:grails-sample'
+include 'samples:grails-scale'
+include 'samples:reload-bench'
+include 'samples:devtools-baseline'
+include 'samples:tcp-failover-proxy'
+include 'docs-site'

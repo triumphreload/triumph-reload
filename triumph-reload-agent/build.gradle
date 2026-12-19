@@ -1,0 +1,45 @@
+dependencies {
+    testImplementation "org.ow2.asm:asm-tree:${rootProject.frameworkVersions.asm}"
+    testImplementation 'org.apache.groovy:groovy:5.1.3'
+}
+
+tasks.named('test') {
+    exclude '**/DefinitionLoadingTest.class'
+}
+
+tasks.withType(Test).configureEach {
+    dependsOn tasks.named('jar')
+    systemProperty 'triumph.packagedAgent', tasks.named('jar', Jar).get().archiveFile.get().asFile
+    systemProperty 'triumph.testClasspath', sourceSets.test.runtimeClasspath.asPath
+}
+
+tasks.register('jbrTest', Test) {
+    group = 'verification'
+    description = 'Runs opt-in enhanced JBR definition races and metadata non-mutation probes.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include '**/DefinitionLoadingTest.class'
+    dependsOn tasks.named('jar')
+    systemProperty 'triumph.packagedAgent', tasks.named('jar', Jar).get().archiveFile.get().asFile
+    doFirst {
+        systemProperty 'triumph.jbrJava', javaToolchains.launcherFor {
+            languageVersion = JavaLanguageVersion.of(21)
+            vendor = JvmVendorSpec.JETBRAINS
+        }.get().executablePath.asFile.absolutePath
+    }
+}
+
+if (providers.gradleProperty('triumph.jbrTests').getOrElse('false').toBoolean()) {
+    tasks.named('check') { dependsOn tasks.named('jbrTest') }
+}
+
+tasks.named('jar') {
+    manifest {
+        attributes(
+            'Premain-Class': 'com.triumphinteractive.reload.agent.TriumphAgent',
+            'Agent-Class': 'com.triumphinteractive.reload.agent.TriumphAgent',
+            'Can-Redefine-Classes': 'true',
+            'Can-Retransform-Classes': 'true'
+        )
+    }
+}

@@ -1,0 +1,22 @@
+scenario,edit,Triumph (s),HotSwap (s),DevTools incremental (s),DevTools bootRun (s),Grails native (s),Fastest observed,Triumph path,Triumph sources compiled,Triumph matches,Triumph misses after first match
+controller-body,Controller body,2.054597,4.45724,19.400125,7.73036,Timeout,Triumph,IN_PLACE,1,1166,0
+controller-add-action,Add controller action,7.803238,Timeout,7.096074,7.116192,Timeout,DevTools incremental,CONTEXT_REBUILD,2,1267,0
+controller-signature,Change helper signature and caller,5.365461,Timeout,7.646224,6.832708,Timeout,Triumph,CONTEXT_REBUILD,2,1275,0
+controller-add-field,Add controller field,6.826755,Timeout,9.299936,7.103864,Timeout,Triumph,CONTEXT_REBUILD,2,1233,0
+gorm-service-body,GORM service body,1.947196,3.236403,13.73915,7.138761,Timeout,Triumph,IN_PLACE,1,988,0
+gorm-service-add-finder,Add GORM finder,18.846399,24.143756,27.218418,7.206958,Timeout,DevTools bootRun,CONTEXT_REBUILD,6,883,0
+domain-add-property,Add persistent property,24.264776,Timeout,12.574496,6.970211,Timeout,DevTools bootRun,CONTEXT_REBUILD,8,953,0
+gsp-body,GSP page body,0.14268,0.499694,0.202867,0.164738,0.216236,Triumph,RESOURCE,0,1152,0
+taglib-body,TagLib body,1.652246,2.027042,7.65882,5.967718,Timeout,Triumph,IN_PLACE,1,1150,0
+taglib-add-field,Add TagLib field,7.49505,Timeout,10.686585,6.789891,Timeout,DevTools bootRun,CONTEXT_REBUILD,2,1204,0
+interceptor-body,Interceptor body,1.618656,2.116613,9.392129,7.369611,Timeout,Triumph,IN_PLACE,1,1029,0
+interceptor-structural,Add interceptor field,5.532428,Timeout,8.930998,7.251584,Timeout,Triumph,CONTEXT_REBUILD,2,1081,0
+url-mappings,Change URL mapping,4.90358,Timeout,6.666808,7.566248,Timeout,Triumph,CONTEXT_REBUILD,1,988,0
+i18n,Change translated message,0.283133,Timeout,0.007296,0.007251,Timeout,DevTools bootRun,RESOURCE,0,1093,0
+gsp-layout,GSP layout,0.685694,1.472709,1.31161,0.622151,0.364256,Grails native,RESOURCE,0,940,0
+gsp-template,GSP template,0.216201,0.23453,0.695146,0.185604,0.132339,Grails native,RESOURCE,0,921,0
+domain-constraint,Change domain constraint,9.2969,Timeout,9.17678,7.303759,Timeout,DevTools bootRun,CONTEXT_REBUILD,1,961,0
+domain-association,Add basic collection (hasMany),21.539265,Timeout,8.115809,8.266861,Timeout,DevTools incremental,CONTEXT_REBUILD,8,913,0
+command-constraint,Command size constraint,1.654496,2.175216,7.734905,10.108431,Timeout,Triumph,IN_PLACE,1,984,0
+config-yml,Change application.yml,5.741071,Timeout,5.897934,Timeout,Timeout,Triumph,CONTEXT_REBUILD,0,1222,0
+bootstrap-init,Change BootStrap.init,6.399899,Timeout,8.549094,8.417089,Timeout,Triumph,CONTEXT_REBUILD,1,976,0

@@ -1,0 +1,70 @@
+name: Bug report
+description: Report incorrect reload behavior or a reproducible failure.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: "For security issues, use private vulnerability reporting, not this form. Remove credentials, local absolute paths, and private data from logs."
+  - type: input
+    id: triumph-version
+    attributes:
+      label: Triumph Reload version
+      placeholder: "1.0.0-RC1 or 1.0.0-SNAPSHOT with revision"
+    validations:
+      required: true
+  - type: input
+    id: jbr-version
+    attributes:
+      label: JetBrains Runtime version
+      description: Include the full JBR build and whether enhanced class redefinition is enabled.
+    validations:
+      required: true
+  - type: input
+    id: java-version
+    attributes:
+      label: Java version
+      description: Include java -version for Gradle and for the application if they differ.
+    validations:
+      required: true
+  - type: input
+    id: framework-version
+    attributes:
+      label: Grails and Spring Boot versions
+      placeholder: "Grails 8.0.0, Spring Boot 4.1.1"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture
+    validations:
+      required: true
+  - type: input
+    id: build-tool
+    attributes:
+      label: Build tool and IDE
+      description: Include versions and whether IDE auto-build or another compiler writes to the class output.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Link a small public project or give exact commands, source edits, and HTTP checks.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: Include whether the engine reported applied while HTTP behavior stayed stale.
+    validations:
+      required: true
+  - type: textarea
+    id: engine-log
+    attributes:
+      label: Sanitized engine log
+      description: Include startup configuration, tier decision, failure details, and observed response.
+      render: text
+    validations:
+      required: true

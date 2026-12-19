@@ -1,0 +1,45 @@
+dependencies {
+    api project(':triumph-reload-core')
+    api project(':triumph-reload-agent')
+    api project(':triumph-reload-watch')
+    testImplementation 'org.apache.groovy:groovy:4.0.32'
+    testImplementation platform("org.springframework.boot:spring-boot-dependencies:${rootProject.frameworkVersions.springBoot}")
+    testImplementation 'org.springframework:spring-webmvc'
+    testImplementation 'com.fasterxml.jackson.core:jackson-databind'
+    testImplementation 'tools.jackson.core:jackson-databind'
+    testImplementation 'org.springframework.boot:spring-boot-jackson'
+    testImplementation 'org.springframework.boot:spring-boot-jackson2'
+    testImplementation 'org.springframework.boot:spring-boot-tomcat'
+    testImplementation 'org.springframework.boot:spring-boot-autoconfigure'
+    testImplementation 'ch.qos.logback:logback-classic'
+    testRuntimeOnly 'jakarta.servlet:jakarta.servlet-api'
+}
+
+tasks.named('test', Test) {
+    exclude '**/JvmCaptureReloadTest.class'
+}
+
+tasks.withType(Test).configureEach {
+    dependsOn ':triumph-reload-agent:jar'
+    systemProperty 'triumph.testAgentJar', project(':triumph-reload-agent').tasks.named('jar', Jar).get().archiveFile.get().asFile
+    systemProperty 'triumph.testClasspath', sourceSets.test.runtimeClasspath.asPath
+    jvmArgs "-javaagent:${project(':triumph-reload-agent').tasks.named('jar', Jar).get().archiveFile.get().asFile}"
+}
+
+tasks.register('jbrTest', Test) {
+    group = 'verification'
+    description = 'Runs the opt-in enhanced JBR metadata non-mutation regression.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include '**/JvmCaptureReloadTest.class'
+    doFirst {
+        systemProperty 'triumph.testJbrJava', javaToolchains.launcherFor {
+            languageVersion = JavaLanguageVersion.of(21)
+            vendor = JvmVendorSpec.JETBRAINS
+        }.get().executablePath.asFile.absolutePath
+    }
+}
+
+if (providers.gradleProperty('triumph.jbrTests').getOrElse('false').toBoolean()) {
+    tasks.named('check') { dependsOn tasks.named('jbrTest') }
+}

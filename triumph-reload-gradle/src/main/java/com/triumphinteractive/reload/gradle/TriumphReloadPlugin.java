@@ -1,0 +1,525 @@
+package com.triumphinteractive.reload.gradle;
+
+import org.gradle.api.GradleException;
+import org.gradle.api.Plugin;
+import org.gradle.api.Project;
+import org.gradle.api.Task;
+import org.gradle.api.artifacts.Configuration;
+import org.gradle.api.file.Directory;
+import org.gradle.api.file.RegularFile;
+import org.gradle.api.plugins.JavaApplication;
+import org.gradle.api.plugins.JavaPluginExtension;
+import org.gradle.api.provider.Provider;
+import org.gradle.api.tasks.JavaExec;
+import org.gradle.api.tasks.SourceSet;
+import org.gradle.api.tasks.compile.JavaCompile;
+import org.gradle.api.tasks.TaskProvider;
+import org.gradle.jvm.toolchain.JavaInstallationMetadata;
+import org.gradle.jvm.toolchain.JavaLanguageVersion;
+import org.gradle.jvm.toolchain.JavaLauncher;
+import org.gradle.jvm.toolchain.JavaToolchainService;
+import org.gradle.jvm.toolchain.JvmVendorSpec;
+import org.gradle.process.CommandLineArgumentProvider;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import com.triumphinteractive.reload.engine.CompilationProvenance;
+
+/**
+ * Adds convention-based Triumph Reload development tasks to a Java application project.
+ */
+public final class TriumphReloadPlugin implements Plugin<Project> {
+    private static final String AGENT_CONFIGURATION = "triumphReloadAgent";
+    private static final String AGENT_CLASSPATH_CONFIGURATION = "triumphReloadAgentClasspath";
+    private static final String RUNTIME_CONFIGURATION = "triumphReloadRuntime";
+    private static final String RUNTIME_CLASSPATH_CONFIGURATION = "triumphReloadRuntimeClasspath";
+    private static final String ENHANCED_REDEFINITION_FLAG = "-XX:+AllowEnhancedClassRedefinition";
+    private static final String FOOJAY_SETUP = "Apply `plugins { id 'org.gradle.toolchains.foojay-resolver-convention' "
+        + "version '1.0.0' }` in settings.gradle. See "
+        + "https://docs.gradle.org/current/userguide/toolchains.html#sub:download_repositories";
+    private static final String REPOSITORY_REQUIREMENT = "Triumph Reload requires a dependency repository for its runtime. "
+        + "Add `repositories { mavenCentral() }` to the consumer project.";
+
+    /**
+     * Applies the Java conventions, reload tasks, and dependency requirements to the target project.
+     *
+     * @param project the project receiving Triumph Reload support
+     */
+    @Override
+    public void apply(final Project project) {
+        project.getPluginManager().apply("java");
+        final JavaPluginExtension javaExtension = project.getExtensions().getByType(JavaPluginExtension.class);
+        final SourceSet main = javaExtension.getSourceSets().getByName(SourceSet.MAIN_SOURCE_SET_NAME);
+        final TriumphReloadExtension extension = project.getExtensions().create(
+            "triumphReload", TriumphReloadExtension.class);
+        configureDefaults(project, main, extension);
+        configureCompilationProvenance(project, main, extension);
+        project.getPluginManager().withPlugin("application", ignored -> extension.getMainClass().convention(
+            project.getExtensions().getByType(JavaApplication.class).getMainClass()));
+
+        final Configuration agent = project.getConfigurations().dependencyScope(AGENT_CONFIGURATION).get();
+        final Configuration agentClasspath = project.getConfigurations().resolvable(AGENT_CLASSPATH_CONFIGURATION,
+            configuration -> configuration.extendsFrom(agent)).get();
+        project.getDependencies().add(AGENT_CONFIGURATION, agentDependency(project));
+        final Configuration runtime = project.getConfigurations().dependencyScope(RUNTIME_CONFIGURATION).get();
+        final Configuration runtimeClasspath = project.getConfigurations().resolvable(RUNTIME_CLASSPATH_CONFIGURATION,
+            configuration -> configuration.extendsFrom(runtime)).get();
+        project.getDependencies().add(RUNTIME_CONFIGURATION, engineDependency(project));
+        final Provider<JavaLauncher> jbrLauncher = requiredJbrLauncher(project, extension);
+        project.getPluginManager().withPlugin("org.apache.grails.gradle.grails-app", ignored ->
+            configureGrailsConventions(project, main, extension));
+        project.getPluginManager().withPlugin("org.springframework.boot", ignored -> {
+            configureBootRun(project, extension, agentClasspath, runtimeClasspath, agentJarPath(project, agentClasspath),
+                jbrLauncher);
+            project.afterEvaluate(evaluated -> {
+                if (!evaluated.getPluginManager().hasPlugin("org.apache.grails.gradle.grails-app")) {
+                    configureSpringConventions(evaluated, extension);
+                }
+            });
+        });
+        final Provider<String> agentJarPath = agentJarPath(project, agentClasspath);
+
+        project.getTasks().register("triumphReloadRun", JavaExec.class, task -> {
+            task.setGroup("application");
+            task.setDescription("Runs the application with the Triumph Reload agent and development engine.");
+            task.dependsOn(agentClasspath, runtimeClasspath, main.getClassesTaskName());
+            task.getMainClass().set(TriumphReloadLauncher.class.getName());
+            // As with Spring Boot's optimized launch, favor short development cycles over peak throughput.
+            if (project.getProviders().gradleProperty("triumph.optimizedLaunch").map(Boolean::parseBoolean)
+                .getOrElse(true)) {
+                task.jvmArgs("-XX:TieredStopAtLevel=1");
+            }
+            task.setClasspath(main.getRuntimeClasspath().plus(runtimeClasspath).plus(project.files(launcherArtifact())));
+            task.getJavaLauncher().set(jbrLauncher);
+            task.onlyIf(ignored -> extension.getEnabled().get());
+            task.getJvmArgumentProviders().add(new ReloadArgumentProvider(
+                extension,
+                agentJarPath,
+                project.getLayout().getBuildDirectory().dir("resources/main")
+                    .map(directory -> directory.getAsFile().getAbsolutePath())));
+            addRuntimeGuard(task, agentJarPath);
+        });
+        project.getTasks().register("triumphReloadInfo", TriumphReloadInfoTask.class, task -> {
+            task.setGroup("help");
+            task.setDescription("Prints resolved Triumph Reload configuration and JVM diagnostics.");
+            task.dependsOn(agentClasspath);
+            task.getSourceRoots().set(extension.getSourceRoots());
+            task.getOutputDirectory().set(extension.getOutputDirectory().map(directory -> directory.getAsFile()
+                .getAbsolutePath()));
+            task.getPollInterval().set(extension.getPollInterval());
+            task.getQuietPeriod().set(extension.getQuietPeriod());
+            task.getPort().set(extension.getPort());
+            task.getMainClass().set(extension.getMainClass());
+            task.getFramework().set(extension.getFramework());
+            task.getAttach().set(extension.getAttach());
+            task.getJbrVersion().set(extension.getJbrVersion().map(JavaLanguageVersion::toString));
+            task.getAgentJarPath().set(agentJarPath);
+            task.onlyIf(ignored -> extension.getEnabled().get());
+        });
+        project.afterEvaluate(ignored -> {
+            requireDependencyRepository(project);
+            requireAlignedCoordinates(project);
+        });
+    }
+
+    private static void configureCompilationProvenance(
+        final Project project,
+        final SourceSet main,
+        final TriumphReloadExtension extension
+    ) {
+        final Path snapshot = project.getLayout().getBuildDirectory().file(
+            "tmp/triumphReload/provenance-source.snapshot").get().getAsFile().toPath();
+        final TaskProvider<Task> prepare = project.getTasks().register("prepareTriumphReloadProvenance", task -> {
+            task.dependsOn(main.getAllJava().getBuildDependencies());
+            task.doLast(ignored -> {
+                if (extension.getEnabled().get()) {
+                    updateCompilationProvenance(extension, snapshot, true);
+                    return;
+                }
+                try {
+                    java.nio.file.Files.deleteIfExists(snapshot);
+                } catch (final IOException failure) {
+                    throw new GradleException("Could not prepare Triumph Reload compilation provenance.", failure);
+                }
+            });
+        });
+        project.getTasks().matching(task -> task.getName().equals(main.getCompileJavaTaskName())
+            || task.getName().equals("compileGroovy")).configureEach(task -> {
+                task.dependsOn(prepare);
+            });
+        project.getTasks().named(main.getClassesTaskName()).configure(task -> task.doLast(ignored -> {
+            if (extension.getEnabled().get() && java.nio.file.Files.exists(snapshot)) {
+                updateCompilationProvenance(extension, snapshot, false);
+            }
+        }));
+    }
+
+    private static void updateCompilationProvenance(
+        final TriumphReloadExtension extension,
+        final Path snapshot,
+        final boolean capture
+    ) {
+        final List<Path> roots = extension.getSourceRoots().get().stream()
+            .map(directory -> directory.getAsFile().toPath())
+            .toList();
+        final Path output = extension.getOutputDirectory().get().getAsFile().toPath();
+        try {
+            if (capture) {
+                CompilationProvenance.capture(roots, output, snapshot);
+            } else {
+                CompilationProvenance.publish(roots, output, snapshot);
+            }
+        } catch (final IOException failure) {
+            throw new GradleException("Could not " + (capture ? "capture" : "publish")
+                + " Triumph Reload compilation provenance.", failure);
+        }
+    }
+
+    private static void requireDependencyRepository(final Project project) {
+        if (project.getRepositories().isEmpty()) {
+            throw new GradleException(REPOSITORY_REQUIREMENT);
+        }
+    }
+
+    private static void requireAlignedCoordinates(final Project project) {
+        final String expected = publishedVersionIfPresent();
+        if (expected == null) {
+            return;
+        }
+        final List<String> mismatches = new java.util.ArrayList<>();
+        for (final String configurationName : List.of(
+            AGENT_CONFIGURATION, AGENT_CLASSPATH_CONFIGURATION, RUNTIME_CONFIGURATION, RUNTIME_CLASSPATH_CONFIGURATION
+        )) {
+            final Configuration configuration = project.getConfigurations().getByName(configurationName);
+            configuration.getAllDependencies().forEach(dependency -> collectMismatchedCoordinate(
+                mismatches, configurationName, "requests",
+                dependency.getGroup(), dependency.getName(), dependency.getVersion(), expected));
+            configuration.getAllDependencyConstraints().forEach(constraint -> {
+                collectMismatchedCoordinate(mismatches, configurationName, "constrains",
+                    constraint.getGroup(), constraint.getName(),
+                    constraint.getVersionConstraint().getStrictVersion(), expected);
+                collectMismatchedCoordinate(mismatches, configurationName, "constrains",
+                    constraint.getGroup(), constraint.getName(),
+                    constraint.getVersionConstraint().getRequiredVersion(), expected);
+                collectMismatchedCoordinate(mismatches, configurationName, "constrains",
+                    constraint.getGroup(), constraint.getName(),
+                    constraint.getVersionConstraint().getPreferredVersion(), expected);
+            });
+        }
+        if (!mismatches.isEmpty()) {
+            throw new GradleException(
+                "Triumph Reload mixed-version is rejected. Plugin Implementation-Version is " + expected
+                    + ". " + String.join("; ", mismatches));
+        }
+    }
+
+    private static void collectMismatchedCoordinate(
+        final List<String> mismatches,
+        final String configurationName,
+        final String verb,
+        final String group,
+        final String name,
+        final String version,
+        final String expected
+    ) {
+        if (!"com.triumphinteractive.reload".equals(group) || version == null || version.isBlank() || expected.equals(version)) {
+            return;
+        }
+        mismatches.add(configurationName + " " + verb + " " + group + ":" + name + ":" + version);
+    }
+
+    private static void configureDefaults(
+        final Project project,
+        final SourceSet main,
+        final TriumphReloadExtension extension
+    ) {
+        extension.getEnabled().convention(true);
+        extension.getJbrVersion().convention(project.getProviders().gradleProperty("triumph.reload.jbr-version")
+            .map(TriumphReloadPlugin::parseJbrVersion)
+            .orElse(JavaLanguageVersion.of(21)));
+        extension.getSourceRoots().convention(project.provider(() -> mainSourceRoots(project, main)));
+        extension.getOutputDirectory().convention(project.getTasks().named("compileJava", JavaCompile.class)
+            .flatMap(JavaCompile::getDestinationDirectory));
+        extension.getPollInterval().convention(Duration.ofMillis(300));
+        extension.getQuietPeriod().convention(Duration.ofMillis(75));
+        extension.getPort().convention(8080);
+        extension.getFramework().convention("java");
+        extension.getAttach().convention("launcher");
+    }
+
+    private static JavaLanguageVersion parseJbrVersion(final String value) {
+        try {
+            return JavaLanguageVersion.of(Integer.parseInt(value));
+        } catch (final NumberFormatException exception) {
+            throw new GradleException("Gradle property triumph.reload.jbr-version must be 21 or 25, but was '" + value + "'.",
+                exception);
+        }
+    }
+
+    private static Provider<JavaLauncher> requiredJbrLauncher(
+        final Project project,
+        final TriumphReloadExtension extension
+    ) {
+        final Provider<JavaLanguageVersion> version = extension.getJbrVersion().map(requested -> {
+            final int major = requested.asInt();
+            if (major != 21 && major != 25) {
+                throw new GradleException("Triumph Reload supports JBR 21 and JBR 25 development runtimes. "
+                    + "Set triumphReload.jbrVersion or -Ptriumph.reload.jbr-version to 21 or 25; requested " + major + ".");
+            }
+            return requested;
+        });
+        final JavaToolchainService toolchains = project.getExtensions().getByType(JavaToolchainService.class);
+        final Provider<JavaLauncher> candidate = toolchains.launcherFor(spec -> {
+            spec.getLanguageVersion().set(version);
+            spec.getVendor().set(JvmVendorSpec.JETBRAINS);
+        });
+        return project.getProviders().provider(() -> {
+            try {
+                return candidate.get();
+            } catch (final GradleException exception) {
+                if (exception.getMessage() != null && exception.getMessage().contains("Triumph Reload supports JBR")) {
+                    throw exception;
+                }
+                throw new GradleException("Triumph Reload could not resolve the required JetBrains Runtime. "
+                    + FOOJAY_SETUP, exception);
+            }
+        });
+    }
+
+    private static Provider<String> agentJarPath(final Project project, final Configuration agentClasspath) {
+        final String projectPath = project.getPath();
+        return agentClasspath.getElements().map(elements -> {
+            if (elements.size() != 1) {
+                throw new GradleException("Triumph Reload requires exactly one plugin-owned agent artifact, resolved "
+                    + elements.size() + " from " + projectPath + ":" + AGENT_CLASSPATH_CONFIGURATION + ".");
+            }
+            return elements.iterator().next().getAsFile().getAbsolutePath();
+        });
+    }
+
+    private static void configureBootRun(
+        final Project project,
+        final TriumphReloadExtension extension,
+        final Configuration agentClasspath,
+        final Configuration runtimeClasspath,
+        final Provider<String> agentJarPath,
+        final Provider<JavaLauncher> jbrLauncher
+    ) {
+        project.afterEvaluate(ignored -> {
+            if (!extension.getEnabled().get()) {
+                return;
+            }
+            project.getTasks().withType(JavaExec.class).matching(task -> "bootRun".equals(task.getName()))
+                .configureEach(task -> {
+                    task.dependsOn(agentClasspath, runtimeClasspath);
+                    task.classpath(runtimeClasspath);
+                    task.getJavaLauncher().set(jbrLauncher);
+                    extension.getMainClass().convention(task.getMainClass());
+                    task.getJvmArgumentProviders().add(new ReloadArgumentProvider(
+                        extension,
+                        agentJarPath,
+                        project.getLayout().getBuildDirectory().dir("resources/main")
+                            .map(directory -> directory.getAsFile().getAbsolutePath())));
+                    addRuntimeGuard(task, agentJarPath);
+                });
+        });
+    }
+
+    private static void addRuntimeGuard(final JavaExec task, final Provider<String> agentJarPath) {
+        task.doFirst(ignored -> validateRuntime(
+            task.getPath(), task.getJavaLauncher().get(), task.getAllJvmArgs(), agentJarPath.get()));
+    }
+
+    static void validateRuntime(
+        final String taskPath,
+        final JavaLauncher launcher,
+        final List<String> arguments,
+        final String agentJarPath
+    ) {
+        final JavaInstallationMetadata metadata = launcher.getMetadata();
+        validateRuntime(taskPath, metadata.getVendor(), metadata.getLanguageVersion().asInt(),
+            metadata.getInstallationPath().getAsFile().getAbsolutePath(), arguments, agentJarPath);
+    }
+
+    static void validateRuntime(
+        final String taskPath,
+        final String vendor,
+        final int major,
+        final String installationPath,
+        final Iterable<String> arguments,
+        final String agentJarPath
+    ) {
+        if (!vendor.toLowerCase(Locale.ROOT).contains("jetbrains")) {
+            throw new GradleException(taskPath + " requires JetBrains Runtime 21 or 25, but resolved vendor '" + vendor
+                + "' at " + installationPath + ". " + FOOJAY_SETUP);
+        }
+        if (major != 21 && major != 25) {
+            throw new GradleException(taskPath + " requires JBR 21 or JBR 25, but resolved Java " + major + " at "
+                + installationPath + ". Set triumphReload.jbrVersion or -Ptriumph.reload.jbr-version to 21 or 25.");
+        }
+        final List<String> allArguments = new ArrayList<>();
+        arguments.forEach(allArguments::add);
+        final long enhancedFlags = allArguments.stream().filter(ENHANCED_REDEFINITION_FLAG::equals).count();
+        if (enhancedFlags != 1L) {
+            throw new GradleException(taskPath + " requires exactly one " + ENHANCED_REDEFINITION_FLAG
+                + " JVM argument for JBR enhanced class redefinition, but found " + enhancedFlags + ".");
+        }
+        final String requiredAgent = "-javaagent:" + agentJarPath;
+        final List<String> agents = allArguments.stream().filter(argument -> argument.startsWith("-javaagent:"))
+            .toList();
+        if (!agents.equals(List.of(requiredAgent))) {
+            throw new GradleException(taskPath + " requires exactly the plugin-owned Triumph Reload agent and no "
+                + "third-party Java agents. Expected " + requiredAgent + ", found " + agents + ".");
+        }
+        if (allArguments.stream().anyMatch(argument -> argument.startsWith("-XX:HotswapAgent"))) {
+            throw new GradleException(taskPath + " does not load HotswapAgent. Remove all -XX:HotswapAgent options.");
+        }
+    }
+
+    private static void configureSpringConventions(final Project project, final TriumphReloadExtension extension) {
+        project.getDependencies().add(RUNTIME_CONFIGURATION, springAdapterDependency(project));
+        extension.getFramework().convention("spring");
+        extension.getAttach().convention("auto");
+    }
+
+    private static void configureGrailsConventions(
+        final Project project,
+        final SourceSet main,
+        final TriumphReloadExtension extension
+    ) {
+        project.getDependencies().add(RUNTIME_CONFIGURATION, grailsAdapterDependency(project));
+        extension.getFramework().convention("grails");
+        extension.getAttach().convention("auto");
+        final Directory projectDirectory = project.getLayout().getProjectDirectory();
+        extension.getSourceRoots().convention(project.provider(() -> grailsSourceRoots(project, main)));
+        extension.getOutputDirectory().convention(project.getLayout().getBuildDirectory().dir("classes/groovy/main"));
+    }
+
+    static List<Directory> grailsSourceRoots(final Directory projectDirectory) {
+        return List.of(
+            projectDirectory.dir("grails-app/init"),
+            projectDirectory.dir("grails-app/controllers"),
+            projectDirectory.dir("grails-app/domain"),
+            projectDirectory.dir("grails-app/services"),
+            projectDirectory.dir("grails-app/commands"),
+            projectDirectory.dir("grails-app/taglib"),
+            projectDirectory.dir("grails-app/utils"),
+            projectDirectory.dir("grails-app/conf"),
+            projectDirectory.dir("grails-app/views"),
+            projectDirectory.dir("grails-app/i18n"),
+            projectDirectory.dir("src/main/resources"));
+    }
+
+    static List<Directory> grailsSourceRoots(final Project project, final SourceSet main) {
+        final List<Directory> roots = new ArrayList<>(grailsSourceRoots(project.getLayout().getProjectDirectory()));
+        roots.addAll(mainSourceRoots(project, main));
+        return distinctDirectories(roots);
+    }
+
+    static List<Directory> mainSourceRoots(final Project project, final SourceSet main) {
+        final List<Directory> roots = new ArrayList<>();
+        main.getAllJava().getSrcDirs().forEach(source -> roots.add(directory(project, source)));
+        main.getAllSource().getSrcDirs().forEach(source -> roots.add(directory(project, source)));
+        return distinctDirectories(roots);
+    }
+
+    private static Directory directory(final Project project, final File source) {
+        return project.getLayout().dir(project.provider(() -> source)).get();
+    }
+
+    private static List<Directory> distinctDirectories(final List<Directory> roots) {
+        final Map<Path, Directory> distinct = new LinkedHashMap<>();
+        for (final Directory root : roots) {
+            distinct.putIfAbsent(root.getAsFile().toPath().toAbsolutePath().normalize(), root);
+        }
+        return List.copyOf(distinct.values());
+    }
+
+    private static Object agentDependency(final Project project) {
+        final Project agentProject = project.getRootProject().findProject(":triumph-reload-agent");
+        if (agentProject != null) {
+            return project.getDependencies().project(Map.of("path", ":triumph-reload-agent"));
+        }
+        return "com.triumphinteractive.reload:triumph-reload-agent:" + coordinateVersion(project);
+    }
+
+    private static Object engineDependency(final Project project) {
+        final Project engineProject = project.getRootProject().findProject(":triumph-reload-engine");
+        if (engineProject != null) {
+            return project.getDependencies().project(Map.of("path", ":triumph-reload-engine"));
+        }
+        return "com.triumphinteractive.reload:triumph-reload-engine:" + coordinateVersion(project);
+    }
+
+    private static Object springAdapterDependency(final Project project) {
+        final Project springProject = project.getRootProject().findProject(":triumph-reload-spring");
+        if (springProject != null) {
+            return project.getDependencies().project(Map.of("path", ":triumph-reload-spring"));
+        }
+        return "com.triumphinteractive.reload:triumph-reload-spring:" + coordinateVersion(project);
+    }
+
+    private static Object grailsAdapterDependency(final Project project) {
+        final Project grailsProject = project.getRootProject().findProject(":triumph-reload-grails");
+        if (grailsProject != null) {
+            return project.getDependencies().project(Map.of("path", ":triumph-reload-grails"));
+        }
+        return "com.triumphinteractive.reload:triumph-reload-grails:" + coordinateVersion(project);
+    }
+
+    private static String coordinateVersion(final Project project) {
+        final String packaged = publishedVersionIfPresent();
+        if (packaged != null) {
+            return packaged;
+        }
+        return String.valueOf(project.getVersion());
+    }
+
+    private static String publishedVersionIfPresent() {
+        final String version = TriumphReloadPlugin.class.getPackage().getImplementationVersion();
+        if (version == null || version.isBlank()) {
+            return null;
+        }
+        return version;
+    }
+
+    private static File launcherArtifact() {
+        try {
+            return Path.of(TriumphReloadLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toFile();
+        } catch (final URISyntaxException exception) {
+            throw new IllegalStateException("Cannot resolve the Triumph Reload launcher artifact.", exception);
+        }
+    }
+
+    private record ReloadArgumentProvider(
+        TriumphReloadExtension extension,
+        Provider<String> agentJarPath,
+        Provider<String> resourceOutputDirectory
+    ) implements CommandLineArgumentProvider {
+        @Override
+        public Iterable<String> asArguments() {
+            return List.of(
+                ENHANCED_REDEFINITION_FLAG,
+                "-javaagent:" + agentJarPath.get(),
+                "-Dtriumph.reload.source-roots=" + extension.getSourceRoots().get().stream()
+                    .map(directory -> directory.getAsFile().getAbsolutePath()).reduce((left, right) -> left + ";" + right)
+                    .orElseThrow(),
+                "-Dtriumph.reload.output-directory=" + extension.getOutputDirectory().get().getAsFile().getAbsolutePath(),
+                "-Dtriumph.reload.poll-interval-ms=" + extension.getPollInterval().get().toMillis(),
+                "-Dtriumph.reload.quiet-period-ms=" + extension.getQuietPeriod().get().toMillis(),
+                "-Dtriumph.reload.port=" + extension.getPort().get(),
+                "-Dtriumph.reload.application-main-class=" + extension.getMainClass().get(),
+                "-Dtriumph.reload.framework=" + extension.getFramework().get(),
+                "-Dtriumph.reload.attach=" + extension.getAttach().get(),
+                "-Dtriumph.reload.resource-output-directory=" + resourceOutputDirectory.get());
+        }
+    }
+}

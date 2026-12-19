@@ -1,0 +1,51 @@
+apply plugin: 'application'
+
+dependencies {
+    implementation project(':triumph-reload-engine')
+    implementation project(':triumph-reload-spring')
+    implementation platform("org.springframework.boot:spring-boot-dependencies:${rootProject.frameworkVersions.springBoot}")
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+}
+
+application {
+    mainClass = 'com.triumphinteractive.reload.samples.spring.SpringSampleApplication'
+}
+
+def agentJar = project(':triumph-reload-agent').tasks.named('jar', Jar).flatMap { it.archiveFile }
+def jbrVersion = providers.gradleProperty('triumph.reload.jbr-version')
+    .map { JavaLanguageVersion.of(it as int) }
+    .orElse(JavaLanguageVersion.of(21))
+def jbrLauncher = javaToolchains.launcherFor {
+    languageVersion = jbrVersion
+    vendor = JvmVendorSpec.JETBRAINS
+}
+
+tasks.register('writeRuntimeClasspath') {
+    group = 'application'
+    description = 'Writes the Spring sample runtime classpath to -PclasspathOut.'
+    dependsOn classes
+    def classpathOut = providers.gradleProperty('classpathOut')
+        .orElse(layout.buildDirectory.file('verification/runtime-classpath.txt').map { it.asFile.absolutePath })
+    inputs.files(sourceSets.main.runtimeClasspath)
+    outputs.file(classpathOut)
+    doLast {
+        def output = file(classpathOut.get())
+        output.parentFile.mkdirs()
+        output.text = sourceSets.main.runtimeClasspath.asPath
+    }
+}
+
+tasks.register('runSpringSample', JavaExec) {
+    group = 'application'
+    description = 'Runs the Spring Boot reload sample on required enhanced JBR with the Triumph Java agent.'
+    dependsOn ':triumph-reload-agent:jar', classes
+    mainClass = application.mainClass
+    classpath = sourceSets.main.runtimeClasspath
+    workingDir = rootProject.projectDir
+    javaLauncher = jbrLauncher
+    doFirst {
+        jvmArgs "-javaagent:${agentJar.get().asFile.absolutePath}"
+        jvmArgs '-XX:+AllowEnhancedClassRedefinition'
+    }
+}

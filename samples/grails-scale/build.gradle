@@ -1,0 +1,196 @@
+buildscript {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    dependencies {
+        classpath "org.apache.grails:grails-gradle-plugins:${rootProject.frameworkVersions.grails}"
+    }
+}
+
+ext.grailsVersion = rootProject.frameworkVersions.grails
+
+apply plugin: 'application'
+apply plugin: 'groovy'
+apply plugin: 'org.apache.grails.gradle.grails-app'
+apply plugin: 'org.apache.grails.gradle.grails-gsp'
+
+dependencies {
+    implementation project(':triumph-reload-engine')
+    implementation project(':triumph-reload-grails')
+    implementation project(':triumph-reload-browser')
+    implementation platform("org.apache.grails:grails-bom:${rootProject.frameworkVersions.grails}")
+    implementation 'org.apache.grails:grails-core-cli'
+    implementation 'org.apache.grails:grails-dependencies-starter-web'
+    implementation 'org.apache.grails:grails-data-hibernate5'
+    implementation 'org.apache.grails:grails-fields'
+    runtimeOnly 'com.h2database:h2'
+    runtimeOnly 'com.zaxxer:HikariCP'
+    runtimeOnly 'org.springframework.boot:spring-boot-starter-tomcat'
+}
+
+configurations {
+    comparisonDevtools
+}
+
+dependencies {
+    comparisonDevtools "org.springframework.boot:spring-boot-devtools:${rootProject.frameworkVersions.springBoot}"
+}
+
+sourceSets {
+    main {
+        // ReloadEngine has one class-output directory; this sample points it at groovy/main.
+        groovy.srcDirs = [
+            'grails-app/init',
+            'grails-app/controllers',
+            'grails-app/domain',
+            'grails-app/services',
+            'grails-app/taglib'
+        ]
+        resources.srcDirs = ['grails-app/conf', 'grails-app/i18n', 'src/main/resources']
+    }
+}
+
+// Views are published under grails-app/views on the classpath, which is the layout the Grails page
+// locator expects and the same target the reload engine's ResourceOutputPublisher writes to.
+tasks.named('processResources') {
+    from('grails-app/views') {
+        into 'grails-app/views'
+    }
+}
+
+application {
+    mainClass = 'com.triumphinteractive.reload.samples.grailsscale.Application'
+}
+
+def agentJar = project(':triumph-reload-agent').tasks.named('jar', Jar).flatMap { it.archiveFile }
+def gspClasses = files(layout.buildDirectory.dir('gsp-classes/main'))
+def jbrVersion = providers.gradleProperty('triumph.reload.jbr-version')
+    .map { JavaLanguageVersion.of(it as int) }
+    .orElse(JavaLanguageVersion.of(21))
+def jbrLauncher = javaToolchains.launcherFor {
+    languageVersion = jbrVersion
+    vendor = JvmVendorSpec.JETBRAINS
+}
+
+tasks.register('writeDevtoolsRuntimeClasspath') {
+    group = 'verification'
+    description = 'Writes the Grails scale runtime classpath plus Spring Boot DevTools.'
+    dependsOn compileGroovyPages
+    def classpathOut = layout.buildDirectory.file('verification/devtools-runtime-classpath.txt')
+    def runtimePath = providers.provider {
+        (configurations.comparisonDevtools + sourceSets.main.runtimeClasspath + gspClasses).asPath
+    }
+    inputs.property('runtimePath', runtimePath)
+    outputs.file(classpathOut)
+    doLast {
+        def output = classpathOut.get().asFile
+        output.parentFile.mkdirs()
+        output.text = runtimePath.get()
+    }
+}
+
+tasks.register('writeRuntimeClasspath') {
+    group = 'verification'
+    description = 'Writes the Grails scale runtime classpath for a finite external launch.'
+    dependsOn compileGroovyPages
+    def classpathOut = providers.gradleProperty('classpathOut')
+        .orElse(layout.buildDirectory.file('verification/runtime-classpath.txt').map { it.asFile.absolutePath })
+    def runtimePath = providers.provider { (sourceSets.main.runtimeClasspath + gspClasses).asPath }
+    inputs.property('runtimePath', runtimePath)
+    outputs.file(classpathOut)
+    doLast {
+        def output = file(classpathOut.get())
+        output.parentFile.mkdirs()
+        output.text = runtimePath.get()
+    }
+}
+
+tasks.register('runGrailsScale', JavaExec) {
+    group = 'application'
+    description = 'Runs the Grails scale fixture on required enhanced JBR with the Triumph Java agent.'
+    dependsOn ':triumph-reload-agent:jar', compileGroovyPages
+    mainClass = application.mainClass
+    classpath = sourceSets.main.runtimeClasspath + gspClasses
+    workingDir = rootProject.projectDir
+    args '--server.port=8099'
+    if (providers.gradleProperty('triumph.optimizedLaunch').map { it.toBoolean() }.getOrElse(true)) {
+        jvmArgs '-XX:TieredStopAtLevel=1'
+    }
+    javaLauncher = jbrLauncher
+    doFirst {
+        jvmArgs "-javaagent:${agentJar.get().asFile.absolutePath}"
+        jvmArgs '-XX:+AllowEnhancedClassRedefinition'
+    }
+}
+
+tasks.register('generateScaleArtefacts', Exec) {
+    group = 'build'
+    description = 'Regenerates committed scale-fixture domains, services, controllers, and views.'
+    workingDir = projectDir
+    commandLine 'py', '-3', 'generate-artefacts.py'
+}
+
+def provenanceSnapshot = layout.buildDirectory.file('tmp/triumphReload/provenance-source.snapshot')
+    .get().asFile.toPath()
+def provenanceOutput = layout.buildDirectory.dir('classes/groovy/main').get().asFile.toPath()
+def provenanceRoots = {
+    [
+        'grails-app/init',
+        'grails-app/controllers',
+        'grails-app/domain',
+        'grails-app/services',
+        'grails-app/taglib'
+    ].collect { file(it).toPath() }
+}
+def invokeProvenance = { String method ->
+    def urls = sourceSets.main.compileClasspath.files.collect { it.toURI().toURL() } as URL[]
+    try (def loader = new URLClassLoader(urls, ClassLoader.platformClassLoader)) {
+        def type = Class.forName('com.triumphinteractive.reload.engine.CompilationProvenance', true, loader)
+        type.getMethod(method, List, java.nio.file.Path, java.nio.file.Path)
+            .invoke(null, provenanceRoots(), provenanceOutput, provenanceSnapshot)
+    }
+}
+def prepareTriumphReloadProvenance = tasks.register('prepareTriumphReloadProvenance') {
+    doLast {
+        java.nio.file.Files.deleteIfExists(provenanceSnapshot)
+    }
+}
+
+tasks.named('compileGroovy') {
+    dependsOn prepareTriumphReloadProvenance
+    outputs.cacheIf { false }
+    doFirst {
+        invokeProvenance('capture')
+    }
+    doLast {
+        invokeProvenance('publish')
+    }
+}
+
+def publishTriumphReloadProvenance = tasks.register('publishTriumphReloadProvenance') {
+    dependsOn tasks.named('compileGroovy')
+    def provenanceFile = provenanceOutput.resolve('.triumph-reload-provenance').toFile()
+    outputs.file(provenanceFile)
+    outputs.upToDateWhen { false }
+    doLast {
+        invokeProvenance('capture')
+        invokeProvenance('publish')
+    }
+}
+
+tasks.named('classes') {
+    dependsOn publishTriumphReloadProvenance
+}
+
+tasks.named('bootRun', JavaExec) {
+    dependsOn ':triumph-reload-agent:jar'
+    workingDir = rootProject.projectDir
+    javaLauncher = jbrLauncher
+    doFirst {
+        jvmArgs "-javaagent:${agentJar.get().asFile.absolutePath}"
+        jvmArgs '-XX:+AllowEnhancedClassRedefinition'
+        jvmArgs '-Dgrails.env=development'
+        jvmArgs "-Dbase.dir=${projectDir.absolutePath}"
+    }
+}

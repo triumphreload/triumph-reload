@@ -1,0 +1,28 @@
+site:
+  title: Triumph Reload Documentation
+  start_page: ROOT::index.adoc
+
+content:
+  sources:
+    - url: .
+      branches: HEAD
+      start_path: docs-site
+      worktrees: true
+
+asciidoc:
+  attributes:
+    page-pagination: ''
+
+antora:
+  extensions:
+    - require: './docs-site/local-worktree.cjs'
+    - require: '@antora/lunr-extension'
+      index_latest_only: true
+
+ui:
+  bundle:
+    url: https://gitlab.com/antora/antora-ui-default/-/jobs/artifacts/HEAD/raw/build/ui-bundle.zip?job=bundle-stable
+    snapshot: true
+
+output:
+  dir: ./build/site

@@ -1,0 +1,4 @@
+org.springframework.boot.SpringApplicationRunListener=\
+com.triumphinteractive.reload.spring.TriumphReloadSpringApplicationRunListener
+org.springframework.boot.EnvironmentPostProcessor=\
+com.triumphinteractive.reload.spring.TriumphDevelopmentPropertyDefaults
