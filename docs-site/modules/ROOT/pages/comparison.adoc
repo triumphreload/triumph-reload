@@ -1,0 +1,71 @@
+= Grails 8 Reload Comparison
+
+== Current CPU-Gated Incremental Comparison
+
+The current comparison exercises a Grails 8 scale application with **50 GORM domains and 159 sources** on Windows 11 and JetBrains Runtime 21 (`-XX:+AllowEnhancedClassRedefinition`, `-XX:TieredStopAtLevel=1`), using incremental compilation (`-Ptriumph.comparisonCompile=incremental`). Visibility runs from immediately before the source write until the complete matching HTTP 200 response arrives. Startup, baseline preparation, idle waits, and 60-second post-edit stability checks are outside the edit timer.
+
+Every shared Triumph and enhanced HotSwap sample below passed CPU qualification on clean detached checkouts of commit `3f25f77` (5 consecutive idle samples ≤ 15% total CPU before the edit, and ~205 ms `GetSystemTimes` windows throughout each edit with < 85% total CPU and ≤ 15% estimated background CPU). All 26 accepted saves completed with **34,160 matching HTTP 200 polls** and **zero post-first-match failures**. One measured iteration per cell establishes a clean CPU-qualified snapshot, not a multi-sample distribution.
+
+=== First Edit After Startup (21 Scenarios)
+
+Shared 10 edits (Triumph & HotSwap) are from the CPU-gated `3f25f77` run; the 11 structural Triumph rows and the DevTools column are from the {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 incremental speed report] (where the DevTools column shows the faster of the two measured DevTools configurations, `DEVTOOLS` vs `DEVTOOLS_BOOTRUN`, per row).
+
+[cols="2,1,1,1",options="header"]
+|===
+|Edit |Triumph Reload |Enhanced HotSwap (JDWP) |Spring Boot DevTools (best of 2 modes)
+|Controller body |*0.509 s* |0.723 s |7.395 s
+|GORM service body |*0.377 s* |0.459 s |7.564 s
+|GORM finder (add) |*0.981 s* |1.080 s |7.921 s
+|Tag library body |*0.351 s* |0.383 s |6.123 s
+|Interceptor body |*0.337 s* |0.387 s |6.623 s
+|Command constraint |*0.330 s* |0.384 s |6.646 s
+|GSP body |*0.109 s* |0.179 s |0.163 s
+|GSP layout |*0.302 s* |0.469 s |0.577 s
+|GSP template |*0.114 s* |0.183 s |0.205 s
+|Messages (i18n) |0.054 s |0.009 s |*0.008 s*
+|Controller add action |*5.801 s* |Timeout |7.247 s
+|Controller signature |7.327 s |Timeout |*7.119 s*
+|Controller add field |*4.780 s* |Timeout |8.067 s
+|Domain add property |*6.012 s* |Timeout |7.151 s
+|Domain association |*5.938 s* |Timeout |7.176 s
+|Domain constraint |*4.231 s* |Timeout |7.904 s
+|Tag library add field |*4.267 s* |Timeout |7.208 s
+|Interceptor structural |*4.449 s* |Timeout |6.532 s
+|URL mappings |*4.040 s* |Timeout |6.489 s
+|Configuration YAML |*3.857 s* |Timeout |6.714 s
+|BootStrap init |*4.525 s* |Timeout |7.044 s
+|===
+
+=== Controller Saves in One Running Application (CPU-Gated, `3f25f77`)
+
+[cols="2,1,1,1",options="header"]
+|===
+|Save |Triumph Reload |Enhanced HotSwap |Delta (T − H)
+|Edit (1-forward) |*0.519 s* |0.656 s |-137 ms
+|Undo (2-reverse) |*0.459 s* |0.583 s |-124 ms
+|Reapply (3-forward) |*0.429 s* |0.457 s |-28 ms
+|===
+
+== Timing Boundaries and Trade-Offs
+
+* **In-place Groovy edits (6/6 Triumph wins):** Triumph's isolated C2 Groovy compiler worker overlaps speculative compilation with the watcher quiet window and compiles minimal scope (`1/159` sources on body/constraint edits; `3/159` on additive GORM finders), preserving bean and PID identity.
+* **Views & i18n:** Triumph's fast-resource quiet window (15 ms) lets GSP body, layout, and template edits settle faster than both HotSwap and DevTools. On `i18n`, Triumph's engine eviction completed in 9 ms; the 54 ms visible time reflects the 15 ms filesystem quiet window plus one 40 ms HTTP polling step, whereas the HotSwap driver copies the known file path directly before the first poll.
+* **Structural & config edits (11 scenarios):** JDWP HotSwap leaves all 11 stale/timed out because it cannot refresh Grails artefact registrations, URL mappings, GORM Hibernate metadata, or `BootStrap.init`. Triumph applies all 11 in the same PID via incremental structural compilation and a same-PID context rebuild (replacing beans with a brief exclusive handoff window). H2 create-drop does not establish schema migration or data preservation.
+* **Native Grails baseline:** In earlier four-way testing, Grails' native development reload only made the three GSP edits visible in this fixture; class and message edits remained stale due to static controller references, abstract GORM Data Service classes, and indefinitely cached Spring message sources.
+
+== Reproduce and Audit
+
+Run a Triumph-only single-iteration slice first from the repository root; see the {repo-url}/verification/README.md[verification guide] for runner controls:
+
+[source,powershell]
+----
+.\gradlew.bat :verification-runner:proveScaleComparison "-Ptriumph.comparisonModes=TRIUMPH" "-Ptriumph.comparisonIterations=1" "-Ptriumph.comparisonWarmups=0" "-Ptriumph.comparisonCompile=incremental" "-Ptriumph.comparisonOptimizedLaunch=true" "-Ptriumph.comparisonGroovyWorker=true" "-Ptriumph.comparisonChanges=controller-body,gorm-service-add-finder"
+----
+
+Source reports and attempt CSVs:
+
+* {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77.md[CPU-gated Triumph vs HotSwap report (`3f25f77`)] and {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77-attempts.csv[all 27 recorded attempts CSV].
+* {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 incremental speed report] (21-edit structural Triumph & DevTools `DEVTOOLS` / `DEVTOOLS_BOOTRUN` baselines).
+* Historical October 2026 full-Gradle-compile baselines (superseded by incremental compilation and the Groovy compiler worker) are archived under {repo-url}/verification/results/README.md[verification/results/README.md].
+
+Source: {repo-url}/samples/grails-scale/README.md[sample application README] and {repo-url}/verification/README.md[verification guide].

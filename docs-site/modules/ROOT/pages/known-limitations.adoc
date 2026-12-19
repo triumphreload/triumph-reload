@@ -1,0 +1,43 @@
+= Known Limitations
+
+== IDE and External Build Output
+
+Triumph tracks the bytes it defined or successfully redefined each class from, independently of IDE or external-build output. Debugger HotSwap or another agent's redefinition makes that class rebuild once on its next edit. Class-file transformers must be deterministic.
+
+== Compilation
+
+Multiple top-level classes in one Groovy source prevent reuse of the published baseline and cause two whole-application startup compilations. Keep one top-level class per file as a workaround. Extracting the sample application's `NameCommand` restored baseline reuse in that application, not a general ownership fix. Its measured structural class edits still compiled the whole application, roughly 16000 ms before context replacement.
+
+Reload compilation detects compiler settings from published classes separately for javac and groovyc. Processors supplied only through Gradle's `annotationProcessor` configuration, such as Lombok, don't run during reload compilation.
+
+== Startup Effects
+
+A `grails-app/init` `BootStrap` edit replaces the Grails context. The previous context closes first, so `BootStrap.destroy` runs once, then the replacement runs `BootStrap.init` once. `dbCreate` `create` and `create-drop` recreate the schema, so seeds are not duplicated. `update` and `none` keep the schema, so a second init can insert again, the same as a process restart. Constructors and class initializers still aren't rerun for existing instances during in-place redefinition.
+
+== Grails Native Watcher
+
+Triumph disables Grails' native development compiler/plugin watcher by default when active. Development mode and GSP recompile-on-refresh stay enabled. After Triumph publishes the new bytes, it dispatches plugin `watchedResources` `onChange` and `application.groovy` `onConfigChange` without letting plugins compile. Artefacts Triumph already refreshes are not notified again. A plugin refresh failure fails the reload. Files outside Triumph's watched roots are still lost. `-Dtriumph.reload.grails.native-reload=keep` opts out but permits competing reloaders that can leave behavior stale. See xref:configuration.adoc[].
+
+== Framework State and Availability
+
+Jackson 2 and 3 mapper caches are inspected read-only before and after an otherwise approved enhanced structural redefinition. Cached key classes are checked through their declared bean property type graph, including generic bindings, arrays, records and inherited types. This detects dependencies whose own cache entries were evicted. A reachable changed class (including nested/generated companions), polymorphic type annotations, enabled default typing, an inspection failure, or exceeding the 2000-type graph bound forces context rebuild instead. If a request populates a relevant cache between inspection and JVM mutation, the post-mutation check replaces the context through the engine's recovery path and reports CONTEXT_REBUILD, never an applied in-place outcome. If replacement is unavailable or unsuccessful, JVM restart is required. Body-only edits do not inspect Jackson. Declaration annotation changes, including annotation values and parameter annotations, are structural, not body-only.
+
+Discovery covers already-created mapper beans in the live context and parents, mappers held by HTTP message converter beans and `RequestMappingHandlerAdapter` converters, already-created FactoryBean products, and an initialized Jackson 3 `JsonMapper.shared()`. Lazy beans and FactoryBean products are never created for inspection, and proxy targets are never obtained. Mappers outside these discoverable locations are not checked.
+
+The property graph includes Jackson-annotated accessor and creator signatures, including generic parameter and return types. A reached Object-valued property always forces context rebuild because it can retain a codec for any runtime subtype. Interface, abstract-class and type-variable property declarations fail closed unless the changed classes can be proved unrelated to the declared type. Registered mix-ins on reached types also force rebuild because their effective member relevance is not inferred.
+
+A request building a Jackson serializer or deserializer at the exact moment a structural reload is applied in place can publish a codec for the previous class shape. The reload is reported applied, and the old JSON shape can persist for that mapper until the next context rebuild or restart. This race only affects structural in-place reloads of classes being serialized concurrently, not body-only reloads. Workaround: trigger any context-rebuilding change or restart.
+
+Context rebuilds do not inspect or validate Jackson: a fresh context normally creates fresh mappers. A mapper held in a library or parent-loader static field survives context rebuilds; configuration baked into that mapper is re-derived only on process restart. Restart when changing classes or configuration consumed by such a surviving mapper.
+
+Enhanced support is deny-by-default, not all changes accepted by JBR. Proxies/AOP, ambiguous or uninstantiated controllers, controller factories, named or additionally annotated controllers, general Groovy structural changes, and structural shapes outside the documented Java member policies aren't enhanced-allow cases. Body-only TagLib and Groovy interceptor proofs don't establish structural enhanced support.
+
+The narrow Groovy exception is additive GORM `@grails.gorm.services.Service` methods on an abstract data-service root and its generated `$...Implementation` family, including owned generated closures. Approval requires a complete, proven family, one unproxied singleton with an initialized datastore and transaction manager, and default dispatch metaclasses. The GORM data-service JBR test proves this enhanced path after prior dispatch use. The scale sample still rebuilds for finder additions because its bootstrap companion bytes are unproven; the family exception does not bypass byte provenance checks. Ordinary controller closures do not trigger full-universe compilation for this exception.
+
+Plain Java Spring `@RestController` singletons can add new standard MVC mapping methods through enhanced redefinition. Removing a handler or changing an existing handler's mapping or parameter metadata requires a context rebuild. That rebuild resets class and cache identity before a removed signature can be re-added with different metadata. In-flight requests can repopulate Spring's reflection and argument-resolution caches with old `Method` metadata, so existing handler identities are fail-closed. New handler discovery requires standard `RequestMappingHandlerMapping` and `RequestMappingHandlerAdapter` beans without custom argument resolvers; body-only and unannotated member changes skip MVC refresh and do not need them. Registry write locks fence new routing lookups across redefinition and metadata refresh; already-dispatched requests are not drained and may finish old frames. Controller class annotations, injection annotations, advice, validation annotations, custom composed mappings, and framework topology changes remain rebuild cases. Registration failure after enhanced mutation requires JVM restart even when the old mapping registry is restored. Proxy regeneration and selective new-bean or configuration registration are not implemented.
+
+Context rebuilds retain the PID, not bean state or uninterrupted availability. GORM closes before replacement registration, and URL mapping discovery requires exclusive handoff. Neither a bound loopback port nor the H2 create-drop application proves zero-downtime, in-flight preservation, in-place GORM identity, schema migration, or data preservation. The loopback holder's lack of connection admission limits remains a local resource-exhaustion concern.
+
+Watcher overflow recovery rescans committed sources and existing watched resources but doesn't detect resources deleted during the overflow window. Missing source roots or compilation failure leave the batch unapplied.
+
+Source: {repo-url}/README.md[README] and {repo-url}/COMPATIBILITY.md[compilation limit].

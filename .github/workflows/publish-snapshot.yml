@@ -1,0 +1,32 @@
+name: Publish Maven Central snapshot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-snapshot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Require a snapshot version
+        shell: bash
+        run: |
+          version="$(bash ./gradlew -q :printVersion --no-daemon --console=plain)"
+          if [[ ! "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ || "$version" != *-SNAPSHOT ]]; then
+            echo "Snapshot publishing requires a -SNAPSHOT version; found '$version'." >&2
+            exit 1
+          fi
+      - name: Publish all snapshots
+        env:
+          ORG_GRADLE_PROJECT_centralPortalUsername: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          ORG_GRADLE_PROJECT_centralPortalPassword: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+        run: bash ./gradlew publishAggregationToCentralSnapshots --no-daemon --console=plain

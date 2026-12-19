@@ -1,0 +1,15 @@
+dependencies {
+    api project(':triumph-reload-core')
+    compileOnly project(':triumph-reload-agent')
+    compileOnly platform("org.springframework.boot:spring-boot-dependencies:${rootProject.frameworkVersions.springBoot}")
+    compileOnly 'org.springframework.boot:spring-boot'
+    compileOnly 'jakarta.servlet:jakarta.servlet-api'
+    testImplementation platform("org.springframework.boot:spring-boot-dependencies:${rootProject.frameworkVersions.springBoot}")
+    testImplementation 'jakarta.servlet:jakarta.servlet-api'
+    testImplementation 'org.apache.tomcat.embed:tomcat-embed-core'
+    testImplementation 'org.eclipse.jetty.ee11:jetty-ee11-servlet'
+    testImplementation 'org.springframework:spring-test'
+    testImplementation 'org.springframework:spring-web'
+    testImplementation 'org.springframework.boot:spring-boot'
+    testImplementation project(':triumph-reload-engine')
+}

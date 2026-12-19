@@ -1,0 +1,54 @@
+= Getting Started
+
+== Grails 8 Application
+
+Add this line to the existing `plugins` block in `build.gradle`, and you're ready to run:
+
+[source,groovy]
+----
+plugins {
+    id 'com.triumphinteractive.reload' version '1.0.0-RC1'
+}
+----
+
+Keep your existing Grails plugins and `repositories { mavenCentral() }`. Grails 8 already applies the Spring Boot plugin it needs; don't add a separate Spring Boot plugin for Triumph. The Triumph plugin adds `triumph-reload-grails` automatically, so no explicit Triumph dependency is needed.
+
+== Spring Boot Application
+
+Keep your existing Spring Boot setup and Maven Central repository, and add the Triumph plugin to `build.gradle`:
+
+[source,groovy]
+----
+plugins {
+    id 'org.springframework.boot' version '4.1.1'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC1'
+}
+----
+
+The Triumph plugin adds `triumph-reload-spring` automatically.
+
+== Run
+
+[source,bash]
+----
+./gradlew bootRun
+----
+
+Requirements: Grails 8.0.0 or later (earlier Grails versions are not supported), or Spring Boot 4.1; Java 21-compatible classes; enhanced JBR 21 (default) or 25 discoverable by Gradle.
+
+The plugin selects the JBR application launcher, adds `-XX:+AllowEnhancedClassRedefinition` and one plugin-owned Triumph `-javaagent`, and configures `bootRun` for framework auto-attach. It supplies the engine, adapter, source roots, class/resource output paths, automatic Groovy compiler worker (`auto`), asynchronous baseline warmup, loopback browser live reload (`/__triumph`), and watch timing defaults. You don't need to configure these yourself. Gradle itself may run on another compatible JDK; the plugin selects the application runtime, not the compilation toolchain.
+
+== If JBR Isn't Installed
+
+For automatic JBR provisioning, add the Foojay resolver to the existing `plugins` block in `settings.gradle`:
+
+[source,groovy]
+----
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+----
+
+The default plugin repository is the Gradle Plugin Portal; keep it available if you customize plugin resolution. Libraries resolve from Maven Central. Select JBR 25 with `./gradlew bootRun -Ptriumph.reload.jbr-version=25`, or inspect the resolved setup with `./gradlew triumphReloadInfo`.
+
+When active on Grails, Triumph disables the native development compiler/plugin watcher by default. See xref:configuration.adoc[configuration] for the opt-out and xref:known-limitations.adoc[known limitations] for supported edits. Local-build installation belongs in xref:contributing.adoc[contributing].

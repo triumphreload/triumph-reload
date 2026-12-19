@@ -1,0 +1,404 @@
+import java.nio.charset.Charset
+
+apply plugin: 'application'
+
+abstract class ReloadProofBuildLock implements org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>, AutoCloseable {
+    private java.nio.channels.FileChannel channel
+    private java.nio.channels.FileLock lock
+
+    synchronized void acquire(File file) {
+        file.parentFile.mkdirs()
+        try {
+            channel = java.nio.channels.FileChannel.open(file.toPath(),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)
+            lock = channel.tryLock()
+            if (lock == null) {
+                throw new IOException('lock held')
+            }
+        } catch (IOException | java.nio.channels.OverlappingFileLockException failure) {
+            channel?.close()
+            channel = null
+            throw new GradleException("Another reload proof/comparison run holds ${file}; concurrent runs are refused", failure)
+        }
+    }
+
+    @Override
+    void close() {
+        try {
+            lock?.release()
+        } finally {
+            channel?.close()
+        }
+    }
+}
+
+def proofBuildLock = gradle.sharedServices.registerIfAbsent('reloadProofBuildLock', ReloadProofBuildLock) {}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.path in [':verification-runner:proveReloads',
+        ':verification-runner:proveScaleReloads', ':verification-runner:proveScaleComparison'] }) {
+        proofBuildLock.get().acquire(rootProject.file('.gradle/reload-proof-build.lock'))
+    }
+}
+
+dependencies {
+    implementation project(':triumph-reload-engine')
+}
+
+sourceSets {
+    proof {
+        java.srcDir 'src/proof/java'
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+    test {
+        compileClasspath += sourceSets.proof.output
+        runtimeClasspath += sourceSets.proof.output
+    }
+}
+
+configurations {
+    proofImplementation.extendsFrom implementation
+    proofRuntimeOnly.extendsFrom runtimeOnly
+}
+
+dependencies {
+    proofImplementation platform("org.junit:junit-bom:${rootProject.frameworkVersions.junit}")
+    proofImplementation 'org.junit.jupiter:junit-jupiter'
+    proofImplementation 'net.java.dev.jna:jna:5.17.0'
+    testRuntimeOnly 'net.java.dev.jna:jna:5.17.0'
+    proofImplementation project(':samples:tcp-failover-proxy')
+    proofRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testRuntimeOnly platform("org.apache.grails:grails-bom:${rootProject.frameworkVersions.grails}")
+    testRuntimeOnly 'org.apache.groovy:groovy'
+}
+
+def proofJbrVersion = providers.gradleProperty('triumph.reload.jbr-version')
+    .map { JavaLanguageVersion.of(it as int) }
+    .orElse(JavaLanguageVersion.of(21))
+def proofJbrLauncher = javaToolchains.launcherFor {
+    languageVersion = proofJbrVersion
+    vendor = JvmVendorSpec.JETBRAINS
+}
+def proofAgentJar = project(':triumph-reload-agent').tasks.named('jar', Jar).flatMap { it.archiveFile }
+def springClasspathFile = project(':samples:spring-sample').layout.buildDirectory.file('verification/runtime-classpath.txt')
+def grailsClasspathFile = project(':samples:grails-sample').layout.buildDirectory.file('verification/runtime-classpath.txt')
+def grailsScaleClasspathFile = project(':samples:grails-scale').layout.buildDirectory.file('verification/runtime-classpath.txt')
+def devtoolsClasspathFile = project(':samples:devtools-baseline').layout.buildDirectory.file('verification/runtime-classpath.txt')
+
+def configureProofTest = { Test task ->
+    task.testClassesDirs = sourceSets.proof.output.classesDirs
+    task.classpath = sourceSets.proof.runtimeClasspath
+    task.maxParallelForks = 1
+    task.systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+    task.systemProperty 'triumph.repoRoot', rootProject.projectDir.absolutePath
+    task.systemProperty 'triumph.agentJar', proofAgentJar.get().asFile.absolutePath
+    task.systemProperty 'triumph.springClasspath', springClasspathFile.get().asFile.absolutePath
+    task.systemProperty 'triumph.grailsClasspath', grailsClasspathFile.get().asFile.absolutePath
+    task.systemProperty 'triumph.grailsScaleClasspath', grailsScaleClasspathFile.get().asFile.absolutePath
+    task.systemProperty 'triumph.devtoolsClasspath', devtoolsClasspathFile.get().asFile.absolutePath
+    task.systemProperty 'triumph.devtoolsMain', 'com.triumphinteractive.reload.samples.devtools.DevtoolsBaselineApplication'
+    task.systemProperty 'triumph.grailsMain', 'com.triumphinteractive.reload.samples.grails.Application'
+    task.systemProperty 'triumph.grailsScaleMain', 'com.triumphinteractive.reload.samples.grailsscale.Application'
+    task.systemProperty 'triumph.springMain', 'com.triumphinteractive.reload.samples.spring.SpringSampleApplication'
+    task.systemProperty 'triumph.proofDelta', providers.gradleProperty('triumph.proofDelta').getOrElse('all')
+    task.inputs.property('triumph.reload.jbr-version', providers.gradleProperty('triumph.reload.jbr-version').orElse('21'))
+    task.outputs.upToDateWhen { false }
+    task.outputs.cacheIf { false }
+    task.doFirst {
+        try {
+            final def javaHome = proofJbrLauncher.get().executablePath.asFile
+            if (!javaHome.isFile()) {
+                throw new GradleException("Required JetBrains Runtime executable is missing: ${javaHome}")
+            }
+            task.systemProperty 'triumph.jbrJava', javaHome.absolutePath
+        } catch (GradleException exception) {
+            throw exception
+        } catch (Exception exception) {
+            throw new GradleException(
+                'proveReloads and proveScaleReloads require a compatible JetBrains Runtime toolchain.',
+                exception)
+        }
+    }
+}
+
+tasks.register('proveReloads', Test) {
+    group = 'verification'
+    description = 'Runs the opt-in surgical JBR framework reload, JVMTI, proxy, and benchmark proofs.'
+    configureProofTest(it)
+    exclude '**/ScaleReloadProofTest.class', '**/ScaleComparisonProofTest.class'
+    dependsOn ':triumph-reload-agent:jar',
+        ':samples:spring-sample:classes', ':samples:spring-sample:writeRuntimeClasspath',
+        ':samples:grails-sample:classes', ':samples:grails-sample:compileGroovyPages',
+        ':samples:grails-sample:writeRuntimeClasspath', ':samples:tcp-failover-proxy:classes',
+        ':samples:devtools-baseline:classes', ':samples:devtools-baseline:writeRuntimeClasspath',
+        ':samples:reload-bench:runBench',
+        'writeTier15ProbeArtifacts'
+}
+
+tasks.register('proveScaleReloads', Test) {
+    group = 'verification'
+    description = 'Runs the opt-in 50-domain Grails layer reload proofs.'
+    configureProofTest(it)
+    include '**/ScaleReloadProofTest.class'
+    systemProperty 'triumph.verifyGroovyWorker', providers.gradleProperty('triumph.verifyGroovyWorker').getOrElse('false')
+    dependsOn ':triumph-reload-agent:jar',
+        ':samples:grails-scale:classes', ':samples:grails-scale:compileGroovyPages',
+        ':samples:grails-scale:writeRuntimeClasspath'
+}
+
+tasks.register('proveScaleComparison', Test) {
+    group = 'verification'
+    description = 'Compares Triumph, Grails native reload, JBR enhanced HotSwap, and DevTools on the 50-domain Grails fixture.'
+    configureProofTest(it)
+    include '**/ScaleComparisonProofTest.class'
+    // The external compiler runs in this worker. Server JVM options are unchanged.
+    maxHeapSize = '1536m'
+    timeout = java.time.Duration.ofMinutes(480)
+    systemProperty 'triumph.comparisonIterations',
+        providers.systemProperty('triumph.comparisonIterations')
+            .orElse(providers.gradleProperty('triumph.comparisonIterations')).getOrElse('5')
+    systemProperty 'triumph.comparisonWarmups',
+        providers.systemProperty('triumph.comparisonWarmups')
+            .orElse(providers.gradleProperty('triumph.comparisonWarmups')).getOrElse('1')
+    systemProperty 'triumph.comparisonModes',
+        providers.gradleProperty('triumph.comparisonModes').getOrElse('TRIUMPH,GRAILS_NATIVE,HOTSWAP,DEVTOOLS,DEVTOOLS_BOOTRUN')
+    systemProperty 'triumph.comparisonChanges',
+        providers.gradleProperty('triumph.comparisonChanges').getOrElse('')
+    systemProperty 'triumph.comparisonGroovyWorker', providers.gradleProperty('triumph.comparisonGroovyWorker').getOrElse('false')
+    systemProperty 'triumph.comparisonSession',
+        providers.gradleProperty('triumph.comparisonSession').getOrElse('false')
+    systemProperty 'triumph.comparisonOptimizedLaunch',
+        providers.gradleProperty('triumph.comparisonOptimizedLaunch').getOrElse('false')
+    systemProperty 'triumph.comparisonCompile',
+        providers.gradleProperty('triumph.comparisonCompile').getOrElse('incremental')
+    systemProperty 'triumph.comparisonCompilerSettings',
+        layout.buildDirectory.file('verification/comparison-compiler.properties').get().asFile.absolutePath
+    jvmArgs '--add-modules', 'jdk.jdi'
+    testLogging {
+        showStandardStreams = true
+        events 'passed', 'failed', 'skipped', 'standardOut', 'standardError'
+    }
+    systemProperty 'triumph.grailsScaleDevtoolsClasspath',
+        project(':samples:grails-scale').layout.buildDirectory.file('verification/devtools-runtime-classpath.txt').get().asFile.absolutePath
+    // The nested HotSwap/DevTools compile excludes these jar tasks (ProofGroovyCompiler), so build them here.
+    dependsOn ':triumph-reload-agent:jar', ':triumph-reload-core:jar', ':triumph-reload-browser:jar',
+        ':triumph-reload-watch:jar',
+        ':triumph-reload-engine:jar', ':triumph-reload-spring:jar', ':triumph-reload-grails:jar',
+        ':samples:grails-scale:classes', ':samples:grails-scale:compileGroovyPages',
+        ':samples:grails-scale:writeRuntimeClasspath',
+        ':samples:grails-scale:writeDevtoolsRuntimeClasspath', ':samples:grails-scale:writeComparisonCompilerSettings'
+}
+
+def javaCompilerSettings = { JavaCompile task ->
+    [javaTarget: task.targetCompatibility, javaSource: task.sourceCompatibility,
+     javaDebug: task.options.debug.toString(), javaDebugLevel: task.options.debugOptions.debugLevel ?: '',
+     javaEncoding: task.options.encoding ?: Charset.defaultCharset().name(),
+     javaRelease: task.options.release.present ? task.options.release.get().toString() : '',
+     javaArgs: (task.options.compilerArgs + task.options.compilerArgumentProviders.collectMany {
+         it.asArguments().toList()
+     }).join('\n')]
+}
+
+def javaMetadataFixture = layout.buildDirectory.dir('verification/java-metadata')
+def writeJavaMetadataSource = tasks.register('writeJavaMetadataSource') {
+    def source = javaMetadataFixture.map { it.file('src/example/Metadata.java') }
+    outputs.file(source)
+    doLast {
+        def file = source.get().asFile
+        file.parentFile.mkdirs()
+        file.setText('''package example;
+public class Metadata {
+    public String value(String input) {
+        String local = input + "caf\u00e9";
+        return local;
+    }
+}
+''', 'UTF-16')
+    }
+}
+def metadataCompilers = ['full', 'partial', 'none'].collect { variant ->
+    tasks.register('compileJavaMetadata' + variant.capitalize(), JavaCompile) {
+        dependsOn writeJavaMetadataSource
+        source javaMetadataFixture.map { it.dir('src') }
+        classpath = files()
+        destinationDirectory = javaMetadataFixture.map { it.dir(variant) }
+        outputs.file(javaMetadataFixture.map { it.file(variant + '.properties') })
+        options.encoding = 'UTF-16'
+        options.release = 17
+        options.debug = variant != 'none'
+        if (variant == 'partial') {
+            options.debugOptions.debugLevel = 'source,lines'
+        }
+        options.compilerArgs += ['-parameters']
+        doLast {
+            def settings = new Properties()
+            javaCompilerSettings(it).each { key, value -> settings.setProperty(key, value) }
+            javaMetadataFixture.get().file(variant + '.properties').asFile.withOutputStream {
+                settings.store(it, 'JavaCompile metadata fixture settings')
+            }
+        }
+    }
+}
+
+def comparisonCompilerSettings = layout.buildDirectory.file('verification/comparison-compiler.properties')
+project(':samples:grails-scale').tasks.register('writeComparisonCompilerSettings') {
+    dependsOn ':samples:grails-scale:classes'
+    outputs.upToDateWhen { false }
+    doLast {
+        def fixture = project(':samples:grails-scale')
+        def groovy = fixture.tasks.named('compileGroovy').get()
+        def java = fixture.tasks.named('compileJava').get()
+        def settings = new Properties()
+        settings.setProperty('classpath', groovy.classpath.asPath)
+        settings.setProperty('compilerClasspath', groovy.groovyClasspath.asPath)
+        settings.setProperty('sources', fixture.sourceSets.main.allSource.files.findAll {
+            it.name.endsWith('.groovy') || it.name.endsWith('.java')
+        }.collect { it.absolutePath }.join('\n'))
+        settings.setProperty('resourceRoots', fixture.sourceSets.main.resources.srcDirs.collect { it.absolutePath }.join('\n'))
+        settings.setProperty('views', fixture.file('grails-app/views').absolutePath)
+        settings.setProperty('target', groovy.targetCompatibility)
+        settings.setProperty('parameters', groovy.groovyOptions.parameters.toString())
+        settings.setProperty('debug', groovy.options.debug.toString())
+        settings.setProperty('encoding', groovy.groovyOptions.encoding ?: 'UTF-8')
+        settings.setProperty('configurationScript', groovy.groovyOptions.configurationScript?.absolutePath ?: '')
+        javaCompilerSettings(java).each { key, value -> settings.setProperty(key, value) }
+        groovy.groovyOptions.optimizationOptions.each { key, value ->
+            settings.setProperty('optimization.' + key, value.toString())
+        }
+        def fork = groovy.groovyOptions.forkOptions
+        def arguments = (fork.jvmArgs ?: []) + fork.jvmArgumentProviders.collectMany { it.asArguments().toList() }
+        arguments.findAll { it.startsWith('-D') }.each { argument ->
+            def pair = argument.substring(2).split('=', 2)
+            settings.setProperty('system.' + pair[0], pair.length == 2 ? pair[1] : '')
+        }
+        def output = comparisonCompilerSettings.get().asFile
+        output.parentFile.mkdirs()
+        output.withOutputStream { settings.store(it, 'Resolved fixture compiler settings; excluded from measured compilation') }
+    }
+}
+
+def tier15ProbeArtifacts = layout.buildDirectory.file('verification/tier15-probe-artifacts.txt')
+
+tasks.register('writeTier15ProbeArtifacts') {
+    dependsOn ':triumph-reload-agent:jar', ':triumph-reload-engine:classes', ':triumph-reload-core:classes', ':triumph-reload-watch:classes'
+    outputs.file(tier15ProbeArtifacts)
+    outputs.upToDateWhen { false }
+    doLast {
+        def agentJars = file('../triumph-reload-agent/build/libs').listFiles().findAll {
+            it.isFile() && it.name.startsWith('triumph-reload-agent-') && it.name.endsWith('.jar')
+                && !it.name.contains('-sources') && !it.name.contains('-javadoc')
+        }
+        def asmJars = configurations.runtimeClasspath.files.findAll { it.name == "asm-${rootProject.frameworkVersions.asm}.jar" }
+        if (agentJars.size() != 1 || asmJars.size() != 1) {
+            throw new GradleException('Tier 1.5 probe artifacts are missing or ambiguous.')
+        }
+        def artifactFile = tier15ProbeArtifacts.get().asFile
+        artifactFile.parentFile.mkdirs()
+        def bundledAsm = new File(artifactFile.parentFile, asmJars[0].name)
+        java.nio.file.Files.copy(asmJars[0].toPath(), bundledAsm.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        def repoRoot = rootProject.projectDir.toPath().toRealPath()
+        def relative = { File candidate ->
+            def real = candidate.toPath().toRealPath()
+            if (!real.startsWith(repoRoot)) {
+                throw new GradleException("Tier 1.5 probe artifact escapes the repository: ${real}")
+            }
+            repoRoot.relativize(real).toString().replace('\\', '/')
+        }
+        artifactFile.text = [
+            relative(agentJars[0]),
+            relative(file('../triumph-reload-engine/build/classes/java/main')),
+            relative(file('../triumph-reload-core/build/classes/java/main')),
+            relative(file('../triumph-reload-watch/build/classes/java/main')),
+            relative(bundledAsm)
+        ].join('\n') + '\n'
+    }
+}
+
+tasks.register('seedStaleForeignTier15ProbeArtifacts') {
+    doLast {
+        def artifactFile = tier15ProbeArtifacts.get().asFile
+        artifactFile.parentFile.mkdirs()
+        artifactFile.text = [
+            '/mnt/c/foreign/triumph-reload-agent-0.1.0-SNAPSHOT.jar',
+            '/mnt/c/foreign/triumph-reload-engine/build/classes/java/main',
+            '/home/foreign/triumph-reload-core/build/classes/java/main',
+            '/home/foreign/triumph-reload-watch/build/classes/java/main',
+            '/home/foreign/asm-9.9.jar'
+        ].join('\n') + '\n'
+    }
+}
+
+tasks.named('writeTier15ProbeArtifacts') {
+    mustRunAfter 'seedStaleForeignTier15ProbeArtifacts'
+}
+
+tasks.register('assertStaleTier15ProbeArtifactsRefresh') {
+    dependsOn 'seedStaleForeignTier15ProbeArtifacts', 'writeTier15ProbeArtifacts'
+    doLast {
+        def artifactFile = tier15ProbeArtifacts.get().asFile
+        def text = artifactFile.getText('UTF-8')
+        if (text.contains('/mnt/c/foreign/') || text.contains('/home/foreign/')) {
+            throw new GradleException('Tier 1.5 probe artifacts kept a foreign-platform manifest.')
+        }
+        def repoRoot = rootProject.projectDir.toPath().toRealPath()
+        def lines = text.readLines().findAll { !it.isBlank() }
+        if (lines.size() != 5) {
+            throw new GradleException('Tier 1.5 probe artifacts were not rewritten to five host paths.')
+        }
+        lines.each { line ->
+            def resolved = repoRoot.resolve(line).toRealPath()
+            if (!resolved.startsWith(repoRoot) || !resolved.toFile().exists()) {
+                throw new GradleException("Tier 1.5 probe artifact is missing after refresh: ${line}")
+            }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn 'assertStaleTier15ProbeArtifactsRefresh'
+}
+
+tasks.named('test') {
+    useJUnitPlatform { excludeTags 'real-gradle' }
+    dependsOn metadataCompilers
+    systemProperty 'triumph.javaMetadataFixture', javaMetadataFixture.get().asFile.absolutePath
+    systemProperty 'triumph.proof.test-classpath', sourceSets.test.runtimeClasspath.asPath
+}
+
+tasks.register('realGradleTest', Test) {
+    group = 'verification'
+    description = 'Runs opt-in comparison-harness integration coverage with a real owned Gradle daemon.'
+    enabled = providers.gradleProperty('triumph.realGradleTests').getOrElse('false').toBoolean()
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'real-gradle' }
+}
+
+if (providers.gradleProperty('triumph.realGradleTests').getOrElse('false').toBoolean()) {
+    tasks.named('check') { dependsOn tasks.named('realGradleTest') }
+}
+
+tasks.named('assertStaleTier15ProbeArtifactsRefresh') {
+    mustRunAfter 'test'
+}
+
+tasks.named('seedStaleForeignTier15ProbeArtifacts') {
+    mustRunAfter 'test'
+}
+
+application {
+    mainClass = 'com.triumphinteractive.reload.verification.RunnerMain'
+
+
+
+
+}
+
+tasks.named('run') {
+    dependsOn tasks.named('writeTier15ProbeArtifacts')
+    systemProperty 'triumph.verification.artifactsReady', 'true'
+}
+
+tasks.named('installDist') {
+    dependsOn tasks.named('writeTier15ProbeArtifacts')
+}

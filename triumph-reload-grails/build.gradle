@@ -1,0 +1,63 @@
+dependencies {
+    api project(':triumph-reload-engine')
+    implementation project(':triumph-reload-browser')
+    implementation "org.ow2.asm:asm-tree:${rootProject.frameworkVersions.asm}"
+    api "org.apache.grails:grails-core:${rootProject.frameworkVersions.grails}"
+    api 'org.springframework:spring-web'
+    testImplementation "org.apache.grails:grails-core:${rootProject.frameworkVersions.grails}"
+    testImplementation "org.apache.grails:grails-validation:${rootProject.frameworkVersions.grails}"
+    testImplementation platform("org.apache.grails:grails-bom:${rootProject.frameworkVersions.grails}")
+    testImplementation "org.apache.grails.views:grails-web-taglib:${rootProject.frameworkVersions.grails}"
+    testImplementation "org.apache.grails.data:grails-data-simple:${rootProject.frameworkVersions.grails}"
+    testRuntimeOnly 'jakarta.servlet:jakarta.servlet-api'
+}
+
+sourceSets {
+    consumer {
+        java.srcDir 'src/consumerTest/java'
+        compileClasspath = sourceSets.main.output + configurations.consumerCompileClasspath
+    }
+}
+
+configurations.consumerCompileClasspath.extendsFrom(configurations.api)
+
+tasks.named('test', Test) {
+    dependsOn tasks.named('compileConsumerJava')
+    dependsOn ':triumph-reload-agent:jar'
+    exclude '**/GrailsGormDataServiceJbrTest.class'
+    filter {
+        excludeTestsMatching 'com.triumphinteractive.reload.grails.GrailsNativeReloadOwnershipTest.inactiveAndOptOutLaunchesDoNotRequireOrMutateInstrumentation'
+    }
+    jvmArgs "-javaagent:${project(':triumph-reload-agent').tasks.named('jar', Jar).get().archiveFile.get().asFile}"
+}
+
+tasks.register('nativeReloadOwnershipTest', Test) {
+    group = 'verification'
+    description = 'Runs GrailsNativeReloadOwnershipTest.inactiveAndOptOutLaunchesDoNotRequireOrMutateInstrumentation without the Triumph javaagent.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include '**/GrailsNativeReloadOwnershipTest.class'
+    filter {
+        includeTestsMatching 'com.triumphinteractive.reload.grails.GrailsNativeReloadOwnershipTest.inactiveAndOptOutLaunchesDoNotRequireOrMutateInstrumentation'
+    }
+    dependsOn tasks.named('testClasses')
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('nativeReloadOwnershipTest')
+}
+
+tasks.register('jbrTest', Test) {
+    group = 'verification'
+    description = 'Redefines already-used GORM data services on enhanced JBR.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include '**/GrailsGormDataServiceJbrTest.class'
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(21)
+        vendor = JvmVendorSpec.JETBRAINS
+    }
+    dependsOn ':triumph-reload-agent:jar'
+    jvmArgs '-XX:+AllowEnhancedClassRedefinition',
+        "-javaagent:${project(':triumph-reload-agent').tasks.named('jar', Jar).get().archiveFile.get().asFile}"
+}

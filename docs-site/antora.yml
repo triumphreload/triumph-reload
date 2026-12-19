@@ -1,0 +1,13 @@
+name: ROOT
+title: Triumph Reload
+version: ~
+start_page: index.adoc
+nav:
+  - modules/ROOT/nav.adoc
+asciidoc:
+  attributes:
+    idprefix: ''
+    idseparator: '-'
+    experimental: ''
+    source-highlighter: highlight.js
+    repo-url: https://github.com/triumphreload/triumph-reload/blob/1.0.x

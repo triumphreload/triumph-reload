@@ -1,0 +1,26 @@
+apply plugin: 'application'
+
+dependencies {
+    implementation project(':triumph-reload-engine')
+}
+
+application {
+    mainClass = 'com.triumphinteractive.reload.bench.ReloadBenchmark'
+}
+
+def agentJar = project(':triumph-reload-agent').tasks.named('jar', Jar).flatMap { it.archiveFile }
+
+tasks.register('runBench', JavaExec) {
+    group = 'application'
+    description = 'Measures steady-state in-place reload latency with the Triumph Java agent.'
+    dependsOn ':triumph-reload-agent:jar', classes
+    mainClass = application.mainClass
+    classpath = sourceSets.main.runtimeClasspath
+    workingDir = rootProject.projectDir
+    args '--iterations', providers.gradleProperty('iterations').getOrElse('50')
+    args '--warmup', providers.gradleProperty('warmup').getOrElse('10')
+    args '--out', providers.gradleProperty('out').getOrElse('samples/reload-bench/build/reports/reload-bench.csv')
+    doFirst {
+        jvmArgs "-javaagent:${agentJar.get().asFile.absolutePath}"
+    }
+}

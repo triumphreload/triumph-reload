@@ -1,0 +1,79 @@
+= Configuration and Properties
+
+You usually need no configuration. The Gradle plugin supplies the JBR launcher, framework adapter, agent, source roots, output paths, watch defaults, automatic Groovy compiler worker, and loopback browser live reload for `bootRun`.
+
+== Optional Controls
+
+[cols="2,1,3",options="header"]
+|===
+|Property |Default |When to change it
+
+|`triumph.reload.jbr-version` |`21`
+|Gradle project property. Use `./gradlew bootRun -Ptriumph.reload.jbr-version=25` to select enhanced JBR 25 instead.
+
+|`triumph.reload.groovyWorker` |`auto`
+|Application JVM system property (`auto`, `enabled`, `verify`, `off`; legacy alias `triumph.reload.experimentalGroovyWorker`). In `auto` mode, Triumph starts a persistent C2 Groovy compiler worker (`-Xmx768m`) whenever the Groovy compiler is present, the classpath audit passes, and AST transforms pass `GormTransformCertificate` verification. Pure Java projects and uncertified transforms fail closed to in-process compilation. Use `off` if a custom transform reads application JVM process state.
+
+|`triumph.reload.baselineWarmup` |`async`
+|Application JVM system property (`async`, `sync`). Prepares startup controller/service/taglib/interceptor/command baselines asynchronously in the background so `bootRun` serves HTTP immediately. Set to `sync` for deterministic benchmark runs.
+
+|`triumph.reload.controllerBaselines` |Auto (2 per category when ≥ 20 sources)
+|Application JVM system property. Set to `false` to skip startup baseline preparation, or `true` to prepare every Groovy controller.
+
+|`triumph.reload.browser.enabled` |`true`
+|Application JVM system property. Enables loopback-only browser live reload, in-place CSS hot-swap, and the compile-error overlay under `/__triumph`. Set to `false` to disable.
+
+|`triumph.reload.browser.path` |`/__triumph`
+|Application JVM system property. Changes the reserved loopback-only path prefix for browser live-reload assets and SSE events.
+
+|`triumph.reload.fastResources` |`true`
+|Application JVM system property. Lets a lone Grails view or message bundle settle after 15 ms instead of the full 75 ms quiet window. Set to `false` to retain the full wait.
+
+|`triumph.reload.grails.native-reload` |Native watcher disabled
+|Application JVM system property. Set to `keep` to retain Grails' native compiler/plugin watcher. Competing reloaders can leave HTTP behavior stale; this isn't an isolation guarantee.
+
+|`triumph.reload.fullStructuralCompile` |`false`
+|Application JVM system property. Set to `true` to force whole-application compilation for structural edits rather than attempting a provable dependency subset.
+|===
+
+Set application JVM properties before startup, for example in `build.gradle`:
+
+[source,groovy]
+----
+tasks.named('bootRun') {
+    systemProperty 'triumph.reload.groovyWorker', 'auto'
+    systemProperty 'triumph.reload.browser.enabled', 'true'
+}
+----
+
+Passing `-D` to Gradle alone doesn't forward a property to the application JVM. `./gradlew triumphReloadInfo` prints the resolved development setup without launching the app.
+
+== Groovy Compiler Worker
+
+By default (`auto`), Triumph starts a separate, full-tiering (C2) Groovy compiler JVM (`-Xmx768m`, same Java installation) on staged Groovy compiles whenever the classpath passes isolation auditing (no competing classes, symlink escapes, or manifest `Class-Path` conflicts) and all Groovy/Grails AST transforms pass `GormTransformCertificate`.
+
+* **Survives context rebuilds:** The hot C2 worker stays alive across same-PID `CONTEXT_REBUILD` when the replacement classloader is a verified Triumph loader (`GrailsReloadClassLoader` / `RestartClassLoader` / `ReloadClassLoader`) whose hidden package prefixes and launch classpath have no competing definitions.
+* **Automatic recovery:** If an existing worker process exits mid-session in `auto` mode, Triumph transparently respawns one fresh worker for that save and fails closed if recovery fails.
+* **Verification mode:** Pass `-Dtriumph.reload.groovyWorker=verify` to compile both remotely and in-process and reject any difference in status, class names, source ownership, or class bytes.
+
+== Browser Live Reload and Error Overlay
+
+When Triumph is active in Grails 8 or Spring Boot 4.1, loopback-only browser feedback is enabled automatically under `/__triumph`:
+
+* Injects `/__triumph/client.js` into HTML responses and streams reload events over `/__triumph/events` (SSE).
+* Automatically refreshes open browser tabs after successful server reloads, hot-swaps `.css` stylesheets without a full page reload, and displays an in-browser error overlay when a save fails to compile.
+* Non-loopback requests to `/__triumph/*` receive HTTP `403`.
+
+== Grails Native Reload Ownership
+
+Grails 8 has no public pre-start disable API. Triumph's early Spring run listener uses the required agent to replace only `GrailsApp.enableDevelopmentModeWatch` with a no-op. Startup fails if the hook can't be matched. Adding the adapter without an active launch remains inert.
+
+Development mode and GSP recompile-on-refresh remain enabled. Triumph handles configured GSP/i18n resource eviction and configuration context rebuilds, then dispatches plugin `watchedResources` `onChange` and `application.groovy` `onConfigChange` after publication. Plugins do not compile. Artefacts Triumph already refreshes are not notified again, and a plugin refresh failure fails the reload. Files outside Triumph's watched roots are still lost.
+
+== Configuration and Resources During Reload
+
+Spring context replacement reloads Boot ConfigData (`application.yml` or `.properties` and active profiles) into a fresh environment, preserving command-line, system-property, and environment-variable precedence. Failed replacement recovers using previous configuration values.
+
+Spring watches `.html`, `.htm`, `.css`, `.js`, and common static asset extensions by default, publishing loose files. Changed `.html` files trigger a reflective `clearTemplateCache()` call on singleton beans exposing that method. Standard caching MVC chains must be decorated before publication; unsupported caches fail eviction closed before output changes.
+
+Source: {repo-url}/README.md[README] and {repo-url}/COMPATIBILITY.md[compatibility record].

@@ -1,0 +1,280 @@
+package com.triumphinteractive.reload.spring;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Supplier;
+import java.util.function.Consumer;
+
+import org.springframework.context.ConfigurableApplicationContext;
+import com.triumphinteractive.reload.browser.BrowserEndpoint;
+
+/**
+ * Replaces a Spring application context rather than attempting an unsupported second refresh.
+ *
+ * <p>This rebuilder deliberately closes the old context, creates a new one through the supplied
+ * factory, and refreshes that replacement exactly once.</p>
+ *
+ * <p>When explicitly enabled, a {@code cachedDefinitionSnapshotHit} result means a matching cached definition
+ * snapshot was found using {@link ComponentSetHasher}. It is observational: the hit does not alter how the
+ * replacement context is created or refreshed, and it is not used to bypass component scanning.</p>
+ *
+ * <p>Using it to skip scanning is deliberately not attempted. {@link ComponentSetHasher} keys on
+ * each class's binary name, access flags, declared superclass and ordered interface names,
+ * type-level annotations including bytecode-present attribute values, annotated methods (access,
+ * name, descriptor, and their annotations including attribute values), annotation-default values,
+ * and {@code META-INF/spring} discovery resources plus explicitly supplied dependency files, so a {@code @Bean} method added to a
+ * {@code @Configuration} class, a change to a {@code @Bean}/{@code @Component} name attribute, a
+ * changed declared supertype name, a class access-flag change, an annotation-default change, or a
+ * discovery-resource or dependency change changes the digest. Property sources, active profiles,
+ * and evaluated condition outcomes remain outside the key.
+ * {@link BeanDefinitionSnapshot} records bean names rather than reusable definitions.
+ * A bypass gated on this key could therefore still publish a context that does not match what
+ * a fresh scan would produce. Any future attempt needs an explicit input-invalidation contract
+ * and a measured scan cost first.</p>
+ */
+public final class ContextRebuilder {
+    private final BeanDefinitionCache definitionCache;
+    private final boolean measureSnapshotCache;
+
+    /** Creates a fast rebuilder with observational hashing disabled. */
+    public ContextRebuilder() {
+        this(new BeanDefinitionCache());
+    }
+
+    /**
+     * Creates a rebuilder using the supplied cache.
+     *
+     * @param definitionCache cache of definition metadata
+     */
+    public ContextRebuilder(final BeanDefinitionCache definitionCache) {
+        this(definitionCache, false);
+    }
+
+    /** Enables observational hashing explicitly; fast rebuilds skip hashing by default. */
+    public ContextRebuilder(final BeanDefinitionCache definitionCache, final boolean measureSnapshotCache) {
+        this.definitionCache = Objects.requireNonNull(definitionCache, "definitionCache");
+        this.measureSnapshotCache = measureSnapshotCache;
+    }
+
+    /**
+     * Closes the old context and refreshes a newly supplied context exactly once.
+     *
+     * @param request fresh-context factory and rebuild options
+     * @return a success or failure result, never an escaped exception
+     */
+    public RebuildResult rebuild(final RebuildRequest request) {
+        final ReplacementAttempt replacement = replace(request);
+        if (!replacement.recoveryRequired()) {
+            return replacement.result();
+        }
+        final RebuildResult recovery = recover(request, replacement.result().failureReason());
+        return recovery.success()
+                ? RebuildResult.failure(recovery.duration(), replacement.result().cachedDefinitionSnapshotHit(),
+                        replacement.result().failureReason() + "; rollback context recovered",
+                        replacement.result().cachedDefinitionSnapshotMeasured())
+                : recovery;
+    }
+
+    /** Attempts replacement without recovering the old context. */
+    public ReplacementAttempt replace(final RebuildRequest request) {
+        final long startedAt = System.nanoTime();
+        boolean cachedDefinitionSnapshotHit = false;
+        ConfigurableApplicationContext candidate = null;
+        try {
+            if (request == null) {
+                return ReplacementAttempt.completed(RebuildResult.failure(
+                    elapsedSince(startedAt), false, "Rebuild request must not be null", false));
+            }
+            String componentSetHash = null;
+            if (measureSnapshotCache) {
+                componentSetHash = ComponentSetHasher.hash(
+                        request.outputDirectories(), request.resourceDirectories(), request.dependencyInputs());
+                cachedDefinitionSnapshotHit = definitionCache.get(componentSetHash).isPresent();
+            }
+            candidate = Objects.requireNonNull(
+                    request.contextFactory().get(), "contextFactory returned null");
+            if (request.lazyInitialization()) {
+                candidate.addBeanFactoryPostProcessor(new LazyInitializationPostProcessor());
+            }
+            request.currentContext().close();
+            refreshWithContextClassLoader(candidate);
+            if (measureSnapshotCache) {
+                definitionCache.put(new BeanDefinitionSnapshot(
+                        componentSetHash, List.of(candidate.getBeanDefinitionNames()), Instant.now()));
+            }
+            request.contextPublisher().accept(candidate);
+            return ReplacementAttempt.completed(RebuildResult.success(
+                    elapsedSince(startedAt), candidate.getBeanDefinitionCount(),
+                    cachedDefinitionSnapshotHit, measureSnapshotCache));
+        } catch (final Throwable failure) {
+            closeQuietly(candidate, failure);
+            closeUnusedReloadClassLoader(candidate, failure);
+            final RebuildResult result = RebuildResult.failure(
+                elapsedSince(startedAt), cachedDefinitionSnapshotHit,
+                describe(failure), measureSnapshotCache);
+            return !request.currentContext().isActive()
+                    ? ReplacementAttempt.recoveryRequired(result)
+                    : ReplacementAttempt.completed(result);
+        }
+    }
+
+    /** Recovers the previous context after the caller has restored old class output. */
+    public RebuildResult recover(final RebuildRequest request, final String replacementFailure) {
+        final long startedAt = System.nanoTime();
+        if (request.recoveryContextFactory() == null) {
+            return unmeasuredFailure(startedAt,
+                    replacementFailure + "; rollback recovery unavailable; JVM restart required");
+        }
+        ConfigurableApplicationContext recovery = null;
+        try {
+            recovery = Objects.requireNonNull(
+                    request.recoveryContextFactory().get(), "recoveryContextFactory returned null");
+            if (request.lazyInitialization()) {
+                recovery.addBeanFactoryPostProcessor(new LazyInitializationPostProcessor());
+            }
+            refreshWithContextClassLoader(recovery);
+            request.contextPublisher().accept(recovery);
+            return RebuildResult.success(
+                    elapsedSince(startedAt), recovery.getBeanDefinitionCount(), false, false);
+        } catch (final Throwable recoveryFailure) {
+            closeQuietly(recovery, recoveryFailure);
+            return unmeasuredFailure(startedAt,
+                    replacementFailure + "; rollback failed: " + describe(recoveryFailure)
+                            + "; JVM restart required");
+        }
+    }
+
+    /** Typed result indicating whether output rollback must precede context recovery. */
+    public record ReplacementAttempt(RebuildResult result, boolean recoveryRequired) {
+        public ReplacementAttempt {
+            Objects.requireNonNull(result, "result");
+        }
+
+        public static ReplacementAttempt completed(final RebuildResult result) {
+            return new ReplacementAttempt(result, false);
+        }
+
+        public static ReplacementAttempt recoveryRequired(final RebuildResult result) {
+            return new ReplacementAttempt(result, true);
+        }
+    }
+
+    private static void closeQuietly(final ConfigurableApplicationContext context, final Throwable failure) {
+        if (context == null) {
+            return;
+        }
+        try {
+            context.close();
+        } catch (final Throwable closeFailure) {
+            failure.addSuppressed(closeFailure);
+        }
+    }
+
+    private static void closeUnusedReloadClassLoader(
+        final ConfigurableApplicationContext candidate,
+        final Throwable failure
+    ) {
+        if (candidate == null || !(candidate.getClassLoader() instanceof ReloadClassLoader loader)) {
+            return;
+        }
+        try {
+            loader.close();
+        } catch (final IOException closeFailure) {
+            failure.addSuppressed(closeFailure);
+        }
+    }
+
+    private static void refreshWithContextClassLoader(final ConfigurableApplicationContext context) {
+        final Thread thread = Thread.currentThread();
+        final ClassLoader previousClassLoader = thread.getContextClassLoader();
+        thread.setContextClassLoader(context.getClassLoader());
+        try {
+            BrowserEndpoint.registerInitializer(context);
+            context.refresh();
+        } finally {
+            thread.setContextClassLoader(previousClassLoader);
+        }
+    }
+
+    private static RebuildResult unmeasuredFailure(final long startedAt, final String reason) {
+        return RebuildResult.failure(elapsedSince(startedAt), false, reason, false);
+    }
+
+    /** Wall-clock {@link Instant} can stay unchanged across a rebuild on Windows; monotonic time cannot. */
+    private static Duration elapsedSince(final long startedNanos) {
+        final long elapsed = System.nanoTime() - startedNanos;
+        return Duration.ofNanos(elapsed < 0L ? 0L : elapsed);
+    }
+
+    private static String describe(final Throwable failure) {
+        final String message = failure.getMessage();
+        return failure.getClass().getSimpleName() + (message == null || message.isBlank() ? "" : ": " + message);
+    }
+
+    /**
+     * Inputs for one scoped rebuild.
+     *
+     * @param currentContext currently running context to close
+     * @param contextFactory factory for an unrefreshed replacement context
+     * @param recoveryContextFactory factory for an unrefreshed rollback context, or {@code null}
+     * @param outputDirectories application output directories inspected for the metadata cache key
+     * @param resourceDirectories application resource output directories inspected in precedence order
+     * @param dependencyInputs dependency files inspected in runtime classpath order
+     * @param lazyInitialization whether to defer non-infrastructure singleton creation
+     * @param contextPublisher publishes the replacement only after refresh succeeds
+     */
+    public record RebuildRequest(
+            ConfigurableApplicationContext currentContext,
+            Supplier<ConfigurableApplicationContext> contextFactory,
+            Supplier<ConfigurableApplicationContext> recoveryContextFactory,
+            List<java.nio.file.Path> outputDirectories,
+            List<java.nio.file.Path> resourceDirectories,
+            List<java.nio.file.Path> dependencyInputs,
+            boolean lazyInitialization,
+            Consumer<ConfigurableApplicationContext> contextPublisher) {
+        /** Creates a request for callers that manage the successful replacement separately. */
+        public RebuildRequest(
+                final ConfigurableApplicationContext currentContext,
+                final Supplier<ConfigurableApplicationContext> contextFactory,
+                final List<java.nio.file.Path> outputDirectories,
+                final boolean lazyInitialization) {
+            this(currentContext, contextFactory, null, outputDirectories, List.of(), List.of(),
+                    lazyInitialization, ignored -> { });
+        }
+
+        /** Creates a request without rollback support for source compatibility. */
+        public RebuildRequest(
+                final ConfigurableApplicationContext currentContext,
+                final Supplier<ConfigurableApplicationContext> contextFactory,
+                final List<java.nio.file.Path> outputDirectories,
+                final boolean lazyInitialization,
+                final Consumer<ConfigurableApplicationContext> contextPublisher) {
+            this(currentContext, contextFactory, null, outputDirectories, List.of(), List.of(), lazyInitialization, contextPublisher);
+        }
+
+        /** Creates a request with rollback support and class-only hashing for source compatibility. */
+        public RebuildRequest(
+                final ConfigurableApplicationContext currentContext,
+                final Supplier<ConfigurableApplicationContext> contextFactory,
+                final Supplier<ConfigurableApplicationContext> recoveryContextFactory,
+                final List<java.nio.file.Path> outputDirectories,
+                final boolean lazyInitialization,
+                final Consumer<ConfigurableApplicationContext> contextPublisher) {
+            this(currentContext, contextFactory, recoveryContextFactory, outputDirectories, List.of(), List.of(),
+                    lazyInitialization, contextPublisher);
+        }
+
+        /** Validates that all required rebuild inputs are supplied. */
+        public RebuildRequest {
+            Objects.requireNonNull(currentContext, "currentContext");
+            Objects.requireNonNull(contextFactory, "contextFactory");
+            Objects.requireNonNull(contextPublisher, "contextPublisher");
+            outputDirectories = List.copyOf(outputDirectories);
+            resourceDirectories = List.copyOf(resourceDirectories);
+            dependencyInputs = List.copyOf(dependencyInputs);
+        }
+    }
+}

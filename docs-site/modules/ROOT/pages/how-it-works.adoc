@@ -1,0 +1,37 @@
+= How It Works
+
+Triumph supplies source watching, compilation, reload policy, framework refresh, and rebuild decisions. JBR's DCEVM implementation supplies structural class evolution and existing-instance preservation. Triumph doesn't copy or bundle HotswapAgent or Grails `gragent`; the Gradle plugin attaches Triumph's own agent.
+
+== Reload Tiers
+
+[cols="1,2,3,2",options="header"]
+|===
+|Tier |Trigger |Mechanism |State
+|0 |Eligible resources |Evict owning cache |Preserved
+|1 |Body-only loaded class |Standard redefinition |Instance state preserved
+|1.5 |Eligible unannotated member changes under a documented framework policy |Enhanced JBR redefinition |Process and identity preserved in twelve HTTP proofs
+|2 |New artefact or other eligible structural change, GORM domain behavior |Replacement context and application loader |Application singletons replaced
+|3 |Build inputs or dependencies |External JVM restart |Not preserved
+|===
+
+== Deny Before Mutation
+
+Four framework policies cover already-instantiated, plain, unproxied Java Spring or Grails services and uniquely resolved, already-instantiated, direct, plain Java `@RestController` singletons. The Spring plain-singleton policy accepts exactly `@Service` or exactly `@Component`, with one instantiated singleton, no AOP proxy, and no factory bean. `@Repository` and mixed annotations remain denied.
+
+Within these gates, arbitrary mixtures and counts of unannotated field, method, and constructor changes are eligible, including static and instance members, arbitrary field types, parameters, and void or non-void returns. Changed annotated members are denied. Class name, superclass, interfaces, flags, annotations, nest metadata, permitted subclasses, records, and declaration metadata must remain unchanged.
+
+Every structural class in a batch must independently pass a supported policy. Body-only companion classes can remain in the atomic redefine batch without separate framework approval. A rejected enhanced request isn't a partial reload. Unsupported structural framework shapes are routed to rebuild where eligible, not silently approved for in-place evolution.
+
+Existing-instance constructors and class initializers don't rerun. Added fields start with JVM defaults, incompatible fields can lose values, and active frames can continue old bodies. Triumph routes hierarchy changes to rebuild despite partial JBR support for superclass evolution.
+
+== Compilation and Publication
+
+Structural reload attempts to compile changed sources and sources whose published classes reference them when that set can be proved. Conservative cases require whole-application compilation, including missing or stale reference indexes, changed constants or field shapes, hierarchy changes, removed members or changed signatures, disappearing classes, unknown ownership, failed subset compilation, or dependency expansion beyond three rounds. Failed dependency compilation vetoes publication and rebuild. The measured Grails application still compiled all sources for structural class edits.
+
+Context rebuilds publish class and mapped resource output transactionally. Failed replacement restores output and attempts recovery of the previous context. If rollback or recovery can't establish a trustworthy state, Triumph reports a JVM-restart requirement rather than success.
+
+GORM batches close the previous Hibernate/GORM before replacement registration because `GormEnhancer` is JVM-static and keyed by entity class name. Domain, service, controller, TagLib, interceptor, and command batches require that exclusive handoff. URL mapping discovery also requires exclusive handoff. These paths have a brief HTTP unavailability window and don't preserve bean identity.
+
+Only batches needing neither exclusive handoff can overlap. With a positive public `--server.port` and an unset or `127.0.0.1` bind address, the enabled Grails loopback holder can retain the public port while eligible replacement contexts start on another internal loopback port. This isn't connector transfer, in-flight request preservation, or zero-downtime. Other bind addresses retain close-then-start behavior.
+
+Source: {repo-url}/ARCHITECTURE.md[architecture decision] and {repo-url}/README.md[compilation details].

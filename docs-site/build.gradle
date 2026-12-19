@@ -1,0 +1,20 @@
+plugins {
+    id 'org.antora' version '1.0.0'
+}
+
+antora {
+    version = '3.1.9'
+    playbook = file("${rootProject.projectDir}/antora-playbook.yml")
+    options = [stacktrace: true, clean: true]
+    packages = [
+        '@antora/lunr-extension': '~1.0.0-alpha.13',
+    ]
+}
+
+tasks.named('antora') {
+    inputs.dir("${project.projectDir}/modules")
+    inputs.file("${project.projectDir}/antora.yml")
+    inputs.file("${project.projectDir}/local-worktree.cjs")
+    inputs.file("${rootProject.projectDir}/antora-playbook.yml")
+    outputs.dir("${rootProject.projectDir}/build/site")
+}

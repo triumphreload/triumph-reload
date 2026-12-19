@@ -1,0 +1,358 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.ExternalModuleDependency
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+import org.gradle.api.publish.maven.MavenPublication
+import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
+
+repositories {
+    mavenCentral()
+}
+
+def frameworkVersions = [
+    springBoot: providers.gradleProperty('springBootVersion').get(),
+    grails    : providers.gradleProperty('grailsVersion').get(),
+    asm       : providers.gradleProperty('asmVersion').get(),
+    junit     : providers.gradleProperty('junitVersion').get(),
+    junitPlatform: providers.gradleProperty('junitPlatformVersion').get()
+].asImmutable()
+
+ext.frameworkVersions = frameworkVersions
+
+def directRequestVersions = [
+    'org.springframework.boot': frameworkVersions.springBoot,
+    'org.apache.grails'       : frameworkVersions.grails,
+    'org.apache.grails.views' : frameworkVersions.grails,
+    'org.ow2.asm'             : frameworkVersions.asm,
+    'org.junit'               : frameworkVersions.junit,
+    'org.junit.jupiter'       : frameworkVersions.junit,
+    'org.junit.platform'      : frameworkVersions.junitPlatform,
+].asImmutable()
+
+def requiredGroupsByProject = [
+    ':triumph-reload-core'          : ['org.ow2.asm'],
+    ':triumph-reload-spring'        : ['org.springframework.boot', 'org.ow2.asm'],
+    ':triumph-reload-grails'        : ['org.apache.grails', 'org.apache.grails.views'],
+    ':samples:spring-sample'        : ['org.springframework.boot'],
+    ':samples:grails-sample'        : ['org.apache.grails'],
+    ':samples:grails-scale'         : ['org.apache.grails'],
+    ':samples:devtools-baseline'    : ['org.springframework.boot']
+].asImmutable()
+
+def selectedGroupVersions = directRequestVersions.findAll { group, version -> group != 'org.ow2.asm' }.asImmutable()
+
+def publishedProjectPaths = [
+    ':triumph-reload-core',
+    ':triumph-reload-browser',
+    ':triumph-reload-watch',
+    ':triumph-reload-agent',
+    ':triumph-reload-engine',
+    ':triumph-reload-spring',
+    ':triumph-reload-grails',
+    ':triumph-reload-gradle'
+].asImmutable()
+
+tasks.register('printVersion') {
+    description = 'Prints the effective release version after checking all published modules and publications.'
+    notCompatibleWithConfigurationCache('Checks configured publication versions at execution time.')
+    doLast {
+        def releaseVersion = rootProject.version.toString()
+        publishedProjectPaths.each { projectPath ->
+            def publishedProject = project(projectPath)
+            if (publishedProject.version.toString() != releaseVersion) {
+                throw new GradleException("${projectPath} version ${publishedProject.version} differs from root version ${releaseVersion}.")
+            }
+            publishedProject.publishing.publications.withType(MavenPublication).each { publication ->
+                if (publication.version != releaseVersion) {
+                    throw new GradleException("${projectPath}:${publication.name} version ${publication.version} differs from root version ${releaseVersion}.")
+                }
+            }
+        }
+        println releaseVersion
+    }
+}
+
+def projectUrl = 'https://www.triumphreload.com'
+def projectRepoUrl = 'https://github.com/triumphreload/triumph-reload'
+
+def publicationDescriptions = [
+    ':triumph-reload-core': 'Class-file analysis and reload tier classification for development-time code changes.',
+    ':triumph-reload-browser': 'Local browser refresh and compile-error overlay for development-time reloads.',
+    ':triumph-reload-watch': 'Framework-neutral source file watching, filtering, and debounced change batching.',
+    ':triumph-reload-agent': 'Java instrumentation agent for development-time class redefinition on JetBrains Runtime.',
+    ':triumph-reload-engine': 'Incremental compilation and transactional orchestration of tiered development-time reloads.',
+    ':triumph-reload-spring': 'Spring Boot reload integration with cache refresh, singleton policies, and context replacement.',
+    ':triumph-reload-grails': 'Grails reload integration with artefact refresh, resource eviction, and context replacement.',
+    ':triumph-reload-gradle': 'Gradle integration that configures JetBrains Runtime and development-time reload launches.'
+].asImmutable()
+
+def trackedResolution = { project ->
+    def selected = []
+    def requested = []
+    def unresolved = []
+
+    def configurations = project.configurations.findAll { it.canBeResolved }.collect { [it, ''] }
+    configurations.addAll(project.buildscript.configurations.findAll { it.canBeResolved }.collect { [it, ' buildscript'] })
+
+    configurations.each { configuration, label ->
+        configuration.allDependencies.withType(ExternalModuleDependency).each { dependency ->
+            if (directRequestVersions.containsKey(dependency.group)) {
+                requested << [configuration.name + label, dependency.group, dependency.name, dependency.version]
+            }
+        }
+        def result = configuration.incoming.resolutionResult
+        result.allComponents.each { component ->
+            if (component.id instanceof ModuleComponentIdentifier && directRequestVersions.containsKey(component.id.group)) {
+                selected << [configuration.name + label, component.id]
+            }
+        }
+        result.allDependencies.each { dependency ->
+            if (dependency instanceof UnresolvedDependencyResult) {
+                unresolved << [configuration.name + label, dependency.attempted, dependency.failure.message]
+            }
+        }
+    }
+
+    [selected: selected, requested: requested, unresolved: unresolved]
+}
+
+tasks.register('compatibilityReport') {
+    group = 'verification'
+    description = 'Reports selected tracked versions, including framework-owned transitive ASM versions.'
+    notCompatibleWithConfigurationCache('Resolves dependency graphs from every project at execution time.')
+
+    doLast {
+        logger.lifecycle('Configured compatibility versions:')
+        frameworkVersions.each { name, version -> logger.lifecycle("  ${name}=${version}") }
+    }
+}
+
+tasks.register('verifyCompatibility') {
+    group = 'verification'
+    description = 'Rejects wrong direct requests, unresolved dependencies, and selected framework or test version skew.'
+    notCompatibleWithConfigurationCache('Resolves dependency graphs from every project at execution time.')
+    dependsOn tasks.named('compatibilityReport')
+}
+
+def codeProjects = subprojects.findAll { it.path != ':docs-site' }
+
+configure(codeProjects) {
+    apply plugin: 'java-library'
+
+    if (project.path in publishedProjectPaths && project.path != ':triumph-reload-gradle') {
+        apply plugin: 'maven-publish'
+        publishing {
+            publications {
+                mavenJava(MavenPublication) {
+                    from components.java
+                }
+            }
+            repositories {
+                maven {
+                    name = 'testLocal'
+                    url = rootProject.layout.buildDirectory.dir('tmp/test-maven-repo')
+                }
+            }
+        }
+    }
+
+    group = rootProject.group
+    version = rootProject.version
+
+    if (project.path in publishedProjectPaths) {
+        apply plugin: 'signing'
+        java {
+            withSourcesJar()
+            withJavadocJar()
+        }
+        tasks.withType(Javadoc).configureEach {
+            options.encoding = 'UTF-8'
+            options.addBooleanOption('Xdoclint:all,-missing', true)
+        }
+        signing {
+            def key = providers.gradleProperty('signingInMemoryKey').orNull
+            def password = providers.gradleProperty('signingInMemoryKeyPassword').orNull
+            if (key) {
+                useInMemoryPgpKeys(key, password)
+            }
+            required {
+                !project.version.toString().endsWith('-SNAPSHOT') && gradle.taskGraph.allTasks.any { task ->
+                    (task instanceof PublishToMavenRepository && task.repository.url.scheme != 'file') ||
+                        task.name == 'publishPlugins' || task.name == 'nmcpPublishDeployment' ||
+                        task.name.endsWith('ToCentralPortal') ||
+                        task.name.endsWith('ToCentralPortalSnapshots') ||
+                        task.name.endsWith('ToCentralSnapshots')
+                }
+            }
+        }
+        tasks.named('jar') {
+            from(rootProject.file('LICENSE')) {
+                into 'META-INF'
+                rename { 'LICENSE' }
+            }
+        }
+        plugins.withId('maven-publish') {
+            publishing.publications.withType(MavenPublication).configureEach {
+                pom {
+                    name = project.name
+                    description = publicationDescriptions[project.path]
+                    url = projectUrl
+                    scm {
+                        connection = "scm:git:${projectRepoUrl}.git"
+                        developerConnection = 'scm:git:ssh://git@github.com/triumphreload/triumph-reload.git'
+                        url = projectRepoUrl
+                    }
+                    licenses {
+                        license {
+                            name = 'Apache License, Version 2.0'
+                            url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
+                            distribution = 'repo'
+                        }
+                    }
+                    developers {
+                        developer {
+                            id = 'jamesfredley'
+                            name = 'James Fredley'
+                            url = 'https://github.com/jamesfredley'
+                        }
+                    }
+                }
+            }
+            if (project.path != ':triumph-reload-gradle') {
+                signing.sign(publishing.publications)
+            }
+        }
+    }
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(21)
+        }
+    }
+
+    repositories {
+        mavenCentral()
+        // Grails 8 profile resolution needs the Gradle Tooling API, which is published only to Gradle's repository.
+        maven {
+            url = 'https://repo.gradle.org/gradle/libs-releases'
+            content {
+                includeModule('org.gradle', 'gradle-tooling-api')
+            }
+        }
+    }
+
+    dependencies {
+        testImplementation platform("org.junit:junit-bom:${rootProject.frameworkVersions.junit}")
+        testImplementation 'org.junit.jupiter:junit-jupiter'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.compilerArgs << '-Xlint:all' << '-Werror'
+    }
+
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
+        if (!(name in ['proveScaleComparison', 'proveScaleReloads', 'proveReloads'])) {
+            systemProperty 'triumph.reload.groovyWorker', System.getProperty('triumph.reload.groovyWorker', 'off')
+        }
+        testLogging {
+            events 'passed', 'failed', 'skipped'
+            exceptionFormat = 'full'
+        }
+    }
+
+    tasks.register('compatibilityReport') {
+        group = 'verification'
+        description = 'Reports selected tracked dependency versions for this project.'
+        notCompatibleWithConfigurationCache('Resolves this project dependency graph at execution time.')
+
+        doLast {
+            def resolution = trackedResolution(project)
+            resolution.selected
+                .groupBy { it[1].group }
+                .sort()
+                .each { group, entries ->
+                    def versions = entries.collect { it[1].version }.unique().sort().join(', ')
+                    logger.lifecycle("  ${project.path}:${group}=${versions}")
+                }
+        }
+    }
+
+    tasks.register('verifyCompatibilityResolution') {
+        group = 'verification'
+    description = 'Rejects unsupported direct requests, unresolved edges, and selected framework or test version skew.'
+        notCompatibleWithConfigurationCache('Resolves this project dependency graph at execution time.')
+        dependsOn tasks.named('compatibilityReport')
+
+        doLast {
+            def resolution = trackedResolution(project)
+            def failures = []
+            def expectedDirectVersion = { configuration, group, module ->
+                directRequestVersions[group]
+            }
+
+            (['org.junit', 'org.junit.jupiter', 'org.junit.platform']
+                + (requiredGroupsByProject[project.path] ?: [])).each { group ->
+                if (resolution.selected.findAll { it[1].group == group }.empty) {
+                    failures << "No ${group} module was resolved."
+                }
+            }
+            resolution.requested.findAll { configuration, group, module, version ->
+                version != null && version != expectedDirectVersion(configuration, group, module)
+            }.each { configuration, group, module, version ->
+                failures << "${configuration} requested ${group}:${module}:${version}, expected ${expectedDirectVersion(configuration, group, module)}."
+            }
+            resolution.requested.findAll { configuration, group, module, version -> version != null }
+                .each { configuration, group, module, version ->
+                    def selectedForRequest = resolution.selected.findAll { selectedConfiguration, component ->
+                        selectedConfiguration == configuration && component.group == group && component.module == module
+                    }
+                    if (!selectedForRequest.empty
+                        && selectedForRequest.every { it[1].version != expectedDirectVersion(configuration, group, module) }) {
+                        failures << "${configuration} selected ${group}:${module}:${selectedForRequest.collect { it[1].version }.unique().sort().join(', ')}, expected direct candidate ${expectedDirectVersion(configuration, group, module)}."
+                    }
+                }
+            resolution.selected.findAll { selectedGroupVersions.containsKey(it[1].group)
+                && it[1].version != selectedGroupVersions[it[1].group] }.each { configuration, component ->
+                failures << "${configuration} resolved ${component.group}:${component.module}:${component.version}, expected ${selectedGroupVersions[component.group]}."
+            }
+            resolution.unresolved.each { configuration, attempted, message ->
+                failures << "${configuration} could not resolve ${attempted}: ${message}"
+            }
+            if (!failures.empty) {
+                throw new GradleException("Compatibility verification failed for ${project.path}:\n - ${failures.unique().sort().join('\n - ')}")
+            }
+        }
+    }
+}
+
+tasks.named('compatibilityReport') {
+    dependsOn codeProjects.collect { it.tasks.named('compatibilityReport') }
+}
+
+tasks.named('verifyCompatibility') {
+    dependsOn codeProjects.collect { it.tasks.named('verifyCompatibilityResolution') }
+    doLast {
+        logger.lifecycle('Compatibility verification passed.')
+    }
+}
+
+tasks.register('proveReloads') {
+    group = 'verification'
+    description = 'Runs the opt-in surgical reload proof suite.'
+    dependsOn ':verification-runner:proveReloads'
+}
+
+tasks.register('proveScaleReloads') {
+    group = 'verification'
+    description = 'Runs the opt-in 50-domain Grails layer reload proofs.'
+    dependsOn ':verification-runner:proveScaleReloads'
+}
+
+tasks.register('proveScaleComparison') {
+    group = 'verification'
+    description = 'Compares Triumph, JBR enhanced JDWP HotSwap, and DevTools on the 50-domain Grails fixture.'
+    dependsOn ':verification-runner:proveScaleComparison'
+
+}
