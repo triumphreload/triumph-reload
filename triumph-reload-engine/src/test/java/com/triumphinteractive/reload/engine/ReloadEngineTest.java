@@ -6127,7 +6127,9 @@ final class ReloadEngineTest {
         final GroovyBaselineFixture fixture = groovyBaselineFixture("groovy-background");
         try (URLClassLoader loader = fixture.loader();
              ReloadEngine engine = testEngine(
-                 engineConfig(fixture.sourceRoot(), fixture.output(), loader), new RecordingListener(),
+                 new EngineConfig(
+                     List.of(fixture.sourceRoot()), fixture.output(), Duration.ofMinutes(5), Duration.ofMinutes(5), loader),
+                 new RecordingListener(),
                  changedSources -> RebuildOutcome.failure(Duration.ZERO, "unexpected"), fixture.fileOperations())) {
             engine.start();
             engine.stop();
@@ -6153,7 +6155,9 @@ final class ReloadEngineTest {
         final GroovyBaselineFixture fixture = groovyBaselineFixture("groovy-background-stale");
         try (URLClassLoader loader = fixture.loader();
              ReloadEngine engine = testEngine(
-                 engineConfig(fixture.sourceRoot(), fixture.output(), loader), new RecordingListener(),
+                 new EngineConfig(
+                     List.of(fixture.sourceRoot()), fixture.output(), Duration.ofMinutes(5), Duration.ofMinutes(5), loader),
+                 new RecordingListener(),
                  changedSources -> RebuildOutcome.failure(Duration.ZERO, "unexpected"), fixture.fileOperations())) {
             engine.start();
             engine.stop();

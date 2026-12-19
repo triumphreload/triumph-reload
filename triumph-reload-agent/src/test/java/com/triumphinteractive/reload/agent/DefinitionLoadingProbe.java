@@ -23,7 +23,11 @@ public final class DefinitionLoadingProbe {
         long second = Long.MAX_VALUE;
         final int repetitions = arguments.length > 1 ? 5 : 1;
         for (int iteration = 0; iteration < repetitions; iteration++) {
+            // Reclaim previous temporary ClassLoaders outside the timer so the 2x run does not
+            // pay a Metaspace GC pause for the preceding 1x run on shared CI runners.
+            System.gc();
             first = Math.min(first, measure(count));
+            System.gc();
             second = Math.min(second, measure(count * 2));
         }
         System.out.printf("definitions=%d seconds=%.6f definitions=%d seconds=%.6f ratio=%.3f%n",
