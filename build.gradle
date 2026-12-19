@@ -9,10 +9,12 @@ repositories {
 }
 
 def frameworkVersions = [
-    springBoot: providers.gradleProperty('springBootVersion').get(),
-    grails    : providers.gradleProperty('grailsVersion').get(),
-    asm       : providers.gradleProperty('asmVersion').get(),
-    junit     : providers.gradleProperty('junitVersion').get(),
+    springBoot   : providers.gradleProperty('springBootVersion').get(),
+    grails       : providers.gradleProperty('grailsVersion').get(),
+    groovy       : providers.gradleProperty('groovyVersion').get(),
+    asm          : providers.gradleProperty('asmVersion').get(),
+    jna          : providers.gradleProperty('jnaVersion').get(),
+    junit        : providers.gradleProperty('junitVersion').get(),
     junitPlatform: providers.gradleProperty('junitPlatformVersion').get()
 ].asImmutable()
 

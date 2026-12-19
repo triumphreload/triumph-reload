@@ -64,8 +64,8 @@ configurations {
 dependencies {
     proofImplementation platform("org.junit:junit-bom:${rootProject.frameworkVersions.junit}")
     proofImplementation 'org.junit.jupiter:junit-jupiter'
-    proofImplementation 'net.java.dev.jna:jna:5.17.0'
-    testRuntimeOnly 'net.java.dev.jna:jna:5.17.0'
+    proofImplementation "net.java.dev.jna:jna:${rootProject.frameworkVersions.jna}"
+    testRuntimeOnly "net.java.dev.jna:jna:${rootProject.frameworkVersions.jna}"
     proofImplementation project(':samples:tcp-failover-proxy')
     proofRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testRuntimeOnly platform("org.apache.grails:grails-bom:${rootProject.frameworkVersions.grails}")

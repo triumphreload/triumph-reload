@@ -10,9 +10,11 @@ Root `gradle.properties` controls build and test dependency versions (not consum
 | --- | --- |
 | Spring Boot | `4.1.1` |
 | Grails | `8.0.0` |
+| Groovy | `5.1.3` |
 | ASM | `9.9` |
+| JNA (verification) | `5.19.1` |
 | JUnit and JUnit Platform | `6.0.3` |
-| Gradle wrapper | `9.8.0` |
+| Gradle wrapper | `9.9.4` |
 
 Use `-Ptriumph.reload.jbr-version=25` to select JBR 25 for `bootRun`. Application reload options are documented on the [configuration page](docs-site/modules/ROOT/pages/configuration.adoc).
 

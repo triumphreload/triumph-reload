@@ -1,6 +1,6 @@
 dependencies {
     testImplementation "org.ow2.asm:asm-tree:${rootProject.frameworkVersions.asm}"
-    testImplementation 'org.apache.groovy:groovy:5.1.3'
+    testImplementation "org.apache.groovy:groovy:${rootProject.frameworkVersions.groovy}"
 }
 
 tasks.named('test') {

@@ -1,3 +1,14 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    plugins {
+        id 'org.antora' version providers.gradleProperty('antoraPluginVersion').get()
+        id 'com.gradle.plugin-publish' version providers.gradleProperty('gradlePluginPublishVersion').get()
+    }
+}
+
 plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
     id 'com.gradleup.nmcp.settings' version '1.6.2'
