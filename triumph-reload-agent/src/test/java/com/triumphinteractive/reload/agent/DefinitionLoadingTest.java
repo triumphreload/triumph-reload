@@ -89,7 +89,8 @@ final class DefinitionLoadingTest {
             + java.io.File.pathSeparator
             + Path.of(org.objectweb.asm.tree.ClassNode.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         final var command = new java.util.ArrayList<>(java.util.List.of(
-            System.getProperty("triumph.jbrJava"), "-XX:+AllowEnhancedClassRedefinition", "-javaagent:" + agent
+            System.getProperty("triumph.jbrJava"), "-Xms512m", "-Xmx512m", "-XX:MetaspaceSize=256m",
+            "-XX:+AllowEnhancedClassRedefinition", "-javaagent:" + agent
                 + (arguments.length > 1 && arguments[0].equals("winner-race") ? "=" + arguments[1] : ""),
             "-cp", classpath + asmClasspath, DefinitionLoadingProbe.class.getName()));
         command.addAll(java.util.List.of(arguments));
