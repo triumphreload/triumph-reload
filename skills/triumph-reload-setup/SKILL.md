@@ -24,7 +24,7 @@ Grails 8 application (keep existing Grails plugins; do not add a separate `org.s
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-RC1'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
 }
 ```
 
@@ -33,7 +33,7 @@ Spring Boot 4.1 application:
 ```groovy
 plugins {
     id 'org.springframework.boot' version '4.1.1'
-    id 'com.triumphinteractive.reload' version '1.0.0-RC1'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
 }
 ```
 
@@ -41,17 +41,23 @@ plugins {
 
 ```kotlin
 plugins {
-    id("com.triumphinteractive.reload") version "1.0.0-RC1"
+    id("com.triumphinteractive.reload") version "1.0.0-RC2"
 }
 ```
 
 ### Repositories and Automatic JBR Provisioning
 
 1. Ensure the application project declares `repositories { mavenCentral() }` so Triumph runtime artifacts resolve from Maven Central.
-2. If `settings.gradle` or `settings.gradle.kts` customizes `pluginManagement.repositories`, keep `gradlePluginPortal()` available.
+2. Include both `mavenCentral()` and `gradlePluginPortal()` inside `pluginManagement { repositories { ... } }` in `settings.gradle` (or `settings.gradle.kts`) so the plugin resolves from either Maven Central or the Gradle Plugin Portal.
 3. Add the Foojay toolchain resolver to `settings.gradle` (or `settings.gradle.kts`) if not already present so Gradle can download JBR 21/25 automatically:
 
 ```groovy
+pluginManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
 plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }

@@ -9,10 +9,10 @@ Paste this prompt into Claude Code, Codex, Cursor, Copilot, or any coding agent 
 ----
 Configure Triumph Reload (development-only code reloading for Grails 8+ or Spring Boot 4.1+ on JetBrains Runtime 21/25) in this project:
 
-1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC1'` to the runnable Grails 8 or Spring Boot 4.1 application module's build.gradle (or build.gradle.kts).
+1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC2'` to the runnable Grails 8 or Spring Boot 4.1 application module's build.gradle (or build.gradle.kts).
    - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails 8 apps.
    - Do not add manual `com.triumphinteractive.reload:*` dependencies (the plugin supplies aligned agent, engine, and framework adapters automatically).
-   - Ensure `repositories { mavenCentral() }` is present in the app build and `gradlePluginPortal()` remains available in `pluginManagement` if customized.
+   - Ensure `repositories { mavenCentral() }` is present in the app build, and include both `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement { repositories { ... } }` in `settings.gradle` (or `settings.gradle.kts`).
 2. Add `id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'` to `settings.gradle` (if not already present) so Gradle can auto-download JetBrains Runtime 21 (default) or 25 (`-Ptriumph.reload.jbr-version=25`).
 3. Remove competing reloaders and conflicting `bootRun` settings:
    - Remove `org.springframework.boot:spring-boot-devtools` and any `spring.devtools.*` properties (Triumph already disables template and static resource caching during `bootRun`).
@@ -32,7 +32,7 @@ Add this line to the existing `plugins` block in `build.gradle`, and you're read
 [source,groovy]
 ----
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-RC1'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
 }
 ----
 
@@ -46,7 +46,7 @@ Keep your existing Spring Boot setup and Maven Central repository, and add the T
 ----
 plugins {
     id 'org.springframework.boot' version '4.1.1'
-    id 'com.triumphinteractive.reload' version '1.0.0-RC1'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
 }
 ----
 
@@ -69,11 +69,17 @@ For automatic JBR provisioning, add the Foojay resolver to the existing `plugins
 
 [source,groovy]
 ----
+pluginManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
 plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
 ----
 
-The default plugin repository is the Gradle Plugin Portal; keep it available if you customize plugin resolution. Libraries resolve from Maven Central. Select JBR 25 with `./gradlew bootRun -Ptriumph.reload.jbr-version=25`, or inspect the resolved setup with `./gradlew triumphReloadInfo`.
+Keep `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement` so the plugin resolves from either Maven Central or the Gradle Plugin Portal. Libraries resolve from Maven Central. Select JBR 25 with `./gradlew bootRun -Ptriumph.reload.jbr-version=25`, or inspect the resolved setup with `./gradlew triumphReloadInfo`.
 
 When active on Grails, Triumph disables the native development compiler/plugin watcher by default. See xref:configuration.adoc[configuration] for the opt-out and xref:known-limitations.adoc[known limitations] for supported edits. Local-build installation belongs in xref:contributing.adoc[contributing].

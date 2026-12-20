@@ -1,3 +1,6 @@
 = Changelog
 
-The authoritative {repo-url}/CHANGELOG.md[changelog lives in the repository]. The first release, `1.0.0-RC1`, covers the development reload engine, framework adapters, Gradle integration, publication configuration, Grails 8.0.0 local proofs, and documented limits.
+The authoritative {repo-url}/CHANGELOG.md[changelog lives in the repository].
+
+* `1.0.0-RC2`: Adds Grails 8.1.0 / Spring Boot 4.1.3 / Groovy 5.1.4 / Jackson 3.2.4 compatibility alongside Grails 8.0.0, relaxes `bootRun` duplicate enhanced-flag and IntelliJ debugger-agent checks (with `triumphReload.allowThirdPartyAgents` opt-in), and adds the `skills/triumph-reload-setup/SKILL.md` Agent Skill.
+* `1.0.0-RC1`: Initial release covering the development reload engine, framework adapters, Gradle integration, publication configuration, Grails 8.0.0 local proofs, and documented limits.
