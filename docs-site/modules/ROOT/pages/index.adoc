@@ -1,6 +1,6 @@
 = Triumph Reload
 
-Fast development-time code reloading for Grails 8 and Spring Boot 4.1 applications on JetBrains Runtime (JBR) 21 or 25. JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA license required and strictly for local development `bootRun` (never for production workloads). Triumph Reload pairs JBR's class redefinition with incremental compilation (using an automatic isolated Groovy compiler worker), fail-closed Spring/Grails safety proofs, same-PID context replacement for structural changes, and automatic live reloads, CSS hot-swaps, and compile-error overlays in local browser tabs.
+Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 & 4.2** applications on JetBrains Runtime (JBR) 21 or 25 (`1.0.x` for Grails 8 / Boot 4.1; `2.0.x` for Grails 9 / Boot 4.2). JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA license required and strictly for local development `bootRun` (never for production workloads). Triumph Reload pairs JBR's class redefinition with incremental compilation (using an automatic isolated Groovy compiler worker), fail-closed Spring/Grails safety proofs, same-PID context replacement for structural changes, and automatic live reloads, CSS hot-swaps, and compile-error overlays in local browser tabs.
 
 [NOTE]
 ====
@@ -22,7 +22,7 @@ Visible times from source write to matching HTTP 200 response on a 50-domain, 15
 |Structural & config edits (11 edits) |3.86 to 7.33 s (same PID) |Timeout (0/11) |6.49 to 8.07 s
 |===
 
-On the 10 edits supported by JBR enhanced JDWP HotSwap, Triumph Reload finished faster on **9 of 10 shared first edits** and **3 of 3 controller session saves** (`519 / 459 / 429 ms` vs `656 / 583 / 457 ms`), while applying all **21 of 21** scenarios in the same PID. Read the xref:comparison.adoc[full comparison, CPU-gated methodology, and limits].
+On the 10 edits supported by JBR enhanced JDWP HotSwap, Triumph Reload finished faster on **9 of 10 shared first edits** and **3 of 3 controller session saves** (`519 / 459 / 429 ms` vs `656 / 583 / 457 ms`), while applying all **21 of 21** scenarios in the same PID. Read the xref:comparison.adoc[full per-version comparison (Grails 9 and Grails 8), CPU-gated methodology, and limits].
 
 == Open Source & Commercial Support
 
@@ -30,6 +30,6 @@ Triumph Reload is free, open-source software under the {repo-url}/LICENSE[Apache
 
 == Get Started
 
-Paste xref:getting-started.adoc#agent-prompt[the coding agent setup prompt] into your AI coding assistant, or follow xref:getting-started.adoc[the manual Grails 8 or Spring Boot 4.1 setup]. Review xref:configuration.adoc[configuration and properties] and read the xref:known-limitations.adoc[known limitations] before relying on a particular edit shape.
+Paste xref:getting-started.adoc#agent-prompt[the coding agent setup prompt] into your AI coding assistant, or follow xref:getting-started.adoc[the manual Grails 8/9 or Spring Boot 4.1/4.2 setup]. Review xref:configuration.adoc[configuration and properties] and read the xref:known-limitations.adoc[known limitations] before relying on a particular edit shape.
 
 Source: {repo-url}/README.md[README].

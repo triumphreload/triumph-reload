@@ -1,5 +1,17 @@
 # Changelog
 
+> For Grails 9 / Spring Boot 4.2 / Groovy 6, see the `2.0.x` branch (`2.0.0-M1` published to Maven Central).
+
+## 1.0.0-RC3 (2026-12-20)
+
+- Bumped the `1.0.x` baseline to **Grails 8.0.1**, **Spring Boot 4.1.3**, and **Groovy 5.1.4** (retaining Grails `8.1.0` CI coverage and certifying 26 Grails `8.0.1` AST transform provider JAR digests in `certified-distributions.txt` alongside `8.0.0` and `8.1.0`).
+- Updated `TriumphReloadPlugin` to recognize both `org.apache.grails.gradle.grails-app` and `org.apache.grails.gradle.grails-web`, ensuring Grails web applications automatically configure `framework: grails`, `triumph-reload-grails`, and `build/classes/groovy/main`.
+- Backported fail-closed safety hardening from `2.0.x`:
+  - `JacksonEnhancedRedefinitionPolicy`: hardened retained-state inspection across `BeanProperty$Std`, `JsonValueSerializer$JsonValueProperty`, `MapProperty`, `ConcreteBeanPropertyBase._metadata`, `BeanPropertyWriter._internalSettings` / `_contextAnnotations`, `AnnotatedMember._typeContext`, `AnnotationMap` / `AnnotationCollector` proxies, `JavaType` value/type/content handlers, `MapperConfig` (`CacheProvider`, `BaseSettings._nodeFactory`, `GeneratorInitializer`), and `BufferRecycler` slot-pool support.
+  - `StagedGroovyWorker` / `ReloadEngine` / `IsolatedBaselines` / `FinderBaseline`: forwarded and snapshotted Grails and Groovy compiler properties across worker reuse, speculative compiles, and baselines, with a permanent divergence fallback for static-initialized Groovy properties anchored against JVM launch `-D` arguments.
+  - `GrailsCommandConstraints` / `GrailsRequestExecution`: strict operand and descriptor validation, `ConstantDynamic` rejection, bidirectional `mayRetainValue` checks, per-instruction classic call tracking, and Groovy `invokedynamic` / classic `ICONST_0..5` support.
+- Stabilized `DefinitionLoadingTest.recorderScalesLinearlyForDirectoryBackedDefinitions` on hosted CI runners and codified the latest-patch policy for supported Grails minors.
+
 ## 1.0.0-RC2 (2026-12-19)
 
 - Added full Grails 8.1.0, Spring Boot 4.1.3, Groovy 5.1.4, and Jackson 3.2.4 compatibility alongside Grails 8.0.0:

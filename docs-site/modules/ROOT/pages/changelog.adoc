@@ -2,5 +2,7 @@
 
 The authoritative {repo-url}/CHANGELOG.md[changelog lives in the repository].
 
-* `1.0.0-RC2`: Adds Grails 8.1.0 / Spring Boot 4.1.3 / Groovy 5.1.4 / Jackson 3.2.4 compatibility alongside Grails 8.0.0, relaxes `bootRun` duplicate enhanced-flag and IntelliJ debugger-agent checks (with `triumphReload.allowThirdPartyAgents` opt-in), and adds the `skills/triumph-reload-setup/SKILL.md` Agent Skill.
-* `1.0.0-RC1`: Initial release covering the development reload engine, framework adapters, Gradle integration, publication configuration, Grails 8.0.0 local proofs, and documented limits.
+* `2.0.0-M1` (`2.0.x`): First milestone supporting Grails 9.0.0-M1 / Spring Boot 4.2.0 / Groovy 6.0.1 / Jackson 3.3.1, with Jackson 3.3.1 codec inventory and retained-state hardening, Groovy 6 `invokedynamic` verification, 41 certified Grails 9.0.0-M1 / Groovy 6.0.1 transform provider JARs, compiler property consistency in `StagedGroovyWorker`, and `grails-web` plugin detection.
+* `1.0.0-RC3` (`1.0.x`): Bumps the `1.0.x` baseline to Grails 8.0.1 / Spring Boot 4.1.3 / Groovy 5.1.4 (certifying 26 Grails 8.0.1 transform provider JARs alongside 8.0.0 and 8.1.0), detects `org.apache.grails.gradle.grails-web` in `TriumphReloadPlugin`, backports fail-closed Jackson, `StagedGroovyWorker`, and Grails bytecode hardening from `2.0.x`, and stabilizes `DefinitionLoadingTest` on hosted CI.
+* `1.0.0-RC2` (`1.0.x`): Adds Grails 8.1.0 / Spring Boot 4.1.3 / Groovy 5.1.4 / Jackson 3.2.4 compatibility alongside Grails 8.0.0, relaxes `bootRun` duplicate enhanced-flag and IntelliJ debugger-agent checks (with `triumphReload.allowThirdPartyAgents` opt-in), and adds the `skills/triumph-reload-setup/SKILL.md` Agent Skill.
+* `1.0.0-RC1` (`1.0.x`): Initial release covering the development reload engine, framework adapters, Gradle integration, publication configuration, Grails 8.0.0 local proofs, and documented limits.

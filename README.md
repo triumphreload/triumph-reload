@@ -1,6 +1,11 @@
 # Triumph Reload
 
-Fast development-time code reloading for Grails 8 and Spring Boot 4.1 applications on JetBrains Runtime (JBR) 21 or 25.
+Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 & 4.2** applications on JetBrains Runtime (JBR) 21 or 25.
+
+| Triumph Reload line | Target frameworks | Current version |
+| --- | --- | --- |
+| `1.0.x` | Grails `8.0.1` / `8.1.0` (Groovy 5.1) or Spring Boot `4.1` | `1.0.0-RC3` |
+| `2.0.x` | Grails `9.0.0-M1` (Groovy 6.0) or Spring Boot `4.2` | `2.0.0-M1` |
 
 JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA required. Triumph Reload builds on JBR's class redefinition with an automatic isolated Groovy compiler worker, fail-closed Spring and Grails safety policies, same-PID framework context rebuilds for structural changes, and loopback browser live reload. It is strictly a local development `bootRun` tool and is never intended for production workloads.
 
@@ -15,10 +20,10 @@ JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundl
 Paste this into Claude Code, Codex, Cursor, Copilot, or any coding agent (also available as an Agent Skill at [skills/triumph-reload-setup/SKILL.md](skills/triumph-reload-setup/SKILL.md)):
 
 ```text
-Configure Triumph Reload (development-only code reloading for Grails 8+ or Spring Boot 4.1+ on JetBrains Runtime 21/25) in this project:
+Configure Triumph Reload (development-only code reloading for Grails 8/9 or Spring Boot 4.1/4.2 on JetBrains Runtime 21/25) in this project:
 
-1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC2'` to the runnable Grails 8 or Spring Boot 4.1 application module's build.gradle (or build.gradle.kts).
-   - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails 8 apps.
+1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC3'` for Grails 8 / Spring Boot 4.1 (or `version '2.0.0-M1'` for Grails 9 / Spring Boot 4.2) to the runnable application module's build.gradle (or build.gradle.kts).
+   - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails apps.
    - Do not add manual `com.triumphinteractive.reload:*` dependencies (the plugin supplies aligned agent, engine, and framework adapters automatically).
    - Ensure `repositories { mavenCentral() }` is present in the app build, and include both `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement { repositories { ... } }` in `settings.gradle` (or `settings.gradle.kts`).
 2. Add `id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'` to `settings.gradle` (if not already present) so Gradle can auto-download JetBrains Runtime 21 (default) or 25 (`-Ptriumph.reload.jbr-version=25`).
@@ -26,27 +31,27 @@ Configure Triumph Reload (development-only code reloading for Grails 8+ or Sprin
    - Remove `org.springframework.boot:spring-boot-devtools` and any `spring.devtools.*` properties (Triumph already disables template and static resource caching during `bootRun`).
    - Remove `-XX:HotswapAgent*` options and competing reload agents (`jrebel`, `springloaded`, `hotswap-agent`, `gragent`, or any manual `triumph-reload-agent` `-javaagent:` flag) from `bootRun`.
    - Remove redundant manual `-XX:+AllowEnhancedClassRedefinition` flags and non-JBR `bootRun.javaLauncher` overrides so the plugin manages the JBR launcher and flags cleanly (leave compile toolchains untouched).
-   - On Grails 8, do not set `-Dtriumph.reload.grails.native-reload=keep`; Triumph disables Grails' native watcher automatically.
+   - On Grails, do not set `-Dtriumph.reload.grails.native-reload=keep`; Triumph disables Grails' native watcher automatically.
    - Keep Triumph strictly development-only (`bootRun` only): never wire it into `bootJar`, `bootWar`, or production Dockerfiles.
 4. Verify with `./gradlew triumphReloadInfo` (confirming JBR 21/25, framework detection, source roots, and agent resolution), then start `./gradlew bootRun` and confirm the app boots cleanly with Triumph attached.
 ```
 
-### Grails 8
+### Grails 8 (`1.0.x`) or Grails 9 (`2.0.x`)
 
 Add the plugin to your `build.gradle` (keeping your existing Grails plugins and `repositories { mavenCentral() }`):
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC3' // use '2.0.0-M1' for Grails 9
 }
 ```
 
-### Spring Boot 4.1
+### Spring Boot 4.1 (`1.0.x`) or 4.2 (`2.0.x`)
 
 ```groovy
 plugins {
-    id 'org.springframework.boot' version '4.1.1'
-    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
+    id 'org.springframework.boot' version '4.1.3' // or '4.2.0' with Triumph '2.0.0-M1'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC3'
 }
 ```
 
@@ -56,7 +61,7 @@ plugins {
 ./gradlew bootRun
 ```
 
-**Requirements:** Grails 8.0.0+ or Spring Boot 4.1+, Java 21-compatible classes, and JetBrains Runtime 21 (default) or 25 discoverable by Gradle.
+**Requirements:** Grails 8.0.1 / 8.1.0 or Spring Boot 4.1 (`1.0.x`), or Grails 9.0.0-M1 or Spring Boot 4.2 (`2.0.x`); Java 21-compatible classes; and JetBrains Runtime 21 (default) or 25 discoverable by Gradle.
 
 If Gradle cannot find JBR locally (or if your `settings.gradle` does not include `mavenCentral()` in `pluginManagement`), configure `settings.gradle`:
 
@@ -89,6 +94,7 @@ In the CPU-gated Grails 8 scale comparison (50 GORM domains, 159 sources, Window
 
 - **In-place & view edits (10 scenarios HotSwap can apply):** Triumph finished in **54 to 981 ms**, ahead of JBR enhanced JDWP HotSwap on **9 of 10 first edits** and **3 of 3 consecutive controller session saves** (519 / 459 / 429 ms vs 656 / 583 / 457 ms). On `messages.properties`, Triumph engine eviction took 9 ms and end-to-end HTTP visibility took 54 ms vs 9 ms for HotSwap (due to the 15 ms filesystem quiet window plus one 40 ms poll step).
 - **Structural & config edits (11 scenarios):** JDWP HotSwap times out on all 11; Triumph applies all 11 in the same PID in **3.86 to 7.33 s** ([21-edit incremental speed report](verification/results/2026-12-18-grails-scale-speed.md)).
+- **Grails 9.0.0-M1 (`2.0.0-M1`, Groovy 6.0.1, Spring Boot 4.2.0):** In the CPU-gated 11-edit scale snapshot ([report](verification/results/2026-12-20-grails9-scale-6cf71c5.md)), resource edits matched Grails 8.1 (`57 to 316 ms`), in-place Groovy edits completed in `431 to 583 ms` (`1,154 ms` on enhanced GORM finder), and `controller-signature` context rebuild dropped from `7.33 s` to `5.32 s` (-27%).
 
 Explore all 21 scenarios interactively at [www.triumphreload.com/benchmarks](https://www.triumphreload.com/benchmarks/).
 
