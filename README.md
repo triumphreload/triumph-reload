@@ -10,6 +10,27 @@ JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundl
 
 ## Get started
 
+### Coding agent prompt
+
+Paste this into Claude Code, Codex, Cursor, Copilot, or any coding agent (also available as an Agent Skill at [skills/triumph-reload-setup/SKILL.md](skills/triumph-reload-setup/SKILL.md)):
+
+```text
+Configure Triumph Reload (development-only code reloading for Grails 8+ or Spring Boot 4.1+ on JetBrains Runtime 21/25) in this project:
+
+1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC1'` to the runnable Grails 8 or Spring Boot 4.1 application module's build.gradle (or build.gradle.kts).
+   - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails 8 apps.
+   - Do not add manual `com.triumphinteractive.reload:*` dependencies (the plugin supplies aligned agent, engine, and framework adapters automatically).
+   - Ensure `repositories { mavenCentral() }` is present in the app build and `gradlePluginPortal()` remains available in `pluginManagement` if customized.
+2. Add `id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'` to `settings.gradle` (if not already present) so Gradle can auto-download JetBrains Runtime 21 (default) or 25 (`-Ptriumph.reload.jbr-version=25`).
+3. Remove competing reloaders and conflicting `bootRun` settings:
+   - Remove `org.springframework.boot:spring-boot-devtools` and any `spring.devtools.*` properties (Triumph already disables template and static resource caching during `bootRun`).
+   - Remove `-XX:HotswapAgent*` options and competing reload agents (`jrebel`, `springloaded`, `hotswap-agent`, `gragent`, or any manual `triumph-reload-agent` `-javaagent:` flag) from `bootRun`.
+   - Remove redundant manual `-XX:+AllowEnhancedClassRedefinition` flags and non-JBR `bootRun.javaLauncher` overrides so the plugin manages the JBR launcher and flags cleanly (leave compile toolchains untouched).
+   - On Grails 8, do not set `-Dtriumph.reload.grails.native-reload=keep`; Triumph disables Grails' native watcher automatically.
+   - Keep Triumph strictly development-only (`bootRun` only): never wire it into `bootJar`, `bootWar`, or production Dockerfiles.
+4. Verify with `./gradlew triumphReloadInfo` (confirming JBR 21/25, framework detection, source roots, and agent resolution), then start `./gradlew bootRun` and confirm the app boots cleanly with Triumph attached.
+```
+
 ### Grails 8
 
 Add the plugin to your `build.gradle` (keeping your existing Grails plugins and `repositories { mavenCentral() }`):

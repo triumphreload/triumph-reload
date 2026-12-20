@@ -30,6 +30,6 @@ Triumph Reload is free, open-source software under the {repo-url}/LICENSE[Apache
 
 == Get Started
 
-Start with xref:getting-started.adoc[the minimal Grails 8 or Spring Boot 4.1 setup], review xref:configuration.adoc[configuration and properties], and read the xref:known-limitations.adoc[known limitations] before relying on a particular edit shape.
+Paste xref:getting-started.adoc#agent-prompt[the coding agent setup prompt] into your AI coding assistant, or follow xref:getting-started.adoc[the manual Grails 8 or Spring Boot 4.1 setup]. Review xref:configuration.adoc[configuration and properties] and read the xref:known-limitations.adoc[known limitations] before relying on a particular edit shape.
 
 Source: {repo-url}/README.md[README].

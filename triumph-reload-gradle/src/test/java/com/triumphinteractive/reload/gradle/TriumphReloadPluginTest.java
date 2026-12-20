@@ -85,13 +85,55 @@ final class TriumphReloadPluginTest {
         final GradleException flag = assertThrows(GradleException.class, () -> TriumphReloadPlugin.validateRuntime(
             ":bootRun", "JetBrains s.r.o.", 25, "jbr-25", List.of("-javaagent:test-agent.jar"),
             "test-agent.jar"));
-        assertTrue(flag.getMessage().contains("requires exactly one -XX:+AllowEnhancedClassRedefinition"));
+        assertTrue(flag.getMessage().contains("requires -XX:+AllowEnhancedClassRedefinition"));
 
         final GradleException agent = assertThrows(GradleException.class, () -> TriumphReloadPlugin.validateRuntime(
             ":bootRun", "JetBrains s.r.o.", 25, "jbr-25",
             List.of("-XX:+AllowEnhancedClassRedefinition", "-javaagent:test-agent.jar", "-javaagent:other.jar"),
             "test-agent.jar"));
-        assertTrue(agent.getMessage().contains("no third-party Java agents"));
+        assertTrue(agent.getMessage().contains("third-party Java agents"));
+        assertTrue(agent.getMessage().contains("allowThirdPartyAgents"));
+    }
+
+    @Test
+    void allowsDuplicateEnhancedFlagIdeDebuggerAgentsAndOptInThirdPartyAgents() {
+        TriumphReloadPlugin.validateRuntime(
+            ":bootRun", "JetBrains s.r.o.", 21, "jbr-21",
+            List.of(
+                "-XX:+AllowEnhancedClassRedefinition",
+                "-XX:+AllowEnhancedClassRedefinition",
+                "-javaagent:/Applications/IntelliJ IDEA.app/Contents/lib/idea_rt.jar=54321",
+                "-javaagent:C:\\Users\\dev\\.m2\\debugger-agent.jar=file:/tmp/capture.props",
+                "-javaagent:test-agent.jar"),
+            "test-agent.jar",
+            false);
+
+        TriumphReloadPlugin.validateRuntime(
+            ":bootRun", "JetBrains s.r.o.", 21, "jbr-21",
+            List.of(
+                "-XX:+AllowEnhancedClassRedefinition",
+                "-javaagent:opentelemetry-javaagent.jar",
+                "-javaagent:test-agent.jar"),
+            "test-agent.jar",
+            true);
+    }
+
+    @Test
+    void alwaysRejectsCompetingReloadAgentsEvenWhenThirdPartyAgentsOptedIn() {
+        for (final String competing : List.of(
+            "-javaagent:/opt/jrebel/jrebel.jar",
+            "-javaagent:springloaded-1.2.8.jar",
+            "-javaagent:hotswap-agent-2.0.1.jar",
+            "-javaagent:/grails/gragent.jar",
+            "-javaagent:/manual/triumph-reload-agent-1.0.0.jar"
+        )) {
+            final GradleException rejected = assertThrows(GradleException.class, () -> TriumphReloadPlugin.validateRuntime(
+                ":bootRun", "JetBrains s.r.o.", 21, "jbr-21",
+                List.of("-XX:+AllowEnhancedClassRedefinition", "-javaagent:test-agent.jar", competing),
+                "test-agent.jar",
+                true));
+            assertTrue(rejected.getMessage().contains("competing reload agents"), rejected.getMessage());
+        }
     }
 
     @Test

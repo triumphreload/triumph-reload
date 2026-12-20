@@ -105,7 +105,7 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
                 agentJarPath,
                 project.getLayout().getBuildDirectory().dir("resources/main")
                     .map(directory -> directory.getAsFile().getAbsolutePath())));
-            addRuntimeGuard(task, agentJarPath);
+            addRuntimeGuard(task, extension, agentJarPath);
         });
         project.getTasks().register("triumphReloadInfo", TriumphReloadInfoTask.class, task -> {
             task.setGroup("help");
@@ -253,6 +253,10 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         extension.getPort().convention(8080);
         extension.getFramework().convention("java");
         extension.getAttach().convention("launcher");
+        extension.getAllowThirdPartyAgents().convention(project.getProviders()
+            .gradleProperty("triumph.reload.allow-third-party-agents")
+            .map(Boolean::parseBoolean)
+            .orElse(false));
     }
 
     private static JavaLanguageVersion parseJbrVersion(final String value) {
@@ -328,14 +332,19 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
                         agentJarPath,
                         project.getLayout().getBuildDirectory().dir("resources/main")
                             .map(directory -> directory.getAsFile().getAbsolutePath())));
-                    addRuntimeGuard(task, agentJarPath);
+                    addRuntimeGuard(task, extension, agentJarPath);
                 });
         });
     }
 
-    private static void addRuntimeGuard(final JavaExec task, final Provider<String> agentJarPath) {
+    private static void addRuntimeGuard(
+        final JavaExec task,
+        final TriumphReloadExtension extension,
+        final Provider<String> agentJarPath
+    ) {
         task.doFirst(ignored -> validateRuntime(
-            task.getPath(), task.getJavaLauncher().get(), task.getAllJvmArgs(), agentJarPath.get()));
+            task.getPath(), task.getJavaLauncher().get(), task.getAllJvmArgs(),
+            agentJarPath.get(), extension.getAllowThirdPartyAgents().get()));
     }
 
     static void validateRuntime(
@@ -344,9 +353,20 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         final List<String> arguments,
         final String agentJarPath
     ) {
+        validateRuntime(taskPath, launcher, arguments, agentJarPath, false);
+    }
+
+    static void validateRuntime(
+        final String taskPath,
+        final JavaLauncher launcher,
+        final List<String> arguments,
+        final String agentJarPath,
+        final boolean allowThirdPartyAgents
+    ) {
         final JavaInstallationMetadata metadata = launcher.getMetadata();
         validateRuntime(taskPath, metadata.getVendor(), metadata.getLanguageVersion().asInt(),
-            metadata.getInstallationPath().getAsFile().getAbsolutePath(), arguments, agentJarPath);
+            metadata.getInstallationPath().getAsFile().getAbsolutePath(), arguments, agentJarPath,
+            allowThirdPartyAgents);
     }
 
     static void validateRuntime(
@@ -356,6 +376,18 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         final String installationPath,
         final Iterable<String> arguments,
         final String agentJarPath
+    ) {
+        validateRuntime(taskPath, vendor, major, installationPath, arguments, agentJarPath, false);
+    }
+
+    static void validateRuntime(
+        final String taskPath,
+        final String vendor,
+        final int major,
+        final String installationPath,
+        final Iterable<String> arguments,
+        final String agentJarPath,
+        final boolean allowThirdPartyAgents
     ) {
         if (!vendor.toLowerCase(Locale.ROOT).contains("jetbrains")) {
             throw new GradleException(taskPath + " requires JetBrains Runtime 21 or 25, but resolved vendor '" + vendor
@@ -368,20 +400,68 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         final List<String> allArguments = new ArrayList<>();
         arguments.forEach(allArguments::add);
         final long enhancedFlags = allArguments.stream().filter(ENHANCED_REDEFINITION_FLAG::equals).count();
-        if (enhancedFlags != 1L) {
-            throw new GradleException(taskPath + " requires exactly one " + ENHANCED_REDEFINITION_FLAG
-                + " JVM argument for JBR enhanced class redefinition, but found " + enhancedFlags + ".");
+        if (enhancedFlags < 1L) {
+            throw new GradleException(taskPath + " requires " + ENHANCED_REDEFINITION_FLAG
+                + " for JBR enhanced class redefinition, but it was not present.");
         }
         final String requiredAgent = "-javaagent:" + agentJarPath;
         final List<String> agents = allArguments.stream().filter(argument -> argument.startsWith("-javaagent:"))
             .toList();
-        if (!agents.equals(List.of(requiredAgent))) {
-            throw new GradleException(taskPath + " requires exactly the plugin-owned Triumph Reload agent and no "
-                + "third-party Java agents. Expected " + requiredAgent + ", found " + agents + ".");
+        final long requiredAgentCount = agents.stream().filter(requiredAgent::equals).count();
+        if (requiredAgentCount != 1L) {
+            throw new GradleException(taskPath + " requires the plugin-owned Triumph Reload agent exactly once. "
+                + "Expected " + requiredAgent + ", found " + agents + ".");
+        }
+        final List<String> extraAgents = agents.stream()
+            .filter(argument -> !requiredAgent.equals(argument))
+            .toList();
+        final List<String> competingAgents = extraAgents.stream()
+            .filter(TriumphReloadPlugin::isCompetingReloadAgent)
+            .toList();
+        if (!competingAgents.isEmpty()) {
+            throw new GradleException(taskPath + " does not permit competing reload agents: " + competingAgents
+                + ". Remove them from bootRun jvmArgs.");
+        }
+        if (!allowThirdPartyAgents) {
+            final List<String> disallowedAgents = extraAgents.stream()
+                .filter(argument -> !isAllowedIdeAgent(argument))
+                .toList();
+            if (!disallowedAgents.isEmpty()) {
+                throw new GradleException(taskPath + " found third-party Java agents alongside Triumph Reload: "
+                    + disallowedAgents + ". Remove them from bootRun, or opt in with "
+                    + "triumphReload.allowThirdPartyAgents = true (-Ptriumph.reload.allow-third-party-agents=true) "
+                    + "if they do not compete with class reloading.");
+            }
         }
         if (allArguments.stream().anyMatch(argument -> argument.startsWith("-XX:HotswapAgent"))) {
             throw new GradleException(taskPath + " does not load HotswapAgent. Remove all -XX:HotswapAgent options.");
         }
+    }
+
+    private static String agentJarFileName(final String javaAgentArgument) {
+        final String spec = javaAgentArgument.substring("-javaagent:".length());
+        final int equalsIndex = spec.indexOf('=');
+        final String path = equalsIndex >= 0 ? spec.substring(0, equalsIndex) : spec;
+        final int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return (slash >= 0 ? path.substring(slash + 1) : path).toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isCompetingReloadAgent(final String javaAgentArgument) {
+        final String fileName = agentJarFileName(javaAgentArgument);
+        return fileName.contains("jrebel")
+            || fileName.contains("springloaded")
+            || fileName.contains("hotswap-agent")
+            || fileName.contains("hotswapagent")
+            || fileName.contains("gragent")
+            || fileName.contains("triumph-reload-agent");
+    }
+
+    private static boolean isAllowedIdeAgent(final String javaAgentArgument) {
+        final String fileName = agentJarFileName(javaAgentArgument);
+        return fileName.equals("debugger-agent.jar")
+            || (fileName.startsWith("debugger-agent-") && fileName.endsWith(".jar"))
+            || fileName.equals("idea_rt.jar")
+            || (fileName.startsWith("idea_rt-") && fileName.endsWith(".jar"));
     }
 
     private static void configureSpringConventions(final Project project, final TriumphReloadExtension extension) {

@@ -11,6 +11,9 @@ You usually need no configuration. The Gradle plugin supplies the JBR launcher, 
 |`triumph.reload.jbr-version` |`21`
 |Gradle project property. Use `./gradlew bootRun -Ptriumph.reload.jbr-version=25` to select enhanced JBR 25 instead.
 
+|`triumph.reload.allow-third-party-agents` |`false`
+|Gradle project property (or `triumphReload.allowThirdPartyAgents = true`). Permits non-competing third-party `-javaagent` flags on `bootRun` alongside the plugin-owned Triumph agent (`1.0.0-RC2`+). IntelliJ IDEA debugger agents (`debugger-agent.jar`, `idea_rt.jar`) are allowed automatically; competing reload agents (`jrebel`, `springloaded`, `hotswap-agent`, `gragent`, duplicate `triumph-reload-agent`) and `-XX:HotswapAgent*` are always rejected.
+
 |`triumph.reload.groovyWorker` |`auto`
 |Application JVM system property (`auto`, `enabled`, `verify`, `off`; legacy alias `triumph.reload.experimentalGroovyWorker`). In `auto` mode, Triumph starts a persistent C2 Groovy compiler worker (`-Xmx768m`) whenever the Groovy compiler is present, the classpath audit passes, and AST transforms pass `GormTransformCertificate` verification. Pure Java projects and uncertified transforms fail closed to in-process compilation. Use `off` if a custom transform reads application JVM process state.
 

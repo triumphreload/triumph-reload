@@ -88,4 +88,13 @@ public abstract class TriumphReloadExtension {
      * @return the attach mode
      */
     public abstract Property<String> getAttach();
+
+    /**
+     * Whether non-competing third-party {@code -javaagent} flags are permitted alongside the
+     * plugin-owned Triumph agent. Defaults to the {@code triumph.reload.allow-third-party-agents}
+     * Gradle property, or {@code false} when absent. Competing reload agents remain rejected.
+     *
+     * @return the third-party agent opt-in flag
+     */
+    public abstract Property<Boolean> getAllowThirdPartyAgents();
 }

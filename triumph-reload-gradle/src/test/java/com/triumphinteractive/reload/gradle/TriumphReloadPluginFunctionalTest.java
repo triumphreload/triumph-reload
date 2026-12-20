@@ -340,7 +340,7 @@ final class TriumphReloadPluginFunctionalTest {
         final String guardFailure = GradleRunner.create().withProjectDir(projectDirectory.toFile())
             .withArguments("bootRun", "-PstripReloadArguments=true", "--stacktrace")
             .forwardOutput().buildAndFail().getOutput();
-        assertTrue(guardFailure.contains("requires exactly one -XX:+AllowEnhancedClassRedefinition"), guardFailure);
+        assertTrue(guardFailure.contains("requires -XX:+AllowEnhancedClassRedefinition"), guardFailure);
         assertFalse(guardFailure.contains("TESTKIT_BOOT_MAIN_INVOKED"), guardFailure);
     }
 
