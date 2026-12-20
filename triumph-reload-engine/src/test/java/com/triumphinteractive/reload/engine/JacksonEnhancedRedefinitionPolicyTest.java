@@ -2683,8 +2683,7 @@ final class JacksonEnhancedRedefinitionPolicyTest {
                 org.springframework.http.MediaType.APPLICATION_JSON, (tools.jackson.databind.json.JsonMapper) cached));
             converter = jackson3;
         }
-        final var multipart = new org.springframework.http.converter.FormHttpMessageConverter();
-        multipart.setPartConverters(List.of(converter));
+        final var multipart = new org.springframework.http.converter.multipart.MultipartHttpMessageConverter(List.of(converter));
         try (var context = new GenericApplicationContext()) {
             context.getBeanFactory().registerSingleton("multipart", multipart);
             context.refresh();
@@ -7266,7 +7265,11 @@ final class JacksonEnhancedRedefinitionPolicyTest {
         final var actual = new java.util.HashSet<String>((java.util.Set<String>) inventory.get(null));
         // Jackson 3.1.5 ships NioPathHelper; Jackson 3.1.8+ replaced it with NioPathDeserializer
         // (whose default allowed-schemes collection is immutable and Path is already vetoed by the
-        // raw Iterable guard); Jackson 3.2.4 (Grails 8.1.0 BOM) adds ObjectArraySerializer$TypeIdCheck.
+        // raw Iterable guard); Jackson 3.2.4 adds ObjectArraySerializer$TypeIdCheck; Jackson 3.3.1
+        // (verified via jackson331Test; Boot 4.2.0 manages 3.1.8 and Grails 9.0.0-M1 manages 3.2.4)
+        // adds PatternDeserializer, ThrowableDeserializer$StdPropNames,
+        // JsonValueSerializer$JsonValueProperty, and MapSerializer$ChainedMapProperty while removing
+        // MethodProperty$SetterHolder and BeanPropertyWriter$GetterHolder.
         if (version == 3) {
             final java.util.Set<String> v315Only = java.util.Set.of(
                 "deser.jdk.JDKFromStringDeserializer$NioPathHelper",
@@ -7276,17 +7279,781 @@ final class JacksonEnhancedRedefinitionPolicyTest {
                 "deser.jdk.JDKFromStringDeserializer$NioPathDeserializer$NioPathWindowsChecker");
             final java.util.Set<String> v324Plus = java.util.Set.of(
                 "ser.jdk.ObjectArraySerializer$TypeIdCheck");
+            final java.util.Set<String> v331Removed = java.util.Set.of(
+                "deser.impl.MethodProperty$SetterHolder",
+                "ser.BeanPropertyWriter$GetterHolder");
+            final java.util.Set<String> v331Plus = java.util.Set.of(
+                "deser.jdk.PatternDeserializer",
+                "deser.jdk.ThrowableDeserializer$StdPropNames",
+                "ser.jackson.JsonValueSerializer$JsonValueProperty",
+                "ser.jdk.MapSerializer$ChainedMapProperty");
             if (expected.containsAll(v318Plus)) {
                 actual.removeAll(v315Only);
                 if (!expected.containsAll(v324Plus)) {
                     actual.removeAll(v324Plus);
                 }
+                if (expected.containsAll(v331Plus)) {
+                    actual.removeAll(v331Removed);
+                } else {
+                    actual.removeAll(v331Plus);
+                }
             } else if (expected.containsAll(v315Only)) {
                 actual.removeAll(v318Plus);
                 actual.removeAll(v324Plus);
+                actual.removeAll(v331Plus);
             }
         }
+        final String requiredJackson3 = System.getProperty("triumph.testJackson3Version");
+        if (version == 3 && requiredJackson3 != null && !requiredJackson3.isBlank()) {
+            assertEquals(requiredJackson3, tools.jackson.core.json.PackageVersion.VERSION.toString());
+            assertEquals(requiredJackson3, tools.jackson.databind.cfg.PackageVersion.VERSION.toString());
+        }
         assertEquals(expected, actual);
+    }
+
+    @Test
+    void serializedJackson3MapperRemainsEligibleWithPooledBufferRecycler() throws Exception {
+        final var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        assertEquals("\"ok\"", mapper.writeValueAsString("ok"));
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapper);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertAll(
+                () -> assertTrue(guard(context).allows(change), "pre-check must allow stock serialized mapper"),
+                () -> assertTrue(guard(context).allowsAfterRedefinition(change),
+                    "post-check must allow stock serialized mapper"));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void jackson331RetainedWrapperClassesFailClosedOrInspectTargets() throws Exception {
+        final ClassLoader loader = tools.jackson.databind.ObjectMapper.class.getClassLoader();
+        final Class<?> jsonValuePropertyClass;
+        try {
+            jsonValuePropertyClass = Class.forName(
+                "tools.jackson.databind.ser.jackson.JsonValueSerializer$JsonValueProperty", false, loader);
+        } catch (final ClassNotFoundException olderJackson3) {
+            if ("3.3.1".equals(System.getProperty("triumph.testJackson3Version"))) {
+                throw olderJackson3;
+            }
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "Requires Jackson Databind 3.3.1+");
+            return;
+        }
+        final var source = tools.jackson.databind.json.JsonMapper.builder().build();
+        final var stringType = source.constructType(String.class);
+
+        // 1a. Positive control: safe JsonValueProperty (standard AnnotatedMethod + standard BeanProperty$Std enclosing)
+        // on a standard JsonValueSerializer fixture must remain eligible.
+        final var propCtor = jsonValuePropertyClass.getDeclaredConstructor(
+            tools.jackson.databind.BeanProperty.class,
+            tools.jackson.databind.PropertyName.class,
+            tools.jackson.databind.JavaType.class,
+            tools.jackson.databind.PropertyName.class,
+            tools.jackson.databind.introspect.AnnotatedMember.class,
+            tools.jackson.databind.PropertyMetadata.class);
+        propCtor.setAccessible(true);
+        final var safeEnclosing = new tools.jackson.databind.BeanProperty.Std(
+            tools.jackson.databind.PropertyName.construct("outer"),
+            stringType,
+            null,
+            null,
+            tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final var safeAnnotatedMethod = new tools.jackson.databind.introspect.AnnotatedMethod(
+            new tools.jackson.databind.introspect.TypeResolutionContext.Empty(source.getTypeFactory()),
+            String.class.getMethod("toString"),
+            null,
+            null);
+        final var safeJsonValueProp = propCtor.newInstance(
+            safeEnclosing,
+            tools.jackson.databind.PropertyName.construct("v"),
+            stringType,
+            null,
+            safeAnnotatedMethod,
+            tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderWithSafeProp = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        assertEquals(tools.jackson.databind.ser.jackson.JsonValueSerializer.class, holderWithSafeProp.getClass());
+        setField(holderWithSafeProp, "_property", safeJsonValueProp);
+        final var mapperSafeProp = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderWithSafeProp))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperSafeProp);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertTrue(guard(context).allows(change), "Safe JsonValueProperty must remain eligible");
+            assertTrue(guard(context).allowsAfterRedefinition(change),
+                "Safe JsonValueProperty must remain eligible post-redefinition");
+        }
+
+        // 1b. JsonValueProperty carrying RetainingAccessor3 (inherited BeanProperty$Std._member) must veto.
+        final var retainingProp = propCtor.newInstance(
+            null,
+            tools.jackson.databind.PropertyName.construct("v"),
+            stringType,
+            null,
+            new RetainingAccessor3(),
+            tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderWithRetainingProp = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        assertEquals(tools.jackson.databind.ser.jackson.JsonValueSerializer.class, holderWithRetainingProp.getClass());
+        setField(holderWithRetainingProp, "_property", retainingProp);
+        final var mapper1 = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderWithRetainingProp))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapper1);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change), "JsonValueProperty with RetainingAccessor3 must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "JsonValueProperty with RetainingAccessor3 must veto post-redefinition");
+        }
+
+        // 2. JsonValueProperty carrying an opaque custom enclosing BeanProperty must veto.
+        final tools.jackson.databind.BeanProperty customEnclosing = new tools.jackson.databind.BeanProperty.Bogus() {
+            @Override public String getName() { return "custom"; }
+        };
+        final var opaqueEnclosingProp = propCtor.newInstance(
+            customEnclosing,
+            tools.jackson.databind.PropertyName.construct("v"),
+            stringType,
+            null,
+            null,
+            tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderWithOpaqueEnclosing = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        assertEquals(tools.jackson.databind.ser.jackson.JsonValueSerializer.class, holderWithOpaqueEnclosing.getClass());
+        setField(holderWithOpaqueEnclosing, "_property", opaqueEnclosingProp);
+        final var mapper2 = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderWithOpaqueEnclosing))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapper2);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change), "JsonValueProperty with custom enclosing BeanProperty must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "JsonValueProperty with custom enclosing BeanProperty must veto post-redefinition");
+        }
+
+        // 2b. JsonValueProperty whose JavaType carries a valueHandler, typeHandler, or nested contentHandler,
+        // or whose enclosing BeanProperty$Std carries a decorated JavaType, must veto.
+        final Object retainedWriter = tools.jackson.databind.json.JsonMapper.builder().build()
+            .writerFor(PrebuiltComponent.class);
+        final var collectionType = source.getTypeFactory().constructCollectionType(java.util.List.class, String.class);
+        for (final var decorated : java.util.List.<Object[]>of(
+            new Object[] { "valueHandler", safeEnclosing, stringType.withValueHandler(retainedWriter) },
+            new Object[] { "typeHandler", safeEnclosing, stringType.withTypeHandler(retainedWriter) },
+            new Object[] { "contentValueHandler", safeEnclosing, collectionType.withContentValueHandler(retainedWriter) },
+            new Object[] { "enclosingValueHandler",
+                new tools.jackson.databind.BeanProperty.Std(
+                    tools.jackson.databind.PropertyName.construct("outer"),
+                    stringType.withValueHandler(retainedWriter),
+                    null, null, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL),
+                stringType })) {
+            final String label = (String) decorated[0];
+            final var propWithHandler = propCtor.newInstance(
+                decorated[1],
+                tools.jackson.databind.PropertyName.construct("v"),
+                decorated[2],
+                null,
+                safeAnnotatedMethod,
+                tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+            final Object holderWithDecoratedType = cacheField(
+                cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                    "_prefetch"),
+                "valueSerializer");
+            setField(holderWithDecoratedType, "_property", propWithHandler);
+            final var mapperDecorated = tools.jackson.databind.json.JsonMapper.builder()
+                .addModule(new tools.jackson.databind.module.SimpleModule()
+                    .addSerializer(AccessorCarrier.class,
+                        (tools.jackson.databind.ValueSerializer<Object>) holderWithDecoratedType))
+                .build();
+            try (var context = new GenericApplicationContext()) {
+                context.getBeanFactory().registerSingleton("mapper", mapperDecorated);
+                context.refresh();
+                final var change = getterRequest(addedGetterBytes());
+                assertFalse(guard(context).allows(change),
+                    "JsonValueProperty with JavaType " + label + " must veto");
+                assertFalse(guard(context).allowsAfterRedefinition(change),
+                    "JsonValueProperty with JavaType " + label + " must veto post-redefinition");
+            }
+        }
+
+        // 2c. Enclosing BeanPropertyWriter carrying a decorated nonTrivialBaseType (withValueHandler) must veto,
+        // and an AnnotatedMethod carrying a custom TypeResolutionContext retaining a writer must veto.
+        final var beanSer = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(AccessorCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        final var bpw = ((tools.jackson.databind.ser.BeanPropertyWriter[]) cacheField(beanSer, "_props"))[0];
+        bpw.setNonTrivialBaseType(stringType.withValueHandler(retainedWriter));
+        final var propWithDecoratedBpw = propCtor.newInstance(
+            bpw,
+            tools.jackson.databind.PropertyName.construct("v"),
+            stringType,
+            null,
+            safeAnnotatedMethod,
+            tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderWithDecoratedBpw = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderWithDecoratedBpw, "_property", propWithDecoratedBpw);
+        final var mapperDecoratedBpw = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderWithDecoratedBpw))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperDecoratedBpw);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "Enclosing BeanPropertyWriter with decorated nonTrivialBaseType must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "Enclosing BeanPropertyWriter with decorated nonTrivialBaseType must veto post-redefinition");
+        }
+
+        final tools.jackson.databind.introspect.TypeResolutionContext opaqueTypeContext =
+            new tools.jackson.databind.introspect.TypeResolutionContext() {
+                @SuppressWarnings("unused")
+                private final Object hidden = retainedWriter;
+                @Override public tools.jackson.databind.JavaType resolveType(final java.lang.reflect.Type t) {
+                    throw new AssertionError("must not invoke custom TypeResolutionContext");
+                }
+            };
+        final var memberWithOpaqueCtx = new tools.jackson.databind.introspect.AnnotatedMethod(
+            opaqueTypeContext, String.class.getMethod("toString"), null, null);
+        final var propWithOpaqueCtx = propCtor.newInstance(
+            safeEnclosing,
+            tools.jackson.databind.PropertyName.construct("v"),
+            stringType,
+            null,
+            memberWithOpaqueCtx,
+            tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderWithOpaqueCtx = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderWithOpaqueCtx, "_property", propWithOpaqueCtx);
+        final var mapperOpaqueCtx = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderWithOpaqueCtx))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperOpaqueCtx);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "AnnotatedMethod with custom TypeResolutionContext must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "AnnotatedMethod with custom TypeResolutionContext must veto post-redefinition");
+        }
+
+        // 2d. AnnotatedClass._config carrying defaultAttributes with a retained writer must veto.
+        final var attrMapper = tools.jackson.databind.json.JsonMapper.builder()
+            .defaultAttributes(tools.jackson.databind.cfg.ContextAttributes.getEmpty()
+                .withSharedAttribute("retained", retainedWriter))
+            .build();
+        final Object serFromAttrMapper = cacheField(
+            cacheField(attrMapper.writerFor(MethodValueCarrier.class), "_prefetch"),
+            "valueSerializer");
+        final var cleanMapperWithAttrSer = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) serFromAttrMapper))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", cleanMapperWithAttrSer);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "JsonValueSerializer retaining AnnotatedClass._config with writer attribute must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "JsonValueSerializer retaining AnnotatedClass._config with writer attribute must veto post-redefinition");
+        }
+
+        // 2e. Enclosing BeanPropertyWriter with internalSetting, custom member TypeResolutionContext,
+        // and custom Annotation proxy inside AnnotationMap must all veto.
+        final var beanSerInternal = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(AccessorCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        final var bpwInternal = ((tools.jackson.databind.ser.BeanPropertyWriter[]) cacheField(beanSerInternal, "_props"))[0];
+        bpwInternal.setInternalSetting("old", retainedWriter);
+        final var propWithBpwInternal = propCtor.newInstance(
+            bpwInternal, tools.jackson.databind.PropertyName.construct("v"), stringType, null,
+            safeAnnotatedMethod, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderBpwInternal = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderBpwInternal, "_property", propWithBpwInternal);
+        final var mapperBpwInternal = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderBpwInternal))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperBpwInternal);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change), "BeanPropertyWriter internalSetting must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "BeanPropertyWriter internalSetting must veto post-redefinition");
+        }
+
+        final var beanSerMemberCtx = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(AccessorCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        final var bpwMemberCtx = ((tools.jackson.databind.ser.BeanPropertyWriter[]) cacheField(beanSerMemberCtx, "_props"))[0];
+        final var bpwFieldWithOpaqueCtx = new tools.jackson.databind.introspect.AnnotatedField(
+            opaqueTypeContext, AccessorCarrier.class.getField("value"), null);
+        setField(bpwMemberCtx, "_member", bpwFieldWithOpaqueCtx);
+        final var propWithBpwMemberCtx = propCtor.newInstance(
+            bpwMemberCtx, tools.jackson.databind.PropertyName.construct("v"), stringType, null,
+            safeAnnotatedMethod, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderBpwMemberCtx = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderBpwMemberCtx, "_property", propWithBpwMemberCtx);
+        final var mapperBpwMemberCtx = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderBpwMemberCtx))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperBpwMemberCtx);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "Enclosing BeanPropertyWriter with custom member TypeResolutionContext must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "Enclosing BeanPropertyWriter with custom member TypeResolutionContext must veto post-redefinition");
+        }
+
+        final java.lang.annotation.Annotation customProxyAnn = (java.lang.annotation.Annotation)
+            java.lang.reflect.Proxy.newProxyInstance(
+                JacksonEnhancedRedefinitionPolicyTest.class.getClassLoader(),
+                new Class<?>[] { com.fasterxml.jackson.annotation.JsonValue.class },
+                new java.lang.reflect.InvocationHandler() {
+                    @SuppressWarnings("unused")
+                    private final Object hidden = retainedWriter;
+                    @Override public Object invoke(final Object proxy, final java.lang.reflect.Method method,
+                        final Object[] args) {
+                        throw new AssertionError("must not invoke custom annotation proxy");
+                    }
+                });
+        final var customAnnMap = new tools.jackson.databind.introspect.AnnotationMap(
+            new java.util.HashMap<>(java.util.Map.of(com.fasterxml.jackson.annotation.JsonValue.class, customProxyAnn)));
+        final var memberWithCustomAnn = new tools.jackson.databind.introspect.AnnotatedMethod(
+            new tools.jackson.databind.introspect.TypeResolutionContext.Empty(source.getTypeFactory()),
+            String.class.getMethod("toString"), customAnnMap, null);
+        final var propWithCustomAnn = propCtor.newInstance(
+            safeEnclosing, tools.jackson.databind.PropertyName.construct("v"), stringType, null,
+            memberWithCustomAnn, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderCustomAnn = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderCustomAnn, "_property", propWithCustomAnn);
+        final var mapperCustomAnn = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderCustomAnn))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperCustomAnn);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change), "AnnotationMap with custom annotation proxy must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "AnnotationMap with custom annotation proxy must veto post-redefinition");
+        }
+
+        // 2f. Direct and imported Jackson 3.3.1 configuration extensions (GeneratorInitializer, CacheProvider,
+        // custom JsonNodeFactory on SerializationConfig._base) plus BeanPropertyWriter._contextAnnotations
+        // and AnnotatedParameter._type withValueHandler must all veto in both policy phases.
+        final Class<?> genInitClass = Class.forName("tools.jackson.databind.cfg.GeneratorInitializer", false, loader);
+        final Object genInitProxy = java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] { genInitClass },
+            new java.lang.reflect.InvocationHandler() {
+                @SuppressWarnings("unused")
+                private final Object hidden = retainedWriter;
+                @Override public Object invoke(final Object proxy, final java.lang.reflect.Method method,
+                    final Object[] args) {
+                    return null;
+                }
+            });
+        final var genInitBuilder = tools.jackson.databind.json.JsonMapper.builder();
+        genInitBuilder.getClass().getMethod("generatorInitializer", genInitClass).invoke(genInitBuilder, genInitProxy);
+        final var mapperWithGenInit = genInitBuilder.build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperWithGenInit);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change), "Custom GeneratorInitializer must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "Custom GeneratorInitializer must veto post-redefinition");
+        }
+
+        final var mapperWithCustomCacheProvider = tools.jackson.databind.json.JsonMapper.builder()
+            .cacheProvider(new tools.jackson.databind.cfg.DefaultCacheProvider(100, 100, 100) {
+                private static final long serialVersionUID = 1L;
+                @SuppressWarnings("unused")
+                private final Object hidden = retainedWriter;
+            })
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperWithCustomCacheProvider);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change), "Custom CacheProvider must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "Custom CacheProvider must veto post-redefinition");
+        }
+
+        final var customNodeFactoryMapper = tools.jackson.databind.json.JsonMapper.builder()
+            .nodeFactory(new tools.jackson.databind.node.JsonNodeFactory() {
+                private static final long serialVersionUID = 1L;
+                @SuppressWarnings("unused")
+                private final Object hidden = retainedWriter;
+            })
+            .build();
+        final Object serFromCustomNodeFactory = cacheField(
+            cacheField(customNodeFactoryMapper.writerFor(MethodValueCarrier.class), "_prefetch"),
+            "valueSerializer");
+        final var cleanMapperWithNodeFactorySer = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) serFromCustomNodeFactory))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", cleanMapperWithNodeFactorySer);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "Imported JsonValueSerializer retaining custom JsonNodeFactory must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "Imported JsonValueSerializer retaining custom JsonNodeFactory must veto post-redefinition");
+        }
+
+        final var beanSerCtxAnn = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(AccessorCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        final var bpwCtxAnn = ((tools.jackson.databind.ser.BeanPropertyWriter[]) cacheField(beanSerCtxAnn, "_props"))[0];
+        setField(bpwCtxAnn, "_contextAnnotations", customAnnMap);
+        final var propWithBpwCtxAnn = propCtor.newInstance(
+            bpwCtxAnn, tools.jackson.databind.PropertyName.construct("v"), stringType, null,
+            safeAnnotatedMethod, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderBpwCtxAnn = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderBpwCtxAnn, "_property", propWithBpwCtxAnn);
+        final var mapperBpwCtxAnn = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderBpwCtxAnn))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperBpwCtxAnn);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "BeanPropertyWriter._contextAnnotations with custom proxy must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "BeanPropertyWriter._contextAnnotations with custom proxy must veto post-redefinition");
+        }
+
+        final var decoratedParam = new tools.jackson.databind.introspect.AnnotatedParameter(
+            safeAnnotatedMethod,
+            stringType.withValueHandler(retainedWriter),
+            new tools.jackson.databind.introspect.TypeResolutionContext.Empty(source.getTypeFactory()),
+            null,
+            0);
+        final var propWithDecoratedParam = propCtor.newInstance(
+            safeEnclosing, tools.jackson.databind.PropertyName.construct("v"), stringType, null,
+            decoratedParam, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderDecoratedParam = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderDecoratedParam, "_property", propWithDecoratedParam);
+        final var mapperDecoratedParam = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderDecoratedParam))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperDecoratedParam);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "AnnotatedParameter._type with valueHandler must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "AnnotatedParameter._type with valueHandler must veto post-redefinition");
+        }
+
+        // 2g. Direct BeanProperty.Std stored in StdDynamicSerializer._property (via JsonValueSerializer.withResolved)
+        // with RetainingAccessor3 or decorated AnnotatedParameter must veto in both policy phases,
+        // and BeanPropertyWriter inheriting ConcreteBeanPropertyBase._metadata MergeInfo with RetainingAccessor3 must veto.
+        final var directStdRetaining = new tools.jackson.databind.BeanProperty.Std(
+            tools.jackson.databind.PropertyName.construct("direct"), stringType, null,
+            new RetainingAccessor3(), tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final var directStdParam = new tools.jackson.databind.BeanProperty.Std(
+            tools.jackson.databind.PropertyName.construct("directParam"), stringType, null,
+            decoratedParam, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        for (final var directCase : java.util.List.<Object[]>of(
+            new Object[] { "directStdRetaining", directStdRetaining },
+            new Object[] { "directStdParam", directStdParam })) {
+            final String label = (String) directCase[0];
+            final var baseJvs = (tools.jackson.databind.ser.jackson.JsonValueSerializer) cacheField(
+                cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                    "_prefetch"),
+                "valueSerializer");
+            final Object resolved = baseJvs.withResolved(
+                (tools.jackson.databind.BeanProperty) directCase[1], null, null, false);
+            final var mapperDirect = tools.jackson.databind.json.JsonMapper.builder()
+                .addModule(new tools.jackson.databind.module.SimpleModule()
+                    .addSerializer(AccessorCarrier.class,
+                        (tools.jackson.databind.ValueSerializer<Object>) resolved))
+                .build();
+            try (var context = new GenericApplicationContext()) {
+                context.getBeanFactory().registerSingleton("mapper", mapperDirect);
+                context.refresh();
+                final var change = getterRequest(addedGetterBytes());
+                assertFalse(guard(context).allows(change), "Direct BeanProperty.Std (" + label + ") must veto");
+                assertFalse(guard(context).allowsAfterRedefinition(change),
+                    "Direct BeanProperty.Std (" + label + ") must veto post-redefinition");
+            }
+        }
+
+        final var beanSerMeta = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(AccessorCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        final var bpwMeta = ((tools.jackson.databind.ser.BeanPropertyWriter[]) cacheField(beanSerMeta, "_props"))[0];
+        final var retainingMetadata = tools.jackson.databind.PropertyMetadata.STD_OPTIONAL.withMergeInfo(
+            tools.jackson.databind.PropertyMetadata.MergeInfo.createForDefaults(new RetainingAccessor3()));
+        setField(bpwMeta, "_metadata", retainingMetadata);
+        final var propWithBpwMeta = propCtor.newInstance(
+            bpwMeta, tools.jackson.databind.PropertyName.construct("v"), stringType, null,
+            safeAnnotatedMethod, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL);
+        final Object holderBpwMeta = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        setField(holderBpwMeta, "_property", propWithBpwMeta);
+        final var mapperBpwMeta = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderBpwMeta))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperBpwMeta);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "BeanPropertyWriter inherited ConcreteBeanPropertyBase._metadata MergeInfo must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "BeanPropertyWriter inherited ConcreteBeanPropertyBase._metadata MergeInfo must veto post-redefinition");
+        }
+
+        // 2h. Retained MapProperty (direct in _property or wrapped in JsonValueProperty._enclosing)
+        // carrying opaque _key or _value must fail closed in both policy phases.
+        for (final boolean wrapInJsonValueProp : new boolean[] { false, true }) {
+            for (final boolean onKey : new boolean[] { true, false }) {
+                final var mapProp = new tools.jackson.databind.ser.jdk.MapProperty(null, null);
+                mapProp.reset(onKey ? retainedWriter : "k", onKey ? "v" : retainedWriter, null, null);
+                final Object prop = wrapInJsonValueProp
+                    ? propCtor.newInstance(mapProp, tools.jackson.databind.PropertyName.construct("v"), stringType,
+                        null, safeAnnotatedMethod, tools.jackson.databind.PropertyMetadata.STD_OPTIONAL)
+                    : mapProp;
+                final Object holderMapProp = cacheField(
+                    cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                        "_prefetch"),
+                    "valueSerializer");
+                setField(holderMapProp, "_property", prop);
+                final var mapperMapProp = tools.jackson.databind.json.JsonMapper.builder()
+                    .addModule(new tools.jackson.databind.module.SimpleModule()
+                        .addSerializer(AccessorCarrier.class,
+                            (tools.jackson.databind.ValueSerializer<Object>) holderMapProp))
+                    .build();
+                try (var context = new GenericApplicationContext()) {
+                    context.getBeanFactory().registerSingleton("mapper", mapperMapProp);
+                    context.refresh();
+                    final var change = getterRequest(addedGetterBytes());
+                    assertFalse(guard(context).allows(change),
+                        "Retained MapProperty (wrapped=" + wrapInJsonValueProp + ", onKey=" + onKey + ") must veto");
+                    assertFalse(guard(context).allowsAfterRedefinition(change),
+                        "Retained MapProperty (wrapped=" + wrapInJsonValueProp + ", onKey=" + onKey + ") must veto post");
+                }
+            }
+        }
+
+        // 3a. Positive control: ThrowableDeserializer$StdPropNames with unrelated Single/Multi ViewMatchers must allow.
+        final Class<?> stdPropNamesClass = Class.forName(
+            "tools.jackson.databind.deser.jdk.ThrowableDeserializer$StdPropNames", false, loader);
+        final var stdPropCtor = stdPropNamesClass.getDeclaredConstructor(
+            String.class, String.class, String.class, String.class, String.class,
+            tools.jackson.databind.util.ViewMatcher.class,
+            tools.jackson.databind.util.ViewMatcher.class);
+        stdPropCtor.setAccessible(true);
+        final var throwableCtor = tools.jackson.databind.deser.jdk.ThrowableDeserializer.class.getDeclaredConstructor(
+            tools.jackson.databind.deser.bean.BeanDeserializer.class, stdPropNamesClass);
+        throwableCtor.setAccessible(true);
+        final var baseBeanDeser = (tools.jackson.databind.deser.bean.BeanDeserializer) cacheField(
+            tools.jackson.databind.json.JsonMapper.builder().build().readerFor(AccessorCarrier.class),
+            "_rootDeserializer");
+        final var safeStdPropNames = stdPropCtor.newInstance(
+            "message", "localizedMessage", "suppressed", "cause", "stackTrace",
+            tools.jackson.databind.util.ViewMatcher.construct(new Class<?>[] { String.class }),
+            tools.jackson.databind.util.ViewMatcher.construct(new Class<?>[] { Integer.class, Long.class }));
+        final Object safeThrowableDeser = throwableCtor.newInstance(baseBeanDeser, safeStdPropNames);
+        assertEquals(tools.jackson.databind.deser.jdk.ThrowableDeserializer.class, safeThrowableDeser.getClass());
+        final var mapperSafeThrowable = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addDeserializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueDeserializer<AccessorCarrier>) safeThrowableDeser))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapperSafeThrowable);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertTrue(guard(context).allows(change),
+                "ThrowableDeserializer$StdPropNames with unrelated ViewMatchers must remain eligible");
+            assertTrue(guard(context).allowsAfterRedefinition(change),
+                "ThrowableDeserializer$StdPropNames with unrelated ViewMatchers must remain eligible post-redefinition");
+        }
+
+        // 3b. ThrowableDeserializer$StdPropNames referencing PrebuiltComponent in ViewMatcher$Single must veto.
+        final var viewMatcher = tools.jackson.databind.util.ViewMatcher.construct(
+            new Class<?>[] { PrebuiltComponent.class });
+        final var stdPropNames = stdPropCtor.newInstance(
+            "message", "localizedMessage", "suppressed", "cause", "stackTrace", viewMatcher, null);
+        final Object throwableDeser = throwableCtor.newInstance(baseBeanDeser, stdPropNames);
+        final var mapper3 = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addDeserializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueDeserializer<AccessorCarrier>) throwableDeser))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapper3);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "ThrowableDeserializer$StdPropNames ViewMatcher referencing target class must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "ThrowableDeserializer$StdPropNames ViewMatcher referencing target class must veto post-redefinition");
+        }
+
+        // 3c. ThrowableDeserializer$StdPropNames with ViewMatcher$Multi targeting PrebuiltComponent must veto.
+        final var multiStdPropNames = stdPropCtor.newInstance(
+            "message", "localizedMessage", "suppressed", "cause", "stackTrace",
+            null,
+            tools.jackson.databind.util.ViewMatcher.construct(new Class<?>[] { String.class, PrebuiltComponent.class }));
+        final Object multiThrowableDeser = throwableCtor.newInstance(baseBeanDeser, multiStdPropNames);
+        final var mapper3Multi = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addDeserializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueDeserializer<AccessorCarrier>) multiThrowableDeser))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapper3Multi);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "ThrowableDeserializer$StdPropNames Multi ViewMatcher referencing target class must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "ThrowableDeserializer$StdPropNames Multi ViewMatcher referencing target class must veto post-redefinition");
+        }
+
+        // 3d. ThrowableDeserializer$StdPropNames with custom ViewMatcher subclass must fail closed.
+        final var customViewMatcher = new tools.jackson.databind.util.ViewMatcher() {
+            private static final long serialVersionUID = 1L;
+            @Override public boolean isVisibleForView(final Class<?> activeView) { return true; }
+        };
+        final var customStdPropNames = stdPropCtor.newInstance(
+            "message", "localizedMessage", "suppressed", "cause", "stackTrace", customViewMatcher, null);
+        final Object customThrowableDeser = throwableCtor.newInstance(baseBeanDeser, customStdPropNames);
+        final var mapper3Custom = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addDeserializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueDeserializer<AccessorCarrier>) customThrowableDeser))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapper3Custom);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change),
+                "ThrowableDeserializer$StdPropNames custom ViewMatcher subclass must veto");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "ThrowableDeserializer$StdPropNames custom ViewMatcher subclass must veto post-redefinition");
+        }
+
+        // 4. Retained MapSerializer$ChainedMapProperty must fail closed.
+        final Class<?> chainedClass = Class.forName(
+            "tools.jackson.databind.ser.jdk.MapSerializer$ChainedMapProperty", false, loader);
+        final var chainedCtor = chainedClass.getDeclaredConstructor(
+            tools.jackson.databind.jsontype.TypeSerializer.class,
+            tools.jackson.databind.BeanProperty.class,
+            tools.jackson.databind.ser.jdk.MapProperty.class,
+            tools.jackson.databind.ser.PropertyFilter.class,
+            Object.class);
+        chainedCtor.setAccessible(true);
+        final var chained = chainedCtor.newInstance(null, null, null, null, new PrebuiltComponent());
+        final Object holderWithChained = cacheField(
+            cacheField(tools.jackson.databind.json.JsonMapper.builder().build().writerFor(MethodValueCarrier.class),
+                "_prefetch"),
+            "valueSerializer");
+        assertEquals(tools.jackson.databind.ser.jackson.JsonValueSerializer.class, holderWithChained.getClass());
+        setField(holderWithChained, "_property", chained);
+        final var mapper4 = tools.jackson.databind.json.JsonMapper.builder()
+            .addModule(new tools.jackson.databind.module.SimpleModule()
+                .addSerializer(AccessorCarrier.class,
+                    (tools.jackson.databind.ValueSerializer<Object>) holderWithChained))
+            .build();
+        try (var context = new GenericApplicationContext()) {
+            context.getBeanFactory().registerSingleton("mapper", mapper4);
+            context.refresh();
+            final var change = getterRequest(addedGetterBytes());
+            assertFalse(guard(context).allows(change), "Retained ChainedMapProperty must fail closed");
+            assertFalse(guard(context).allowsAfterRedefinition(change),
+                "Retained ChainedMapProperty must fail closed post-redefinition");
+        }
+    }
+
+    private static void setField(final Object target, final String name, final Object value) throws Exception {
+        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+                final var field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                field.set(target, value);
+                return;
+            } catch (final NoSuchFieldException ignored) {
+            }
+        }
+        throw new NoSuchFieldException(target.getClass().getName() + "." + name);
     }
 
     @ParameterizedTest @CsvSource({"false,false", "false,true", "true,false", "true,true"})

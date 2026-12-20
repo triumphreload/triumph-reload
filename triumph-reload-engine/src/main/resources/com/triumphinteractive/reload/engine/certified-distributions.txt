@@ -1,6 +1,6 @@
 # Certified Groovy/Grails distribution JAR SHA-1 digests (BigInteger hex, no leading zero).
 # Prefix `grails-core:` marks a certified grails-core distribution JAR (verified by hash, not filename).
-# To onboard a new Grails 8.x / Groovy 5.x release after passing proof verification, inspect the
+# To onboard a new Grails 8.x/9.x or Groovy 5.x/6.x release after passing proof verification, inspect the
 # resolved provider JAR digests via GormTransformCertificate.discoverProviderJarHashes(ClassLoader)
 # and append the verified release block below.
 
@@ -122,3 +122,48 @@ afd60ae4cab16074eff7ded98c15b5aff49643e8 # Groovy swing 5.1.4
 46e7a91676935250c25beb041d9419d7410f8316 # Groovy XML 5.1.4
 e86168720b5d5c8fbb7deefedb33972eaacc71af # Groovy ant 5.1.4
 724d13af62416a3b1e66f4c5da4cfda0bdf073a0 # Groovy groovydoc 5.1.4
+
+# Grails 9.0.0-M1 & certified provider JARs
+grails-core:8a0c2be583d1d1e3968722c42699183bbb7c29bd # grails-core 9.0.0-M1
+41fdd7897ee0c881c9064cac290bcf2f901787b9 # grails-core-cli 9.0.0-M1
+23343d9ed259962f553eb163d517e76e61546e6f # grails-datamapping-core 9.0.0-M1
+dea90c5cf60a018251fa4d21e9c8f6c66b160190 # grails-datamapping-support 9.0.0-M1
+d91ca88e6c251ce7d8d650f4091866bd52c74567 # grails-datastore-core 9.0.0-M1
+fe67f92a8e3e49d0d24a63e35ad947112d4d8fe4 # grails-data-hibernate5-core 9.0.0-M1
+3952c19c1b60f43c41796a51dec0656705de56de # grails-data-hibernate5 9.0.0-M1
+414b085689333feb68771329eb6ccb502ef35279 # grails-data-hibernate7-core 9.0.0-M1
+99711742ba231a30d811d830a2df1e2a1745ad19 # grails-controllers 9.0.0-M1
+8bc010dfb7ba8afbd053ffbcc12110c99ca3b54b # grails-converters 9.0.0-M1
+9e4ddffe9c2b4eb0453bbafd64bdc61d880b7ad0 # grails-databinding 9.0.0-M1
+1f6e3be05e7dfb5e80603b85a2b5f16132093701 # grails-web-databinding 9.0.0-M1
+2a78afe695c8dc3675b00be70fe27a15ba8183ef # grails-web-core 9.0.0-M1
+91e60315cac571d4cb7719ed64f612b46ed241bb # grails-web-common 9.0.0-M1
+442b78496c3f79f5eae9dadff25242389a65c076 # grails-web-mvc 9.0.0-M1
+28ccddee9ed4a70865934c1d230bf5b9f9a27c8f # grails-services 9.0.0-M1
+eefb2ff1bed3bedbb46d96133cda3d2b7c4b2c72 # grails-domain-class 9.0.0-M1
+17ca85487e6e87d6b4fb3f29e8c514538962c6be # grails-rest-transforms 9.0.0-M1
+ceca96dda818dd26632f63adc22bc12a41d23a08 # grails-gsp 9.0.0-M1
+3e1743b25f547265279f24b8c51c52718b76defd # grails-taglib 9.0.0-M1
+b9f8798e5a9e36bb938fb8cc28dc7db6c4ddf661 # grails-web-taglib 9.0.0-M1
+4d763826dcadac80b67d583e76832beb551b299b # grails-interceptors 9.0.0-M1
+20cb088fa2c9703b3593f3ed77cdfe914fa2e8d5 # grails-validation 9.0.0-M1
+2de1471a3636d295fcdfe662a08753f9072ae946 # grails-codecs 9.0.0-M1
+6bfe784ee8b784ec678756d01dc08e7016945a62 # grails-codecs-core 9.0.0-M1
+8c3a0855bb021b6c15f84cb0d93d3e9c4f5b78eb # grails-mimetypes 9.0.0-M1
+ac4db239c2b8497b8e0c76a91a8077b64e262950 # grails-xml 9.0.0-M1
+
+# Groovy 6.0.1
+721a7cf16850680819e1c4fd6dc297687b390e8c # Groovy 6.0.1
+6de81e52b5882057801dd12e6481e27fa4d55fd0 # Groovy astbuilder 6.0.1
+cc352ac393caed4ebd4407f87272df8c4607b140 # Groovy dateutil 6.0.1
+477e3824b94bf6fde248bd08ad6baf6fd7eb3f78 # Groovy datetime 6.0.1
+4920201d1bc35b235eb0ddef08fffb161fc4acac # Groovy JSON 6.0.1
+831e22051fe4aae8ff0e12213c6b7b9a32aec114 # Groovy jsr223 6.0.1
+6a50e892fc394ff4dd1c988ef19b3e316938fbab # Groovy macro 6.0.1
+5f4f25c45c2afe8215a9059d3b5afc949e4bc74f # Groovy nio 6.0.1
+8fe97f06d1519b4429c7c95860d737c4f6ec99df # Groovy sql 6.0.1
+96cbb367e0b5bbcc1a0d2a712e05468c8fb9a1a0 # Groovy swing 6.0.1
+8ab08efec55cec5db73381d2777de3d0918322dd # Groovy templates 6.0.1
+c0ec3d4ff0ccae9041a76f4ba80feb6e6ab4a711 # Groovy XML 6.0.1
+602f4024910cc7164e859d85638e6d9f79ffbdb3 # Groovy ant 6.0.1
+c2dfa7f2fb76512b5ab4b749778d1c61cf7608f1 # Groovy groovydoc 6.0.1

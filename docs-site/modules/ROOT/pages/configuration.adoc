@@ -61,7 +61,7 @@ By default (`auto`), Triumph starts a separate, full-tiering (C2) Groovy compile
 
 == Browser Live Reload and Error Overlay
 
-When Triumph is active in Grails 8 or Spring Boot 4.1, loopback-only browser feedback is enabled automatically under `/__triumph`:
+When Triumph is active in Grails 9 or Spring Boot 4.2, loopback-only browser feedback is enabled automatically under `/__triumph`:
 
 * Injects `/__triumph/client.js` into HTML responses and streams reload events over `/__triumph/events` (SSE).
 * Automatically refreshes open browser tabs after successful server reloads, hot-swaps `.css` stylesheets without a full page reload, and displays an in-browser error overlay when a save fails to compile.
@@ -69,7 +69,7 @@ When Triumph is active in Grails 8 or Spring Boot 4.1, loopback-only browser fee
 
 == Grails Native Reload Ownership
 
-Grails 8 has no public pre-start disable API. Triumph's early Spring run listener uses the required agent to replace only `GrailsApp.enableDevelopmentModeWatch` with a no-op. Startup fails if the hook can't be matched. Adding the adapter without an active launch remains inert.
+Grails 9 has no public pre-start disable API. Triumph's early Spring run listener uses the required agent to replace only `GrailsApp.enableDevelopmentModeWatch` with a no-op. Startup fails if the hook can't be matched. Adding the adapter without an active launch remains inert.
 
 Development mode and GSP recompile-on-refresh remain enabled. Triumph handles configured GSP/i18n resource eviction and configuration context rebuilds, then dispatches plugin `watchedResources` `onChange` and `application.groovy` `onConfigChange` after publication. Plugins do not compile. Artefacts Triumph already refreshes are not notified again, and a plugin refresh failure fails the reload. Files outside Triumph's watched roots are still lost.
 

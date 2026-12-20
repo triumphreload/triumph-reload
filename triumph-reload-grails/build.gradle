@@ -6,6 +6,7 @@ dependencies {
     api "org.apache.grails:grails-core:${rootProject.frameworkVersions.grails}"
     api 'org.springframework:spring-web'
     testImplementation "org.apache.grails:grails-core:${rootProject.frameworkVersions.grails}"
+    testImplementation "org.apache.groovy:groovy-callsite:${rootProject.frameworkVersions.groovy}"
     testImplementation "org.apache.grails:grails-validation:${rootProject.frameworkVersions.grails}"
     testImplementation "org.apache.grails.views:grails-web-taglib:${rootProject.frameworkVersions.grails}"
     testImplementation "org.apache.grails.data:grails-data-simple:${rootProject.frameworkVersions.grails}"

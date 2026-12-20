@@ -495,7 +495,7 @@ class BrowserFeedbackTest {
         final var context = tomcat.addContext("", temp.toString());
         org.apache.catalina.startup.Tomcat.addServlet(context, "events",
             new BrowserEventsServlet(new BrowserEventBus(), CONFIG));
-        context.addServletMappingDecoded("/__triumph/*", "events");
+        context.addServletMapping("/__triumph/*", "events");
         try {
             tomcat.start();
             final int port = tomcat.getConnector().getLocalPort();
@@ -578,6 +578,7 @@ class BrowserFeedbackTest {
         }
     }
 
+    @SuppressWarnings("removal")
     @ParameterizedTest
     @ValueSource(strings = {"/__triumph/events", "/__triumph/client.js", "/page"})
     void forwardedHeaderFilterCannotAuthorizeRemoteTransportPeer(final String path) throws Exception {
@@ -624,7 +625,7 @@ class BrowserFeedbackTest {
         context.getPipeline().addValve(nativeForwarding);
         final BrowserEventsServlet events = new BrowserEventsServlet(new BrowserEventBus(), CONFIG);
         org.apache.catalina.startup.Tomcat.addServlet(context, "events", events);
-        context.addServletMappingDecoded("/__triumph/*", "events");
+        context.addServletMapping("/__triumph/*", "events");
         org.apache.catalina.startup.Tomcat.addServlet(context, "page", new jakarta.servlet.http.HttpServlet() {
             private static final long serialVersionUID = 1L;
 
@@ -635,7 +636,7 @@ class BrowserFeedbackTest {
                 response.getWriter().write(HTML);
             }
         });
-        context.addServletMappingDecoded("/page", "page");
+        context.addServletMapping("/page", "page");
         final var definition = new org.apache.tomcat.util.descriptor.web.FilterDef();
         definition.setFilterName("browser");
         definition.setFilter((request, response, chain) -> {
@@ -823,7 +824,7 @@ class BrowserFeedbackTest {
             }
         });
         wrapper.setAsyncSupported(true);
-        context.addServletMappingDecoded("/*", "async");
+        context.addServletMapping("/*", "async");
         final var definition = new org.apache.tomcat.util.descriptor.web.FilterDef();
         definition.setFilterName("browser");
         definition.setAsyncSupported("true");

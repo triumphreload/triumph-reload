@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.triumphinteractive.reload.engine.CompilationProvenance;
 
 /**
@@ -42,6 +43,9 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
     private static final String RUNTIME_CONFIGURATION = "triumphReloadRuntime";
     private static final String RUNTIME_CLASSPATH_CONFIGURATION = "triumphReloadRuntimeClasspath";
     private static final String ENHANCED_REDEFINITION_FLAG = "-XX:+AllowEnhancedClassRedefinition";
+    private static final List<String> GRAILS_APP_PLUGINS = List.of(
+        "org.apache.grails.gradle.grails-app",
+        "org.apache.grails.gradle.grails-web");
     private static final String FOOJAY_SETUP = "Apply `plugins { id 'org.gradle.toolchains.foojay-resolver-convention' "
         + "version '1.0.0' }` in settings.gradle. See "
         + "https://docs.gradle.org/current/userguide/toolchains.html#sub:download_repositories";
@@ -74,13 +78,19 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
             configuration -> configuration.extendsFrom(runtime)).get();
         project.getDependencies().add(RUNTIME_CONFIGURATION, engineDependency(project));
         final Provider<JavaLauncher> jbrLauncher = requiredJbrLauncher(project, extension);
-        project.getPluginManager().withPlugin("org.apache.grails.gradle.grails-app", ignored ->
-            configureGrailsConventions(project, main, extension));
+        final AtomicBoolean grailsConfigured = new AtomicBoolean(false);
+        for (final String grailsPluginId : GRAILS_APP_PLUGINS) {
+            project.getPluginManager().withPlugin(grailsPluginId, ignored -> {
+                if (grailsConfigured.compareAndSet(false, true)) {
+                    configureGrailsConventions(project, main, extension);
+                }
+            });
+        }
         project.getPluginManager().withPlugin("org.springframework.boot", ignored -> {
             configureBootRun(project, extension, agentClasspath, runtimeClasspath, agentJarPath(project, agentClasspath),
                 jbrLauncher);
             project.afterEvaluate(evaluated -> {
-                if (!evaluated.getPluginManager().hasPlugin("org.apache.grails.gradle.grails-app")) {
+                if (!hasGrailsAppPlugin(evaluated)) {
                     configureSpringConventions(evaluated, extension);
                 }
             });
@@ -462,6 +472,10 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
             || (fileName.startsWith("debugger-agent-") && fileName.endsWith(".jar"))
             || fileName.equals("idea_rt.jar")
             || (fileName.startsWith("idea_rt-") && fileName.endsWith(".jar"));
+    }
+
+    private static boolean hasGrailsAppPlugin(final Project project) {
+        return GRAILS_APP_PLUGINS.stream().anyMatch(pluginId -> project.getPluginManager().hasPlugin(pluginId));
     }
 
     private static void configureSpringConventions(final Project project, final TriumphReloadExtension extension) {

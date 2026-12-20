@@ -1,6 +1,6 @@
 # Triumph Reload
 
-Fast development-time code reloading for Grails 8 and Spring Boot 4.1 applications on JetBrains Runtime (JBR) 21 or 25.
+Fast development-time code reloading for Grails 9 and Spring Boot 4.2 applications on JetBrains Runtime (JBR) 21 or 25 (use the `1.0.x` line for Grails 8 and Spring Boot 4.1).
 
 JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA required. Triumph Reload builds on JBR's class redefinition with an automatic isolated Groovy compiler worker, fail-closed Spring and Grails safety policies, same-PID framework context rebuilds for structural changes, and loopback browser live reload. It is strictly a local development `bootRun` tool and is never intended for production workloads.
 
@@ -15,10 +15,10 @@ JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundl
 Paste this into Claude Code, Codex, Cursor, Copilot, or any coding agent (also available as an Agent Skill at [skills/triumph-reload-setup/SKILL.md](skills/triumph-reload-setup/SKILL.md)):
 
 ```text
-Configure Triumph Reload (development-only code reloading for Grails 8+ or Spring Boot 4.1+ on JetBrains Runtime 21/25) in this project:
+Configure Triumph Reload (development-only code reloading for Grails 9+ or Spring Boot 4.2+ on JetBrains Runtime 21/25) in this project:
 
-1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC2'` to the runnable Grails 8 or Spring Boot 4.1 application module's build.gradle (or build.gradle.kts).
-   - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails 8 apps.
+1. Apply plugin `id 'com.triumphinteractive.reload' version '2.0.0-M1'` to the runnable Grails 9 or Spring Boot 4.2 application module's build.gradle (or build.gradle.kts).
+   - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails 9 apps.
    - Do not add manual `com.triumphinteractive.reload:*` dependencies (the plugin supplies aligned agent, engine, and framework adapters automatically).
    - Ensure `repositories { mavenCentral() }` is present in the app build, and include both `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement { repositories { ... } }` in `settings.gradle` (or `settings.gradle.kts`).
 2. Add `id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'` to `settings.gradle` (if not already present) so Gradle can auto-download JetBrains Runtime 21 (default) or 25 (`-Ptriumph.reload.jbr-version=25`).
@@ -26,27 +26,27 @@ Configure Triumph Reload (development-only code reloading for Grails 8+ or Sprin
    - Remove `org.springframework.boot:spring-boot-devtools` and any `spring.devtools.*` properties (Triumph already disables template and static resource caching during `bootRun`).
    - Remove `-XX:HotswapAgent*` options and competing reload agents (`jrebel`, `springloaded`, `hotswap-agent`, `gragent`, or any manual `triumph-reload-agent` `-javaagent:` flag) from `bootRun`.
    - Remove redundant manual `-XX:+AllowEnhancedClassRedefinition` flags and non-JBR `bootRun.javaLauncher` overrides so the plugin manages the JBR launcher and flags cleanly (leave compile toolchains untouched).
-   - On Grails 8, do not set `-Dtriumph.reload.grails.native-reload=keep`; Triumph disables Grails' native watcher automatically.
+   - On Grails 9, do not set `-Dtriumph.reload.grails.native-reload=keep`; Triumph disables Grails' native watcher automatically.
    - Keep Triumph strictly development-only (`bootRun` only): never wire it into `bootJar`, `bootWar`, or production Dockerfiles.
 4. Verify with `./gradlew triumphReloadInfo` (confirming JBR 21/25, framework detection, source roots, and agent resolution), then start `./gradlew bootRun` and confirm the app boots cleanly with Triumph attached.
 ```
 
-### Grails 8
+### Grails 9
 
 Add the plugin to your `build.gradle` (keeping your existing Grails plugins and `repositories { mavenCentral() }`):
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
+    id 'com.triumphinteractive.reload' version '2.0.0-M1'
 }
 ```
 
-### Spring Boot 4.1
+### Spring Boot 4.2
 
 ```groovy
 plugins {
-    id 'org.springframework.boot' version '4.1.1'
-    id 'com.triumphinteractive.reload' version '1.0.0-RC2'
+    id 'org.springframework.boot' version '4.2.0'
+    id 'com.triumphinteractive.reload' version '2.0.0-M1'
 }
 ```
 
@@ -56,7 +56,10 @@ plugins {
 ./gradlew bootRun
 ```
 
-**Requirements:** Grails 8.0.0+ or Spring Boot 4.1+, Java 21-compatible classes, and JetBrains Runtime 21 (default) or 25 discoverable by Gradle.
+**Requirements:**
+- **Grails:** Grails 9.0.0-M1+ with Groovy 6.0.1+ (Jackson 3.2.4 managed by Grails 9.0.0-M1; verified through 3.3.1).
+- **Spring Boot:** Spring Boot 4.2+ (Java applications do not require Groovy; Jackson 3.1.8 managed by Spring Boot 4.2.0; verified through 3.3.1).
+- **Runtime:** Java 21-compatible classes and JetBrains Runtime 21 (default) or 25 discoverable by Gradle. For Grails 8 and Spring Boot 4.1, use the `1.0.x` release line (`1.0.0-RC2`).
 
 If Gradle cannot find JBR locally (or if your `settings.gradle` does not include `mavenCentral()` in `pluginManagement`), configure `settings.gradle`:
 
@@ -94,7 +97,7 @@ Explore all 21 scenarios interactively at [www.triumphreload.com/benchmarks](htt
 
 ## Browser live reload and error overlay
 
-Loopback-only browser feedback is enabled by default under `/__triumph` when Triumph is active in Grails 8 or Spring Boot 4.1:
+Loopback-only browser feedback is enabled by default under `/__triumph` when Triumph is active in Grails 9 or Spring Boot 4.2:
 
 - Injects `/__triumph/client.js` into HTML responses and streams reload events over `/__triumph/events` (SSE).
 - Refreshes open tabs after successful reloads, hot-swaps `.css` stylesheets without a full page reload, and shows an in-browser compile-error overlay when a save fails to compile.
@@ -119,7 +122,7 @@ Core verification tasks from the repository root:
 ```bash
 ./gradlew build
 ./gradlew proveReloads         # 28-row surgical JBR reload proof suite (opt-in, requires JBR)
-./gradlew proveScaleReloads    # 50-domain Grails 8 scale reload proofs (opt-in, requires JBR)
+./gradlew proveScaleReloads    # 50-domain Grails 9 scale reload proofs (opt-in, requires JBR)
 ./gradlew :verification-runner:run --args="privacy"
 ```
 

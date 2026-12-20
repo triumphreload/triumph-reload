@@ -2,5 +2,6 @@
 
 The authoritative {repo-url}/CHANGELOG.md[changelog lives in the repository].
 
+* `2.0.0-M1`: First milestone on the `2.0.x` line supporting Grails 9.0.0-M1 / Spring Boot 4.2.0 / Groovy 6.0.1 / Jackson 3.3.1, with Jackson 3.3.1 codec inventory updates, Spring Framework 7.1 multipart converter support, Groovy 6 `invokedynamic` verification in `GrailsCommandConstraints` and `GrailsRequestExecution`, 41 certified Grails 9.0.0-M1 / Groovy 6.0.1 transform provider JARs, and Grails 9 compiler system property forwarding in `StagedGroovyWorker`.
 * `1.0.0-RC2`: Adds Grails 8.1.0 / Spring Boot 4.1.3 / Groovy 5.1.4 / Jackson 3.2.4 compatibility alongside Grails 8.0.0, relaxes `bootRun` duplicate enhanced-flag and IntelliJ debugger-agent checks (with `triumphReload.allowThirdPartyAgents` opt-in), and adds the `skills/triumph-reload-setup/SKILL.md` Agent Skill.
 * `1.0.0-RC1`: Initial release covering the development reload engine, framework adapters, Gradle integration, publication configuration, Grails 8.0.0 local proofs, and documented limits.

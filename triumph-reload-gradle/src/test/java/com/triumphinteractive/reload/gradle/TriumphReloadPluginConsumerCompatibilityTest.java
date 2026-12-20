@@ -4,6 +4,7 @@ import org.gradle.testkit.runner.GradleRunner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -192,7 +193,7 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
 
     @Test
     void includedBuildGrailsConsumerResolvesAdapterAndConfiguresAutoAttach() throws IOException {
-        writeGrailsConsumer("consumer-grails-auto-attach");
+        writeGrailsConsumer("consumer-grails-auto-attach", "org.apache.grails.gradle.grails-app");
 
         final String runtime = GradleRunner.create().withProjectDir(projectDirectory.toFile())
             .withArguments("dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
@@ -205,6 +206,27 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
             .forwardOutput().build().getOutput();
         assertTrue(info.contains("framework: grails"), info);
         assertTrue(info.contains("attach: auto"), info);
+        assertTrue(info.contains("grails-app"), info);
+        assertFalse(info.contains("application main invoked"), info);
+    }
+
+    @Test
+    void includedBuildGrailsWebConsumerResolvesAdapterAndConfiguresAutoAttach() throws IOException {
+        writeGrailsConsumer("consumer-grails-web-auto-attach", "org.apache.grails.gradle.grails-web");
+
+        final String runtime = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
+            .forwardOutput().build().getOutput();
+        assertTrue(runtime.contains("triumph-reload-grails"), runtime);
+        assertFalse(runtime.toLowerCase().contains("unresolved"), runtime);
+
+        final String info = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("triumphReloadInfo", "--stacktrace")
+            .forwardOutput().build().getOutput();
+        assertTrue(info.contains("framework: grails"), info);
+        assertTrue(info.contains("attach: auto"), info);
+        assertTrue(info.contains("classes" + File.separator + "groovy" + File.separator + "main")
+            || info.contains("classes/groovy/main"), info);
         assertTrue(info.contains("grails-app"), info);
         assertFalse(info.contains("application main invoked"), info);
     }
@@ -230,7 +252,7 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
             """);
     }
 
-    private void writeGrailsConsumer(final String name) throws IOException {
+    private void writeGrailsConsumer(final String name, final String grailsPluginId) throws IOException {
         final String buildRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize().getParent()
             .toString().replace("\\", "\\\\");
         final String grails = grailsVersion().replace("'", "\\'");
@@ -251,14 +273,14 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
         Files.writeString(projectDirectory.resolve("gradle.properties"), "grailsVersion=" + grails + "\n");
         Files.writeString(projectDirectory.resolve("build.gradle"), """
             plugins {
-                id 'org.apache.grails.gradle.grails-app' version '%s'
+                id '%s' version '%s'
                 id 'com.triumphinteractive.reload'
             }
             ext.grailsVersion = '%s'
             repositories {
                 mavenCentral()
             }
-            """.formatted(grails, grails));
+            """.formatted(grailsPluginId, grails, grails));
     }
 
     private void writeSpringConsumer(final String name) throws IOException {

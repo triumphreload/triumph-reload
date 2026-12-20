@@ -10,4 +10,4 @@ asciidoc:
     idseparator: '-'
     experimental: ''
     source-highlighter: highlight.js
-    repo-url: https://github.com/triumphreload/triumph-reload/blob/1.0.x
+    repo-url: https://github.com/triumphreload/triumph-reload/blob/2.0.x

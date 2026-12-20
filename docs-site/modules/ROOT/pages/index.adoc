@@ -1,6 +1,6 @@
 = Triumph Reload
 
-Fast development-time code reloading for Grails 8 and Spring Boot 4.1 applications on JetBrains Runtime (JBR) 21 or 25. JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA license required and strictly for local development `bootRun` (never for production workloads). Triumph Reload pairs JBR's class redefinition with incremental compilation (using an automatic isolated Groovy compiler worker), fail-closed Spring/Grails safety proofs, same-PID context replacement for structural changes, and automatic live reloads, CSS hot-swaps, and compile-error overlays in local browser tabs.
+Fast development-time code reloading for Grails 9 and Spring Boot 4.2 applications on JetBrains Runtime (JBR) 21 or 25 (use the `1.0.x` line for Grails 8 and Spring Boot 4.1). JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA license required and strictly for local development `bootRun` (never for production workloads). Triumph Reload pairs JBR's class redefinition with incremental compilation (using an automatic isolated Groovy compiler worker), fail-closed Spring/Grails safety proofs, same-PID context replacement for structural changes, and automatic live reloads, CSS hot-swaps, and compile-error overlays in local browser tabs.
 
 [NOTE]
 ====
@@ -30,6 +30,6 @@ Triumph Reload is free, open-source software under the {repo-url}/LICENSE[Apache
 
 == Get Started
 
-Paste xref:getting-started.adoc#agent-prompt[the coding agent setup prompt] into your AI coding assistant, or follow xref:getting-started.adoc[the manual Grails 8 or Spring Boot 4.1 setup]. Review xref:configuration.adoc[configuration and properties] and read the xref:known-limitations.adoc[known limitations] before relying on a particular edit shape.
+Paste xref:getting-started.adoc#agent-prompt[the coding agent setup prompt] into your AI coding assistant, or follow xref:getting-started.adoc[the manual Grails 9 or Spring Boot 4.2 setup]. Review xref:configuration.adoc[configuration and properties] and read the xref:known-limitations.adoc[known limitations] before relying on a particular edit shape.
 
 Source: {repo-url}/README.md[README].

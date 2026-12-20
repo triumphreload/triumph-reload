@@ -10,6 +10,7 @@ import grails.web.mime.MimeUtility;
 import grails.web.mvc.FlashScope;
 import grails.web.pages.GrailsLayoutSelector;
 import grails.web.pages.GrailsRenderViewMutator;
+import grails.web.render.NamedJsonRenderer;
 import grails.web.servlet.mvc.GrailsParameterMap;
 import groovy.lang.Closure;
 import groovy.lang.Writable;
@@ -310,6 +311,15 @@ public final class EvidenceInterceptor implements Interceptor {
     @Override
     public String forward(final Map arguments) {
         throw unsupported();
+    }
+
+    @Override
+    public void setNamedJsonRenderer(final NamedJsonRenderer renderer) {
+    }
+
+    @Override
+    public NamedJsonRenderer getNamedJsonRenderer() {
+        return null;
     }
 
     @Override

@@ -1,6 +1,6 @@
 = Compatibility
 
-Grails 8.0.0 or later; earlier Grails versions are not supported. Spring Boot applications require Spring Boot 4.1. Active reload requires enhanced JBR 21 (default) or 25 (explicit override), while source compilation targets Java 21. Stock JDK application launches aren't supported.
+Triumph Reload `2.0.x` supports Grails 9.0.0-M1 or later (Groovy 6.0.1+; framework-managed Jackson `3.2.4`, verified through `3.3.1`) and Spring Boot 4.2 or later (Java applications do not require Groovy; framework-managed Jackson `3.1.8`, verified through `3.3.1`). For Grails 8.0.x/8.1.x (Groovy 5.x) and Spring Boot 4.1, use the `1.0.x` line. Earlier Grails versions are not supported. Active reload requires enhanced JBR 21 (default) or 25 (explicit override), while source compilation targets Java 21. Stock JDK application launches aren't supported.
 
 The records below aren't a platform-wide guarantee. Historical milestone executions don't extend current Grails support to prereleases.
 

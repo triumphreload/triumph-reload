@@ -3,6 +3,7 @@ dependencies {
     api project(':triumph-reload-agent')
     api project(':triumph-reload-watch')
     testImplementation "org.apache.groovy:groovy:${rootProject.frameworkVersions.groovy}"
+    testImplementation "org.apache.groovy:groovy-callsite:${rootProject.frameworkVersions.groovy}"
     testImplementation platform("org.springframework.boot:spring-boot-dependencies:${rootProject.frameworkVersions.springBoot}")
     testImplementation 'org.springframework:spring-webmvc'
     testImplementation 'com.fasterxml.jackson.core:jackson-databind'
@@ -15,6 +16,18 @@ dependencies {
     testRuntimeOnly 'jakarta.servlet:jakarta.servlet-api'
 }
 
+configurations {
+    jackson331TestRuntimeClasspath {
+        extendsFrom testRuntimeClasspath
+        canBeResolved = true
+        canBeConsumed = false
+        resolutionStrategy {
+            force 'tools.jackson.core:jackson-core:3.3.1'
+            force 'tools.jackson.core:jackson-databind:3.3.1'
+        }
+    }
+}
+
 tasks.named('test', Test) {
     exclude '**/JvmCaptureReloadTest.class'
 }
@@ -24,6 +37,22 @@ tasks.withType(Test).configureEach {
     systemProperty 'triumph.testAgentJar', project(':triumph-reload-agent').tasks.named('jar', Jar).get().archiveFile.get().asFile
     systemProperty 'triumph.testClasspath', sourceSets.test.runtimeClasspath.asPath
     jvmArgs "-javaagent:${project(':triumph-reload-agent').tasks.named('jar', Jar).get().archiveFile.get().asFile}"
+}
+
+tasks.register('jackson331Test', Test) {
+    group = 'verification'
+    description = 'Runs JacksonEnhancedRedefinitionPolicyTest explicitly against Jackson Core and Databind 3.3.1.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.output + sourceSets.main.output + configurations.jackson331TestRuntimeClasspath
+    include '**/JacksonEnhancedRedefinitionPolicyTest.class'
+    systemProperty 'triumph.testJackson3Version', '3.3.1'
+    doFirst {
+        systemProperty 'triumph.testClasspath', classpath.asPath
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('jackson331Test')
 }
 
 tasks.register('jbrTest', Test) {

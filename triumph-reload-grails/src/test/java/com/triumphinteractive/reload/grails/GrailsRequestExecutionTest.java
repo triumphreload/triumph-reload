@@ -1536,6 +1536,716 @@ final class GrailsRequestExecutionTest {
         return writer.toByteArray();
     }
 
+    @Test
+    void groovy6IndyControllerAndInterceptorEditsAreVerifiedFailClosed() {
+        final String interceptor = "sample/IndyScaleInterceptor";
+        final byte[] interceptorV1 = indyInterceptor(interceptor, "interceptor-v1", false, false, 12, false);
+        final byte[] interceptorV2 = indyInterceptor(interceptor, "interceptor-v2", false, false, 12, false);
+        final var interceptorEdit = GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(interceptorV1), interceptorV1, interceptorV2);
+        assertNotNull(interceptorEdit);
+        assertEquals("before()Z", interceptorEdit.method());
+
+        // Custom getRequest override must fail closed.
+        final byte[] customReqV1 = indyInterceptor(interceptor, "interceptor-v1", true, false, 12, false);
+        final byte[] customReqV2 = indyInterceptor(interceptor, "interceptor-v2", true, false, 12, false);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(customReqV1), customReqV1, customReqV2));
+
+        // Arbitrary extra invokedynamic call (e.g. setProperty / retain) must fail closed.
+        final byte[] extraIndyV1 = indyInterceptor(interceptor, "interceptor-v1", false, true, 12, false);
+        final byte[] extraIndyV2 = indyInterceptor(interceptor, "interceptor-v2", false, true, 12, false);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(extraIndyV1), extraIndyV1, extraIndyV2));
+
+        // SAFE_NAVIGATION (flag 1) on request getProperty must fail closed.
+        final byte[] safeNavV1 = indyInterceptor(interceptor, "interceptor-v1", false, false, 13, false);
+        final byte[] safeNavV2 = indyInterceptor(interceptor, "interceptor-v2", false, false, 13, false);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(safeNavV1), safeNavV1, safeNavV2));
+
+        // Non-IndyInterface bootstrap method must fail closed.
+        final byte[] foreignBsmV1 = indyInterceptor(interceptor, "interceptor-v1", false, false, 12, true);
+        final byte[] foreignBsmV2 = indyInterceptor(interceptor, "interceptor-v2", false, false, 12, true);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(foreignBsmV1), foreignBsmV1, foreignBsmV2));
+
+        final String controller = "sample/IndyEvidenceController";
+        final byte[] controllerV1 = indyControllerAction(controller, "controller-v1", false, false, 2);
+        final byte[] controllerV2 = indyControllerAction(controller, "controller-v2", false, false, 2);
+        final var controllerEdit = GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(controllerV1), controllerV1, controllerV2);
+        assertNotNull(controllerEdit);
+        assertEquals("evidenceAction()Ljava/lang/Object;", controllerEdit.method());
+
+        // Custom render override must fail closed.
+        final byte[] customRenderV1 = indyControllerAction(controller, "controller-v1", true, false, 2);
+        final byte[] customRenderV2 = indyControllerAction(controller, "controller-v2", true, false, 2);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(customRenderV1), customRenderV1, customRenderV2));
+
+        // Standalone cast:(Ljava/lang/Object;)Z not immediately after proven request.getAttribute must fail closed.
+        final byte[] strayCastV1 = indyControllerAction(controller, "controller-v1", false, true, 2);
+        final byte[] strayCastV2 = indyControllerAction(controller, "controller-v2", false, true, 2);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(strayCastV1), strayCastV1, strayCastV2));
+
+        // SPREAD_CALL (flag 16) on render must fail closed.
+        final byte[] spreadRenderV1 = indyControllerAction(controller, "controller-v1", false, false, 18);
+        final byte[] spreadRenderV2 = indyControllerAction(controller, "controller-v2", false, false, 18);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(spreadRenderV1), spreadRenderV1, spreadRenderV2));
+
+        // M1: request.getAttribute("customKey") followed by cast:(Ljava/lang/Object;)Z must fail closed
+        // (only Grails' ALLOWED_METHODS_HANDLED check is permitted).
+        final byte[] customAttrCastV1 = indyControllerActionWithCustomAttrCast(controller, "controller-v1");
+        final byte[] customAttrCastV2 = indyControllerActionWithCustomAttrCast(controller, "controller-v2");
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(customAttrCastV1), customAttrCastV1, customAttrCastV2));
+
+        // M2: ConstantDynamic inside a render createMap array must fail closed.
+        final byte[] condyMapV1 = indyControllerActionWithCondyMap(controller, "controller-v1");
+        final byte[] condyMapV2 = indyControllerActionWithCondyMap(controller, "controller-v2");
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(condyMapV1), condyMapV1, condyMapV2));
+
+        // M3: Mixed classic CallSite invocation inside an indy method must fail closed.
+        final byte[] mixedClassicV1 = indyInterceptorWithMixedClassicCall(interceptor, "interceptor-v1");
+        final byte[] mixedClassicV2 = indyInterceptorWithMixedClassicCall(interceptor, "interceptor-v2");
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(mixedClassicV1), mixedClassicV1, mixedClassicV2));
+
+        // Unproven ScriptBytecodeAdapter.compareEqual on a custom request attribute must fail closed,
+        // while Grails' ALLOWED_METHODS_HANDLED cleanup comparison against method.name remains allowed.
+        final byte[] allowedCompareV1 = indyControllerActionWithCompareEqual(controller, "controller-v1",
+            "ALLOWED_METHODS_HANDLED", "evidenceAction");
+        final byte[] allowedCompareV2 = indyControllerActionWithCompareEqual(controller, "controller-v2",
+            "ALLOWED_METHODS_HANDLED", "evidenceAction");
+        assertNotNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(allowedCompareV1), allowedCompareV1, allowedCompareV2));
+
+        final byte[] customCompareV1 = indyControllerActionWithCompareEqual(controller, "controller-v1",
+            "customKey", "evidenceAction");
+        final byte[] customCompareV2 = indyControllerActionWithCompareEqual(controller, "controller-v2",
+            "customKey", "evidenceAction");
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(customCompareV1), customCompareV1, customCompareV2));
+
+        // M4: Asymmetric literal edits crossing safe/unsafe key or compared method name must fail closed
+        // in both directions (both previous and candidate bytes must pass mayRetainValue).
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(customCompareV1), customCompareV1, allowedCompareV1));
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(allowedCompareV1), allowedCompareV1, customCompareV1));
+        final byte[] wrongMethodCompare = indyControllerActionWithCompareEqual(controller, "controller-v1",
+            "ALLOWED_METHODS_HANDLED", "otherAction");
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(wrongMethodCompare), wrongMethodCompare, allowedCompareV1));
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(allowedCompareV1), allowedCompareV1, wrongMethodCompare));
+
+        // Standalone ConstantDynamic LDC outside createMap must fail closed.
+        final byte[] standaloneCondyV1 = indyControllerActionWithStandaloneCondy(controller, "controller-v1");
+        final byte[] standaloneCondyV2 = indyControllerActionWithStandaloneCondy(controller, "controller-v2");
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(standaloneCondyV1), standaloneCondyV1, standaloneCondyV2));
+
+        // Classic Groovy 6 call-site index emitted as ICONST_0 (not LDC 0) must still be recognized.
+        final byte[] classicIconstV1 = classicIconstZeroRenderController("sample/ClassicIconstController", "v1");
+        final byte[] classicIconstV2 = classicIconstZeroRenderController("sample/ClassicIconstController", "v2");
+        assertNotNull(GrailsRequestExecution.literalEdit(
+            loadVerifiedWithResponseRenderer(classicIconstV1), classicIconstV1, classicIconstV2));
+    }
+
+    private static byte[] classicIconstZeroRenderController(final String owner, final String value) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] { "groovy/lang/GroovyObject", "grails/artefact/controller/support/ResponseRenderer",
+                "grails/artefact/Controller" });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        final var renderMap = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/util/Map;)V", null, null);
+        renderMap.visitCode();
+        renderMap.visitVarInsn(Opcodes.ALOAD, 0);
+        renderMap.visitVarInsn(Opcodes.ALOAD, 1);
+        renderMap.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+            "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/util/Map;)V", false);
+        renderMap.visitInsn(Opcodes.RETURN);
+        renderMap.visitMaxs(0, 0);
+        renderMap.visitEnd();
+        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "$getCallSiteArray",
+            "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
+        getSites.visitCode();
+        getSites.visitInsn(Opcodes.ACONST_NULL);
+        getSites.visitInsn(Opcodes.ARETURN);
+        getSites.visitMaxs(0, 0);
+        getSites.visitEnd();
+        final var createSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "$createCallSiteArray_1",
+            "([Ljava/lang/String;)V", null, null);
+        createSites.visitCode();
+        createSites.visitVarInsn(Opcodes.ALOAD, 0);
+        createSites.visitInsn(Opcodes.ICONST_0);
+        createSites.visitLdcInsn("render");
+        createSites.visitInsn(Opcodes.AASTORE);
+        createSites.visitInsn(Opcodes.RETURN);
+        createSites.visitMaxs(0, 0);
+        createSites.visitEnd();
+        final var action = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction", "()Ljava/lang/Object;", null, null);
+        action.visitAnnotation("Lgrails/web/Action;", true).visitEnd();
+        action.visitCode();
+        action.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "$getCallSiteArray",
+            "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", false);
+        action.visitVarInsn(Opcodes.ASTORE, 1);
+        action.visitVarInsn(Opcodes.ALOAD, 1);
+        action.visitInsn(Opcodes.ICONST_0);
+        action.visitInsn(Opcodes.AALOAD);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitLdcInsn(value);
+        action.visitMethodInsn(Opcodes.INVOKEINTERFACE, "org/codehaus/groovy/runtime/callsite/CallSite",
+            "callCurrent", "(Lgroovy/lang/GroovyObject;Ljava/lang/Object;)Ljava/lang/Object;", true);
+        action.visitInsn(Opcodes.ARETURN);
+        action.visitMaxs(0, 0);
+        action.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private static byte[] indyControllerActionWithCustomAttrCast(final String owner, final String value) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] { "groovy/lang/GroovyObject", "grails/artefact/controller/support/ResponseRenderer",
+                "grails/web/api/ServletAttributes", "grails/artefact/Controller" });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        final var getRequest = writer.visitMethod(Opcodes.ACC_PUBLIC, "getRequest",
+            "()Ljakarta/servlet/http/HttpServletRequest;", null, null);
+        getRequest.visitCode();
+        getRequest.visitVarInsn(Opcodes.ALOAD, 0);
+        getRequest.visitMethodInsn(Opcodes.INVOKESTATIC, "grails/web/api/ServletAttributes$Trait$Helper",
+            "getRequest", "(Lgrails/web/api/ServletAttributes;)Ljakarta/servlet/http/HttpServletRequest;", false);
+        getRequest.visitInsn(Opcodes.ARETURN);
+        getRequest.visitMaxs(0, 0);
+        getRequest.visitEnd();
+        final var renderMethod = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/util/Map;)V", null, null);
+        renderMethod.visitCode();
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 0);
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 1);
+        renderMethod.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+            "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/util/Map;)V", false);
+        renderMethod.visitInsn(Opcodes.RETURN);
+        renderMethod.visitMaxs(0, 0);
+        renderMethod.visitEnd();
+        final var bsm = groovyIndyBsm(false);
+        final var action = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction", "()Ljava/lang/Object;", null, null);
+        action.visitAnnotation("Lgrails/web/Action;", true).visitEnd();
+        action.visitCode();
+        final var done = new org.objectweb.asm.Label();
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInvokeDynamicInsn("getProperty", "(L" + owner + ";)Ljava/lang/Object;", bsm, "request", 6);
+        action.visitLdcInsn("customKey");
+        action.visitInvokeDynamicInsn("invoke", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "getAttribute", 0);
+        action.visitInvokeDynamicInsn("cast", "(Ljava/lang/Object;)Z", bsm, "()", 0);
+        action.visitJumpInsn(Opcodes.IFNE, done);
+        action.visitLabel(done);
+        action.visitLdcInsn(value);
+        action.visitInsn(Opcodes.ARETURN);
+        action.visitMaxs(0, 0);
+        action.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private static byte[] indyControllerActionWithCondyMap(final String owner, final String value) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] { "groovy/lang/GroovyObject", "grails/artefact/controller/support/ResponseRenderer",
+                "grails/web/api/ServletAttributes", "grails/artefact/Controller" });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        final var renderMethod = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/util/Map;)V", null, null);
+        renderMethod.visitCode();
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 0);
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 1);
+        renderMethod.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+            "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/util/Map;)V", false);
+        renderMethod.visitInsn(Opcodes.RETURN);
+        renderMethod.visitMaxs(0, 0);
+        renderMethod.visitEnd();
+        final var bsm = groovyIndyBsm(false);
+        final var condy = new org.objectweb.asm.ConstantDynamic("evil", "Ljava/lang/Object;",
+            new org.objectweb.asm.Handle(Opcodes.H_INVOKESTATIC, "sample/Condy", "bsm",
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;", false));
+        final var action = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction", "()Ljava/lang/Object;", null, null);
+        action.visitAnnotation("Lgrails/web/Action;", true).visitEnd();
+        action.visitCode();
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInsn(Opcodes.ICONST_4);
+        action.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_0);
+        action.visitLdcInsn("text");
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_1);
+        action.visitLdcInsn(value);
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_2);
+        action.visitLdcInsn("evil");
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_3);
+        action.visitLdcInsn(condy);
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitMethodInsn(Opcodes.INVOKESTATIC, "org/codehaus/groovy/runtime/ScriptBytecodeAdapter",
+            "createMap", "([Ljava/lang/Object;)Ljava/util/Map;", false);
+        action.visitInvokeDynamicInsn("invoke", "(L" + owner + ";Ljava/util/Map;)Ljava/lang/Object;",
+            bsm, "render", 2);
+        action.visitInsn(Opcodes.ARETURN);
+        action.visitMaxs(0, 0);
+        action.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private static byte[] indyInterceptorWithMixedClassicCall(final String owner, final String value) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] { "groovy/lang/GroovyObject", "grails/web/api/ServletAttributes" });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        final var getRequest = writer.visitMethod(Opcodes.ACC_PUBLIC, "getRequest",
+            "()Ljakarta/servlet/http/HttpServletRequest;", null, null);
+        getRequest.visitCode();
+        getRequest.visitVarInsn(Opcodes.ALOAD, 0);
+        getRequest.visitMethodInsn(Opcodes.INVOKESTATIC, "grails/web/api/ServletAttributes$Trait$Helper",
+            "getRequest", "(Lgrails/web/api/ServletAttributes;)Ljakarta/servlet/http/HttpServletRequest;", false);
+        getRequest.visitInsn(Opcodes.ARETURN);
+        getRequest.visitMaxs(0, 0);
+        getRequest.visitEnd();
+        final var getCallSiteArray = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC,
+            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
+        getCallSiteArray.visitCode();
+        getCallSiteArray.visitInsn(Opcodes.ACONST_NULL);
+        getCallSiteArray.visitInsn(Opcodes.ARETURN);
+        getCallSiteArray.visitMaxs(0, 0);
+        getCallSiteArray.visitEnd();
+        final var bsm = groovyIndyBsm(false);
+        final var before = writer.visitMethod(Opcodes.ACC_PUBLIC, "before", "()Z", null, null);
+        before.visitCode();
+        before.visitVarInsn(Opcodes.ALOAD, 0);
+        before.visitInvokeDynamicInsn("getProperty", "(L" + owner + ";)Ljava/lang/Object;", bsm, "request", 12);
+        before.visitLdcInsn("evidence");
+        before.visitLdcInsn(value);
+        before.visitInvokeDynamicInsn("invoke", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "setAttribute", 0);
+        before.visitInsn(Opcodes.POP);
+        before.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "$getCallSiteArray",
+            "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", false);
+        before.visitInsn(Opcodes.ICONST_0);
+        before.visitInsn(Opcodes.AALOAD);
+        before.visitVarInsn(Opcodes.ALOAD, 0);
+        before.visitMethodInsn(Opcodes.INVOKEINTERFACE, "org/codehaus/groovy/runtime/callsite/CallSite",
+            "call", "(Ljava/lang/Object;)Ljava/lang/Object;", true);
+        before.visitInsn(Opcodes.POP);
+        before.visitInsn(Opcodes.ICONST_1);
+        before.visitInsn(Opcodes.IRETURN);
+        before.visitMaxs(0, 0);
+        before.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private static byte[] indyControllerActionWithCompareEqual(final String owner, final String value,
+        final String attrKey, final String comparedName) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] { "groovy/lang/GroovyObject", "grails/artefact/controller/support/ResponseRenderer",
+                "grails/web/api/ServletAttributes", "grails/artefact/Controller" });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        final var getRequest = writer.visitMethod(Opcodes.ACC_PUBLIC, "getRequest",
+            "()Ljakarta/servlet/http/HttpServletRequest;", null, null);
+        getRequest.visitCode();
+        getRequest.visitVarInsn(Opcodes.ALOAD, 0);
+        getRequest.visitMethodInsn(Opcodes.INVOKESTATIC, "grails/web/api/ServletAttributes$Trait$Helper",
+            "getRequest", "(Lgrails/web/api/ServletAttributes;)Ljakarta/servlet/http/HttpServletRequest;", false);
+        getRequest.visitInsn(Opcodes.ARETURN);
+        getRequest.visitMaxs(0, 0);
+        getRequest.visitEnd();
+        final var renderMap = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/util/Map;)V", null, null);
+        renderMap.visitCode();
+        renderMap.visitVarInsn(Opcodes.ALOAD, 0);
+        renderMap.visitVarInsn(Opcodes.ALOAD, 1);
+        renderMap.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+            "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/util/Map;)V", false);
+        renderMap.visitInsn(Opcodes.RETURN);
+        renderMap.visitMaxs(0, 0);
+        renderMap.visitEnd();
+        final var renderMethod = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/lang/String;)V", null, null);
+        renderMethod.visitCode();
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 0);
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 1);
+        renderMethod.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+            "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/lang/String;)V", false);
+        renderMethod.visitInsn(Opcodes.RETURN);
+        renderMethod.visitMaxs(0, 0);
+        renderMethod.visitEnd();
+        final var bsm = groovyIndyBsm(false);
+        final var action = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction", "()Ljava/lang/Object;", null, null);
+        action.visitAnnotation("Lgrails/web/Action;", true).visitEnd();
+        action.visitCode();
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitLdcInsn(value);
+        action.visitInvokeDynamicInsn("invoke", "(L" + owner + ";Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "render", 2);
+        action.visitVarInsn(Opcodes.ASTORE, 1);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInvokeDynamicInsn("getProperty", "(L" + owner + ";)Ljava/lang/Object;", bsm, "request", 12);
+        action.visitLdcInsn(attrKey);
+        action.visitInvokeDynamicInsn("invoke", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "getAttribute", 0);
+        action.visitVarInsn(Opcodes.ASTORE, 2);
+        action.visitLdcInsn(comparedName);
+        action.visitVarInsn(Opcodes.ALOAD, 2);
+        action.visitMethodInsn(Opcodes.INVOKESTATIC, "org/codehaus/groovy/runtime/ScriptBytecodeAdapter",
+            "compareEqual", "(Ljava/lang/Object;Ljava/lang/Object;)Z", false);
+        final var skip = new org.objectweb.asm.Label();
+        action.visitJumpInsn(Opcodes.IFEQ, skip);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInvokeDynamicInsn("getProperty", "(L" + owner + ";)Ljava/lang/Object;", bsm, "request", 12);
+        action.visitLdcInsn("ALLOWED_METHODS_HANDLED");
+        action.visitInvokeDynamicInsn("invoke", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "removeAttribute", 0);
+        action.visitInsn(Opcodes.POP);
+        action.visitLabel(skip);
+        action.visitVarInsn(Opcodes.ALOAD, 1);
+        action.visitInsn(Opcodes.ARETURN);
+        action.visitMaxs(0, 0);
+        action.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private static byte[] indyControllerActionWithStandaloneCondy(final String owner, final String value) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] { "groovy/lang/GroovyObject", "grails/artefact/controller/support/ResponseRenderer",
+                "grails/artefact/Controller" });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        final var renderMap = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/util/Map;)V", null, null);
+        renderMap.visitCode();
+        renderMap.visitVarInsn(Opcodes.ALOAD, 0);
+        renderMap.visitVarInsn(Opcodes.ALOAD, 1);
+        renderMap.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+            "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/util/Map;)V", false);
+        renderMap.visitInsn(Opcodes.RETURN);
+        renderMap.visitMaxs(0, 0);
+        renderMap.visitEnd();
+        final var renderMethod = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/lang/String;)V", null, null);
+        renderMethod.visitCode();
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 0);
+        renderMethod.visitVarInsn(Opcodes.ALOAD, 1);
+        renderMethod.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+            "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/lang/String;)V", false);
+        renderMethod.visitInsn(Opcodes.RETURN);
+        renderMethod.visitMaxs(0, 0);
+        renderMethod.visitEnd();
+        final var bsm = groovyIndyBsm(false);
+        final var condy = new org.objectweb.asm.ConstantDynamic("evil", "Ljava/lang/Object;",
+            new org.objectweb.asm.Handle(Opcodes.H_INVOKESTATIC, "sample/Condy", "bsm",
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;", false));
+        final var action = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction", "()Ljava/lang/Object;", null, null);
+        action.visitAnnotation("Lgrails/web/Action;", true).visitEnd();
+        action.visitCode();
+        action.visitLdcInsn(condy);
+        action.visitInsn(Opcodes.POP);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitLdcInsn(value);
+        action.visitInvokeDynamicInsn("invoke", "(L" + owner + ";Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "render", 2);
+        action.visitInsn(Opcodes.ARETURN);
+        action.visitMaxs(0, 0);
+        action.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private static org.objectweb.asm.Handle groovyIndyBsm(final boolean foreign) {
+        return new org.objectweb.asm.Handle(
+            Opcodes.H_INVOKESTATIC,
+            foreign ? "sample/FakeIndyBootstrap" : "org/codehaus/groovy/vmplugin/v8/IndyInterface",
+            "bootstrap",
+            "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;I)"
+                + "Ljava/lang/invoke/CallSite;",
+            false);
+    }
+
+    private static byte[] indyInterceptor(final String owner, final String value, final boolean customGetRequest,
+        final boolean extraUnsafeIndy, final int requestFlags, final boolean foreignBsm) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] { "groovy/lang/GroovyObject", "grails/web/api/ServletAttributes" });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+
+        final var getRequest = writer.visitMethod(Opcodes.ACC_PUBLIC, "getRequest",
+            "()Ljakarta/servlet/http/HttpServletRequest;", null, null);
+        getRequest.visitCode();
+        if (customGetRequest) {
+            getRequest.visitInsn(Opcodes.ACONST_NULL);
+            getRequest.visitInsn(Opcodes.ARETURN);
+        } else {
+            getRequest.visitVarInsn(Opcodes.ALOAD, 0);
+            getRequest.visitMethodInsn(Opcodes.INVOKESTATIC, "grails/web/api/ServletAttributes$Trait$Helper",
+                "getRequest", "(Lgrails/web/api/ServletAttributes;)Ljakarta/servlet/http/HttpServletRequest;", false);
+            getRequest.visitInsn(Opcodes.ARETURN);
+        }
+        getRequest.visitMaxs(0, 0);
+        getRequest.visitEnd();
+
+        final var bsm = groovyIndyBsm(foreignBsm);
+        final var before = writer.visitMethod(Opcodes.ACC_PUBLIC, "before", "()Z", null, null);
+        before.visitCode();
+        before.visitVarInsn(Opcodes.ALOAD, 0);
+        before.visitInvokeDynamicInsn("getProperty", "(L" + owner + ";)Ljava/lang/Object;", bsm, "request", requestFlags);
+        before.visitLdcInsn("evidence");
+        before.visitLdcInsn(value);
+        before.visitInvokeDynamicInsn("invoke", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "setAttribute", 0);
+        before.visitInsn(Opcodes.POP);
+        if (extraUnsafeIndy) {
+            before.visitVarInsn(Opcodes.ALOAD, 0);
+            before.visitLdcInsn("sideEffect");
+            before.visitInvokeDynamicInsn("invoke", "(L" + owner + ";Ljava/lang/String;)Ljava/lang/Object;",
+                bsm, "retain", 2);
+            before.visitInsn(Opcodes.POP);
+        }
+        before.visitInsn(Opcodes.ICONST_1);
+        before.visitInsn(Opcodes.IRETURN);
+        before.visitMaxs(0, 0);
+        before.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private static byte[] indyControllerAction(final String owner, final String value, final boolean customRender,
+        final boolean strayBooleanCast, final int renderFlags) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object",
+            new String[] {
+                "groovy/lang/GroovyObject",
+                "grails/artefact/controller/support/ResponseRenderer",
+                "grails/web/api/ServletAttributes",
+                "grails/artefact/Controller"
+            });
+        final var ctor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+
+        final var getRequest = writer.visitMethod(Opcodes.ACC_PUBLIC, "getRequest",
+            "()Ljakarta/servlet/http/HttpServletRequest;", null, null);
+        getRequest.visitCode();
+        getRequest.visitVarInsn(Opcodes.ALOAD, 0);
+        getRequest.visitMethodInsn(Opcodes.INVOKESTATIC, "grails/web/api/ServletAttributes$Trait$Helper",
+            "getRequest", "(Lgrails/web/api/ServletAttributes;)Ljakarta/servlet/http/HttpServletRequest;", false);
+        getRequest.visitInsn(Opcodes.ARETURN);
+        getRequest.visitMaxs(0, 0);
+        getRequest.visitEnd();
+
+        final var handlerGetter = writer.visitMethod(Opcodes.ACC_PUBLIC, "getExceptionHandlerMethodFor",
+            "(Ljava/lang/Class;)Ljava/lang/reflect/Method;", null, null);
+        handlerGetter.visitCode();
+        handlerGetter.visitVarInsn(Opcodes.ALOAD, 0);
+        handlerGetter.visitVarInsn(Opcodes.ALOAD, 1);
+        handlerGetter.visitMethodInsn(Opcodes.INVOKESTATIC, "grails/artefact/Controller$Trait$Helper",
+            "getExceptionHandlerMethodFor",
+            "(Lgrails/artefact/Controller;Ljava/lang/Class;)Ljava/lang/reflect/Method;", false);
+        handlerGetter.visitInsn(Opcodes.ARETURN);
+        handlerGetter.visitMaxs(0, 0);
+        handlerGetter.visitEnd();
+
+        final var renderMethod = writer.visitMethod(Opcodes.ACC_PUBLIC, "render", "(Ljava/util/Map;)V", null, null);
+        renderMethod.visitCode();
+        if (customRender) {
+            renderMethod.visitInsn(Opcodes.RETURN);
+        } else {
+            renderMethod.visitVarInsn(Opcodes.ALOAD, 0);
+            renderMethod.visitVarInsn(Opcodes.ALOAD, 1);
+            renderMethod.visitMethodInsn(Opcodes.INVOKESTATIC,
+                "grails/artefact/controller/support/ResponseRenderer$Trait$Helper", "render",
+                "(Lgrails/artefact/controller/support/ResponseRenderer;Ljava/util/Map;)V", false);
+            renderMethod.visitInsn(Opcodes.RETURN);
+        }
+        renderMethod.visitMaxs(0, 0);
+        renderMethod.visitEnd();
+
+        final var bsm = groovyIndyBsm(false);
+        final var action = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction", "()Ljava/lang/Object;", null, null);
+        action.visitAnnotation("Lgrails/web/Action;", true).visitEnd();
+        action.visitCode();
+        final var tryStart = new org.objectweb.asm.Label();
+        final var tryEnd = new org.objectweb.asm.Label();
+        final var catchLabel = new org.objectweb.asm.Label();
+        final var handledDone = new org.objectweb.asm.Label();
+        final var notFound = new org.objectweb.asm.Label();
+        final var trueLabel = new org.objectweb.asm.Label();
+        final var falseLabel = new org.objectweb.asm.Label();
+        final var condMerge = new org.objectweb.asm.Label();
+        final var wrapLabel = new org.objectweb.asm.Label();
+        final var invokeMerge = new org.objectweb.asm.Label();
+        action.visitTryCatchBlock(tryStart, tryEnd, catchLabel, "java/lang/Exception");
+
+        action.visitLabel(tryStart);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInvokeDynamicInsn("getProperty", "(L" + owner + ";)Ljava/lang/Object;", bsm, "request", 6);
+        action.visitLdcInsn("ALLOWED_METHODS_HANDLED");
+        action.visitInvokeDynamicInsn("invoke", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;",
+            bsm, "getAttribute", 0);
+        action.visitInvokeDynamicInsn("cast", "(Ljava/lang/Object;)Z", bsm, "()", 0);
+        action.visitJumpInsn(Opcodes.IFNE, handledDone);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInvokeDynamicInsn("getProperty", "(L" + owner + ";)Ljava/lang/Object;", bsm, "request", 6);
+        action.visitLdcInsn("ALLOWED_METHODS_HANDLED");
+        action.visitLdcInsn("evidenceAction");
+        action.visitInvokeDynamicInsn("invoke",
+            "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;", bsm, "setAttribute", 0);
+        action.visitInsn(Opcodes.POP);
+        action.visitLabel(handledDone);
+
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInsn(Opcodes.ICONST_4);
+        action.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_0);
+        action.visitLdcInsn("text");
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_1);
+        action.visitLdcInsn(value);
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_2);
+        action.visitLdcInsn("contentType");
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_3);
+        action.visitLdcInsn("text/plain");
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitMethodInsn(Opcodes.INVOKESTATIC, "org/codehaus/groovy/runtime/ScriptBytecodeAdapter",
+            "createMap", "([Ljava/lang/Object;)Ljava/util/Map;", false);
+        action.visitInvokeDynamicInsn("invoke", "(L" + owner + ";Ljava/util/Map;)Ljava/lang/Object;",
+            bsm, "render", renderFlags);
+        action.visitVarInsn(Opcodes.ASTORE, 1);
+        if (strayBooleanCast) {
+            action.visitVarInsn(Opcodes.ALOAD, 1);
+            action.visitInvokeDynamicInsn("cast", "(Ljava/lang/Object;)Z", bsm, "()", 0);
+            action.visitInsn(Opcodes.POP);
+        }
+        action.visitLabel(tryEnd);
+        action.visitVarInsn(Opcodes.ALOAD, 1);
+        action.visitInsn(Opcodes.ARETURN);
+
+        action.visitLabel(catchLabel);
+        action.visitVarInsn(Opcodes.ASTORE, 2);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitVarInsn(Opcodes.ALOAD, 2);
+        action.visitInvokeDynamicInsn("getProperty", "(Ljava/lang/Exception;)Ljava/lang/Object;", bsm, "class", 0);
+        action.visitInvokeDynamicInsn("invoke", "(L" + owner + ";Ljava/lang/Object;)Ljava/lang/Object;",
+            bsm, "getExceptionHandlerMethodFor", 2);
+        action.visitInvokeDynamicInsn("cast", "(Ljava/lang/Object;)Ljava/lang/reflect/Method;", bsm, "()", 0);
+        action.visitVarInsn(Opcodes.ASTORE, 3);
+        action.visitVarInsn(Opcodes.ALOAD, 3);
+        action.visitInvokeDynamicInsn("cast", "(Ljava/lang/reflect/Method;)Z", bsm, "()", 0);
+        action.visitJumpInsn(Opcodes.IFEQ, notFound);
+        action.visitVarInsn(Opcodes.ALOAD, 3);
+        action.visitVarInsn(Opcodes.ALOAD, 0);
+        action.visitInsn(Opcodes.ACONST_NULL);
+        action.visitVarInsn(Opcodes.ALOAD, 2);
+        action.visitMethodInsn(Opcodes.INVOKESTATIC, "org/codehaus/groovy/runtime/ScriptBytecodeAdapter",
+            "compareIdentical", "(Ljava/lang/Object;Ljava/lang/Object;)Z", false);
+        action.visitJumpInsn(Opcodes.IFNE, trueLabel);
+        action.visitVarInsn(Opcodes.ALOAD, 2);
+        action.visitTypeInsn(Opcodes.INSTANCEOF, "[Ljava/lang/Object;");
+        action.visitJumpInsn(Opcodes.IFEQ, falseLabel);
+        action.visitLabel(trueLabel);
+        action.visitInsn(Opcodes.ICONST_1);
+        action.visitJumpInsn(Opcodes.GOTO, condMerge);
+        action.visitLabel(falseLabel);
+        action.visitInsn(Opcodes.ICONST_0);
+        action.visitLabel(condMerge);
+        action.visitJumpInsn(Opcodes.IFEQ, wrapLabel);
+        action.visitVarInsn(Opcodes.ALOAD, 2);
+        action.visitInvokeDynamicInsn("cast", "(Ljava/lang/Exception;)[Ljava/lang/Object;", bsm, "()", 0);
+        action.visitJumpInsn(Opcodes.GOTO, invokeMerge);
+        action.visitLabel(wrapLabel);
+        action.visitInsn(Opcodes.ICONST_1);
+        action.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        action.visitInsn(Opcodes.DUP);
+        action.visitInsn(Opcodes.ICONST_0);
+        action.visitVarInsn(Opcodes.ALOAD, 2);
+        action.visitInsn(Opcodes.AASTORE);
+        action.visitLabel(invokeMerge);
+        action.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Method", "invoke",
+            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        action.visitInsn(Opcodes.ARETURN);
+        action.visitLabel(notFound);
+        action.visitVarInsn(Opcodes.ALOAD, 2);
+        action.visitInsn(Opcodes.ATHROW);
+        action.visitMaxs(0, 0);
+        action.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
     private static void inRequest(final Class<?> owner, final java.lang.reflect.Method method) throws Exception {
         inNonServletRequest(() -> assertEquals("v1", method.invoke(owner.getConstructor().newInstance())));
     }
