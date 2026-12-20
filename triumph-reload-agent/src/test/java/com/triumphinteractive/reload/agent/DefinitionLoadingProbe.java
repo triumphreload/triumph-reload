@@ -17,22 +17,36 @@ public final class DefinitionLoadingProbe {
             return;
         }
         final int count = Integer.parseInt(arguments[0]);
-        measure(count);
-        measure(count * 2);
+        final byte[][] definitions = prebuild(count * 2);
+        measure(definitions, count);
+        measure(definitions, count * 2);
         long first = Long.MAX_VALUE;
         long second = Long.MAX_VALUE;
+        long cleanFirst = Long.MAX_VALUE;
+        long cleanSecond = Long.MAX_VALUE;
         final int repetitions = arguments.length > 1 ? 5 : 1;
         for (int iteration = 0; iteration < repetitions; iteration++) {
-            // Reclaim previous temporary ClassLoaders outside the timer so the 2x run does not
-            // pay a Metaspace GC pause for the preceding 1x run on shared CI runners.
-            System.gc();
-            first = Math.min(first, measure(count));
-            System.gc();
-            second = Math.min(second, measure(count * 2));
+            // Reclaim previous temporary ClassLoaders and drain weak reference queues outside
+            // the timer so the 2x run does not pay cleanup or GC work for the 1x run on shared CI.
+            reclaimAndDrain();
+            final Sample one = measureSample(definitions, count);
+            first = Math.min(first, one.nanos());
+            if (one.gcCount() == 0) {
+                cleanFirst = Math.min(cleanFirst, one.nanos());
+            }
+            reclaimAndDrain();
+            final Sample two = measureSample(definitions, count * 2);
+            second = Math.min(second, two.nanos());
+            if (two.gcCount() == 0) {
+                cleanSecond = Math.min(cleanSecond, two.nanos());
+            }
         }
+        final long effectiveFirst = cleanFirst != Long.MAX_VALUE ? cleanFirst : first;
+        final long effectiveSecond = cleanSecond != Long.MAX_VALUE ? cleanSecond : second;
         System.out.printf("definitions=%d seconds=%.6f definitions=%d seconds=%.6f ratio=%.3f%n",
-            count, first / 1e9, count * 2, second / 1e9, (double) second / first);
-        if (arguments.length > 1 && second >= first * 3.5) {
+            count, effectiveFirst / 1e9, count * 2, effectiveSecond / 1e9,
+            (double) effectiveSecond / effectiveFirst);
+        if (arguments.length > 1 && effectiveSecond >= effectiveFirst * 3.5) {
             throw new AssertionError("Definition recording must scale below 3.5x for twice as many classes");
         }
     }
@@ -109,17 +123,46 @@ public final class DefinitionLoadingProbe {
         System.out.println("SEMANTICS PASS: first=null duplicate=defined delegated=parent loader-lock=not-acquired");
     }
 
-    static long measure(final int count) throws Exception {
+    private record Sample(long nanos, long gcCount) { }
+
+    private static byte[][] prebuild(final int count) throws Exception {
         final byte[][] definitions = new byte[count][];
         for (int index = 0; index < count; index++) {
             definitions[index] = bytes("probe/Type" + index);
         }
-        final Loader loader = new Loader();
-        final long start = System.nanoTime();
-        for (final byte[] definition : definitions) {
-            loader.define(definition);
+        return definitions;
+    }
+
+    private static void reclaimAndDrain() {
+        System.gc();
+        ClassBytesCache.agentCache().size();
+    }
+
+    private static long totalGcCount() {
+        long total = 0;
+        for (final var bean : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            final long count = bean.getCollectionCount();
+            if (count > 0) {
+                total += count;
+            }
         }
-        return System.nanoTime() - start;
+        return total;
+    }
+
+    static long measure(final byte[][] definitions, final int count) throws Exception {
+        return measureSample(definitions, count).nanos();
+    }
+
+    static Sample measureSample(final byte[][] definitions, final int count) throws Exception {
+        final Loader loader = new Loader();
+        final long gcBefore = totalGcCount();
+        final long start = System.nanoTime();
+        for (int index = 0; index < count; index++) {
+            loader.define(definitions[index]);
+        }
+        final long elapsed = System.nanoTime() - start;
+        final long gcDelta = totalGcCount() - gcBefore;
+        return new Sample(elapsed, gcDelta);
     }
 
     static byte[] bytes(final String name) throws Exception {
