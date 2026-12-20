@@ -13,11 +13,12 @@ Triumph Reload is a development-time tool (`bootRun` only), not a runtime for pr
 
 ## Maintainer Release Checklist
 
-1. Review the target release branch (`2.0.x` or `1.0.x`), verify all shipped file links, and obtain green hosted CI on the release commit.
-2. Complete the account, credential, and public signing-key setup below. Remote publication and published-coordinate installation are separate from local publication tests and remain release steps.
-3. Cut the release on the target branch: set the shared version in `gradle.properties` (for example `2.0.0-M1` on `2.0.x` or `1.0.0-RC2` on `1.0.x`), finalize `CHANGELOG.md` and `docs-site/`, run local release checks, and inspect artifacts and signatures.
-4. Run the manual `release.yml` workflow on the release revision, review Central validation, and explicitly release it in the Portal. Run the separate manual `publish-plugin.yml` workflow on that same revision only after the implementation coordinates resolve from Maven Central.
-5. Verify a fresh development application using only published coordinates, without Maven Local or included builds. Confirm all seven modules resolve at the same version and exercise a reload-enabled launch on enhanced JBR.
+1. Check Maven Central for the latest patch release of every supported Grails minor on the target branch (`8.0.x` and `8.1.x` on `1.0.x`; `9.0.x` on `2.0.x`) plus aligned Spring Boot, Groovy, and Jackson patches. Bump to the latest patch of each supported minor, certify any updated AST transform provider JARs in `certified-distributions.txt`, verify Jackson codec inventories, and retest cleanly before cutting.
+2. Review the target release branch (`2.0.x` or `1.0.x`), verify all shipped file links, and obtain green hosted CI on the release commit.
+3. Complete the account, credential, and public signing-key setup below. Remote publication and published-coordinate installation are separate from local publication tests and remain release steps.
+4. Cut the release on the target branch: set the shared version in `gradle.properties` (for example `2.0.0-M1` on `2.0.x` or `1.0.0-RC2` on `1.0.x`), finalize `CHANGELOG.md` and `docs-site/`, run local release checks, and inspect artifacts and signatures.
+5. Run the manual `release.yml` workflow on the release revision, review Central validation, and explicitly release it in the Portal. Run the separate manual `publish-plugin.yml` workflow on that same revision only after the implementation coordinates resolve from Maven Central.
+6. Verify a fresh development application using only published coordinates, without Maven Local or included builds. Confirm all seven modules resolve at the same version and exercise a reload-enabled launch on enhanced JBR.
 
 ## Historical Recorded Preparation and Limits (Grails 8.0.0 GA Baseline)
 
