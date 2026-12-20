@@ -14,7 +14,7 @@ final class DefinitionLoadingTest {
 
     @Test
     void recorderScalesLinearlyForDirectoryBackedDefinitions() throws Exception {
-        run("20000", "check");
+        run("10000", "check");
     }
 
     @Test

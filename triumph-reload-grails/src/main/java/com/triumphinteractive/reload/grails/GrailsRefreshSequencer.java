@@ -226,6 +226,14 @@ public final class GrailsRefreshSequencer {
         PREVIOUS_CLASS_BYTES.put(type, previousClassBytes.clone());
     }
 
+    static byte[] previousClassBytes(final Class<?> type) {
+        if (type == null) {
+            return null;
+        }
+        final byte[] bytes = PREVIOUS_CLASS_BYTES.get(type);
+        return bytes == null ? null : bytes.clone();
+    }
+
     static void clearPreviousClassBytes() {
         PREVIOUS_CLASS_BYTES.clear();
         ControllerRefreshEvidence.clearCompanionSnapshots();

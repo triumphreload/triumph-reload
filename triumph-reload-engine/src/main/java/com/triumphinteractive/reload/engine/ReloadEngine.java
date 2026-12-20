@@ -1116,7 +1116,7 @@ public final class ReloadEngine implements AutoCloseable {
                     publication,
                     currentBytes, Map.of(), Map.of(),
                     affectedNames,
-                    finder ? presentedSources : notificationSources,
+                    presentedSources,
                     resources,
                     currentOwnership,
                     currentBytes.keySet(),

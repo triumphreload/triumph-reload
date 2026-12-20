@@ -16,19 +16,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntSupplier;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.PropertyValue;
+import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.HierarchicalBeanFactory;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanDefinitionHolder;
 import org.springframework.beans.factory.config.BeanReference;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.config.ConstructorArgumentValues;
 import org.springframework.beans.factory.config.RuntimeBeanReference;
 import org.springframework.beans.factory.config.TypedStringValue;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.beans.factory.support.AbstractBeanFactory;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
+import org.springframework.beans.factory.support.FactoryBeanRegistrySupport;
 import org.springframework.core.ResolvableType;
+import org.springframework.core.annotation.MergedAnnotations;
 import org.springframework.expression.Expression;
 import org.objectweb.asm.AnnotationVisitor;
 import org.objectweb.asm.ClassReader;
@@ -140,6 +145,3519 @@ final class ControllerRefreshEvidence {
             names.addAll(dependencies);
         }
         return names;
+    }
+
+    static boolean plainJavaInitializerChanged(
+        final Class<?> type,
+        final byte[] previousBytes,
+        final Set<String> configuredLifecycle
+    ) {
+        if (type == null || previousBytes == null) {
+            return true;
+        }
+        if (configuredLifecycle != null && configuredLifecycle.contains(UNPROVED_CONFIGURED_LIFECYCLE)) {
+            return true;
+        }
+        final byte[] currentBytes = currentBytes(type);
+        if (currentBytes == null) {
+            return true;
+        }
+        final String expectedInternal = type.getName().replace('.', '/');
+        if (!constructorDeclarationsEqual(previousBytes, currentBytes, expectedInternal)) {
+            return true;
+        }
+        if (!plainJavaStaticStateUnchanged(previousBytes, currentBytes, expectedInternal)) {
+            return true;
+        }
+        if (!initializerChanged(type, previousBytes, configuredLifecycle)) {
+            return false;
+        }
+        return !plainJavaNonEscapingConstructorUnchanged(type, previousBytes, currentBytes,
+            configuredLifecycle == null ? Set.of() : configuredLifecycle);
+    }
+
+    static boolean plainJavaExternalCaptureUnproved(
+        final Class<?> type,
+        final byte[] previousBytes,
+        final BeanDefinitionRegistry registry
+    ) {
+        if (type == null || previousBytes == null || registry == null) {
+            return true;
+        }
+        final byte[] currentBytes = currentBytes(type);
+        if (currentBytes == null) {
+            return true;
+        }
+        final String expectedInternal = type.getName().replace('.', '/');
+        final Map<String, PlainJavaMethodFingerprint> previousMethods =
+            readPlainJavaMethodFingerprints(previousBytes, expectedInternal);
+        final Map<String, PlainJavaMethodFingerprint> currentMethods =
+            readPlainJavaMethodFingerprints(currentBytes, expectedInternal);
+        if (previousMethods == null || currentMethods == null) {
+            return true;
+        }
+        final Set<String> allKeys = new LinkedHashSet<>();
+        allKeys.addAll(previousMethods.keySet());
+        allKeys.addAll(currentMethods.keySet());
+        final Set<String> changedMethodNames = new LinkedHashSet<>();
+        for (final String key : allKeys) {
+            final PlainJavaMethodFingerprint before = previousMethods.get(key);
+            final PlainJavaMethodFingerprint now = currentMethods.get(key);
+            if (before != null && now != null && before.equals(now)) {
+                continue;
+            }
+            final int split = key.indexOf('\0');
+            if (split <= 0) {
+                return true;
+            }
+            final String name = key.substring(0, split);
+            final String descriptor = key.substring(split + 1);
+            if (frameworkCallback(type, name, descriptor)) {
+                return true;
+            }
+            changedMethodNames.add(name);
+        }
+        if (plainJavaBeanDefinitionExpressionUnproved(registry, type)) {
+            return true;
+        }
+        if (plainJavaApplicationFactoriesCapture(type, registry)) {
+            return true;
+        }
+        if (plainJavaOtherApplicationBeansMayCapture(type, registry)) {
+            return true;
+        }
+        if (changedMethodNames.isEmpty()) {
+            return false;
+        }
+        return plainJavaProcessorsCapture(type, changedMethodNames, registry);
+    }
+
+    private static boolean hasNonDefaultBeanExpressionResolver(final ConfigurableListableBeanFactory beans) {
+        if (!(beans instanceof AbstractBeanFactory factory)) {
+            return true;
+        }
+        final org.springframework.beans.factory.config.BeanExpressionResolver resolver =
+            factory.getBeanExpressionResolver();
+        if (resolver == null) {
+            return false;
+        }
+        if (resolver.getClass()
+            != org.springframework.context.expression.StandardBeanExpressionResolver.class) {
+            return true;
+        }
+        try {
+            final java.lang.reflect.Field prefixField =
+                org.springframework.context.expression.StandardBeanExpressionResolver.class
+                    .getDeclaredField("expressionPrefix");
+            prefixField.setAccessible(true);
+            final java.lang.reflect.Field suffixField =
+                org.springframework.context.expression.StandardBeanExpressionResolver.class
+                    .getDeclaredField("expressionSuffix");
+            suffixField.setAccessible(true);
+            return !"#{" .equals(prefixField.get(resolver)) || !"}".equals(suffixField.get(resolver));
+        } catch (final ReflectiveOperationException | RuntimeException | LinkageError exception) {
+            return true;
+        }
+    }
+
+    private static boolean plainJavaBeanDefinitionExpressionUnproved(
+        final BeanDefinitionRegistry registry,
+        final Class<?> type
+    ) {
+        final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Object current = registry;
+        int examined = 0;
+        while (current != null) {
+            if (!(current instanceof BeanDefinitionRegistry definitions)
+                || !(current instanceof ConfigurableListableBeanFactory beans)
+                || !seen.add(current)
+                || examined >= 8) {
+                return true;
+            }
+            examined++;
+            if (hasNonDefaultBeanExpressionResolver(beans)) {
+                return true;
+            }
+            final String[] names;
+            try {
+                names = definitions.getBeanDefinitionNames();
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (names == null) {
+                return true;
+            }
+            final Set<Object> valueSeen = Collections.newSetFromMap(new IdentityHashMap<>());
+            final Set<Object> embeddedSeen = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (final String beanName : names) {
+                if (beanName == null) {
+                    continue;
+                }
+                final BeanDefinition definition;
+                try {
+                    definition = definitions.getBeanDefinition(beanName);
+                } catch (final RuntimeException | LinkageError exception) {
+                    return true;
+                }
+                if (definition != null
+                    && (definitionValuesUnproved(definition, valueSeen)
+                        || definitionEmbeddedValuesResolveToSpel(beans, definition, embeddedSeen,
+                            definitionClassIsExcluded(definitions, definition)))
+                    && !frameworkPropertyOnlySpelDefinition(beans, definition, type)) {
+                    return true;
+                }
+            }
+            if (applicationBeansHaveSpelValueAnnotations(definitions, beans, type.getClassLoader())) {
+                return true;
+            }
+            current = current instanceof HierarchicalBeanFactory hierarchy
+                ? hierarchy.getParentBeanFactory() : null;
+        }
+        return false;
+    }
+
+    private static boolean applicationBeansHaveSpelValueAnnotations(
+        final BeanDefinitionRegistry definitions,
+        final ConfigurableListableBeanFactory beans,
+        final ClassLoader loader
+    ) {
+        final Set<Class<?>> checkedClasses = Collections.newSetFromMap(new IdentityHashMap<>());
+        final String[] singletonNames;
+        try {
+            singletonNames = beans.getSingletonNames();
+        } catch (final RuntimeException | LinkageError exception) {
+            return true;
+        }
+        if (singletonNames == null) {
+            return true;
+        }
+        for (final String name : singletonNames) {
+            if (name == null) {
+                continue;
+            }
+            final Object singleton;
+            try {
+                singleton = beans.getSingleton(name);
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (singleton == null) {
+                continue;
+            }
+            final Class<?> userClass = org.springframework.util.ClassUtils.getUserClass(
+                AopUtils.getTargetClass(singleton));
+            if (excludedRuntimeOrLibraryClass(userClass) || !checkedClasses.add(userClass)) {
+                continue;
+            }
+            if (loadedClassHasSpelValueAnnotation(beans, userClass)) {
+                return true;
+            }
+        }
+        final List<NamedBeanDefinition> allDefinitions = collectDefinitionsWithNested(definitions);
+        if (allDefinitions == null) {
+            return true;
+        }
+        for (final NamedBeanDefinition entry : allDefinitions) {
+            final ResolvedFactoryDef factoryDef = resolveInheritedFactoryDef(definitions, entry.definition());
+            if (factoryDef == null) {
+                return true;
+            }
+            final String resolvedClass = factoryDef.className();
+            if (classHasSpelValueAnnotation(beans, resolvedClass, factoryDef.beanClass(), loader, checkedClasses)) {
+                return true;
+            }
+            if (presentText(factoryDef.factoryMethodName())
+                && !definitionClassIsExcluded(definitions, entry.definition())) {
+                final Set<String> productClasses = factoryMethodProductReturnClasses(
+                    definitions, beans, factoryDef, loader);
+                if (productClasses == null) {
+                    return true;
+                }
+                for (final String productClass : productClasses) {
+                    if (classHasSpelValueAnnotation(beans, productClass, null, loader, checkedClasses)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean classHasSpelValueAnnotation(
+        final ConfigurableListableBeanFactory beans,
+        final String className,
+        final Class<?> beanClass,
+        final ClassLoader loader,
+        final Set<Class<?>> checkedClasses
+    ) {
+        if (!presentText(className) || excludedRuntimeOrLibraryName(className)
+            || (beanClass != null && checkedClasses.contains(beanClass))) {
+            return false;
+        }
+        try {
+            // Resolve aliases on the injection point itself, without initializing or creating the bean.
+            // The subsequent bytecode checks must see the same class as the owning bean factory.
+            final Class<?> visible = Class.forName(className, false, loader);
+            final Class<?> actual = beanClass != null ? beanClass
+                : Class.forName(className, false, beans.getBeanClassLoader());
+            return actual != visible || (checkedClasses.add(actual) && loadedClassHasSpelValueAnnotation(beans, actual));
+        } catch (final ClassNotFoundException | RuntimeException | LinkageError exception) {
+            return true;
+        }
+    }
+
+    private record NamedBeanDefinition(String beanName, BeanDefinition definition) {
+    }
+
+    private static List<NamedBeanDefinition> collectDefinitionsWithNested(final BeanDefinitionRegistry definitions) {
+        final String[] beanNames;
+        try {
+            beanNames = definitions.getBeanDefinitionNames();
+        } catch (final RuntimeException | LinkageError exception) {
+            return null;
+        }
+        if (beanNames == null) {
+            return null;
+        }
+        final List<NamedBeanDefinition> collected = new ArrayList<>();
+        final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (final String beanName : beanNames) {
+            if (beanName == null) {
+                continue;
+            }
+            final BeanDefinition definition;
+            try {
+                definition = definitions.getBeanDefinition(beanName);
+                if (definition == null) {
+                    continue;
+                }
+                if (!definition.isAbstract()) {
+                    collected.add(new NamedBeanDefinition(beanName, definition));
+                }
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            if (!collectNestedDefinitionsFromDefinition(definition, collected, seen)) {
+                return null;
+            }
+        }
+        return collected;
+    }
+
+    private static boolean collectNestedDefinitionsFromDefinition(
+        final BeanDefinition definition,
+        final List<NamedBeanDefinition> out,
+        final Set<Object> seen
+    ) {
+        if (!seen.add(definition)) {
+            return true;
+        }
+        try {
+            final MutablePropertyValues properties = definition.getPropertyValues();
+            if (properties != null) {
+                for (final PropertyValue property : properties.getPropertyValueList()) {
+                    if (property != null && !collectNestedDefinitionsFromValue(property.getValue(), out, seen)) {
+                        return false;
+                    }
+                }
+            }
+            final ConstructorArgumentValues arguments = definition.getConstructorArgumentValues();
+            if (arguments != null && !arguments.isEmpty()) {
+                final List<ConstructorArgumentValues.ValueHolder> holders =
+                    new ArrayList<>(arguments.getGenericArgumentValues());
+                holders.addAll(arguments.getIndexedArgumentValues().values());
+                for (final ConstructorArgumentValues.ValueHolder holder : holders) {
+                    if (holder != null && !collectNestedDefinitionsFromValue(holder.getValue(), out, seen)) {
+                        return false;
+                    }
+                }
+            }
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean collectNestedDefinitionsFromValue(
+        final Object value,
+        final List<NamedBeanDefinition> out,
+        final Set<Object> seen
+    ) {
+        if (value == null || value instanceof BeanReference || value instanceof String
+            || value instanceof TypedStringValue || value instanceof Expression) {
+            return true;
+        }
+        if (value instanceof BeanDefinition nested) {
+            try {
+                if (!nested.isAbstract()) {
+                    out.add(new NamedBeanDefinition(null, nested));
+                }
+            } catch (final RuntimeException | LinkageError exception) {
+                return false;
+            }
+            return collectNestedDefinitionsFromDefinition(nested, out, seen);
+        }
+        if (value instanceof BeanDefinitionHolder holder) {
+            final BeanDefinition nested = holder.getBeanDefinition();
+            if (nested != null) {
+                try {
+                    if (!nested.isAbstract()) {
+                        out.add(new NamedBeanDefinition(null, nested));
+                    }
+                } catch (final RuntimeException | LinkageError exception) {
+                    return false;
+                }
+                return collectNestedDefinitionsFromDefinition(nested, out, seen);
+            }
+            return true;
+        }
+        if (value instanceof PropertyValue property) {
+            return collectNestedDefinitionsFromValue(property.getValue(), out, seen);
+        }
+        if (value instanceof ConstructorArgumentValues.ValueHolder holder) {
+            return collectNestedDefinitionsFromValue(holder.getValue(), out, seen);
+        }
+        if (value instanceof Map<?, ?> map) {
+            if (!seen.add(map)) {
+                return true;
+            }
+            for (final Map.Entry<?, ?> entry : map.entrySet()) {
+                if (!collectNestedDefinitionsFromValue(entry.getKey(), out, seen)
+                    || !collectNestedDefinitionsFromValue(entry.getValue(), out, seen)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (value instanceof Iterable<?> items) {
+            if (!seen.add(value)) {
+                return true;
+            }
+            for (final Object item : items) {
+                if (!collectNestedDefinitionsFromValue(item, out, seen)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (value.getClass().isArray()) {
+            if (!seen.add(value)) {
+                return true;
+            }
+            final int length = Array.getLength(value);
+            for (int index = 0; index < length; index++) {
+                if (!collectNestedDefinitionsFromValue(Array.get(value, index), out, seen)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static String resolveInheritedBeanClassName(
+        final BeanDefinitionRegistry registry,
+        final BeanDefinition root
+    ) {
+        final Set<String> seenParents = new LinkedHashSet<>();
+        BeanDefinition current = root;
+        for (int depth = 0; depth < 8 && current != null; depth++) {
+            final boolean[] failed = {false};
+            final String localClass = readBeanClassName(current, failed);
+            if (failed[0]) {
+                return null;
+            }
+            if (presentText(localClass)) {
+                return localClass;
+            }
+            final String parentName;
+            try {
+                parentName = current.getParentName();
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            if (!presentText(parentName) || !seenParents.add(parentName)) {
+                return null;
+            }
+            current = registeredDefinition(registry, parentName);
+        }
+        return null;
+    }
+
+    private static boolean loadedClassHasSpelValueAnnotation(
+        final ConfigurableListableBeanFactory beans,
+        final Class<?> start
+    ) {
+        final ArrayDeque<Class<?>> pending = new ArrayDeque<>();
+        final Set<Class<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        pending.add(start);
+        while (!pending.isEmpty()) {
+            final Class<?> current = pending.removeFirst();
+            if (excludedName(current.getName()) || !seen.add(current)) {
+                continue;
+            }
+            if (seen.size() > 32) {
+                return true;
+            }
+            try {
+                for (final java.lang.reflect.Field field : current.getDeclaredFields()) {
+                    if (annotatedElementHasSpelValue(beans, field)) {
+                        return true;
+                    }
+                }
+                for (final java.lang.reflect.Constructor<?> ctor : current.getDeclaredConstructors()) {
+                    if (annotatedElementHasSpelValue(beans, ctor)) {
+                        return true;
+                    }
+                    for (final java.lang.reflect.Parameter param : ctor.getParameters()) {
+                        if (annotatedElementHasSpelValue(beans, param)) {
+                            return true;
+                        }
+                    }
+                }
+                for (final java.lang.reflect.Method method : current.getDeclaredMethods()) {
+                    if (annotatedElementHasSpelValue(beans, method)) {
+                        return true;
+                    }
+                    for (final java.lang.reflect.Parameter param : method.getParameters()) {
+                        if (annotatedElementHasSpelValue(beans, param)) {
+                            return true;
+                        }
+                    }
+                }
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (current.getSuperclass() != null) {
+                pending.add(current.getSuperclass());
+            }
+            Collections.addAll(pending, current.getInterfaces());
+        }
+        return false;
+    }
+
+    private static boolean annotatedElementHasSpelValue(
+        final ConfigurableListableBeanFactory beans,
+        final java.lang.reflect.AnnotatedElement element
+    ) {
+        return MergedAnnotations.from(element).stream(org.springframework.beans.factory.annotation.Value.class)
+            .anyMatch(value -> textContainsDirectOrResolvedSpel(beans, value.getString("value")));
+    }
+
+    private static boolean textContainsDirectOrResolvedSpel(
+        final ConfigurableListableBeanFactory beans,
+        final String raw,
+        final boolean allowUnresolvablePlaceholder
+    ) {
+        if (raw == null) {
+            return false;
+        }
+        if (spelText(raw)) {
+            return true;
+        }
+        if (raw.contains("${")) {
+            final Object envObj = liveSingletonInHierarchy(beans, "environment");
+            if (envObj instanceof org.springframework.core.env.Environment env) {
+                try {
+                    final String envResolved = env.resolvePlaceholders(raw);
+                    if (envResolved != null && spelText(envResolved)) {
+                        return true;
+                    }
+                } catch (final RuntimeException | LinkageError exception) {
+                    return true;
+                }
+            }
+        }
+        // Spring applies embedded value resolvers to literal @Value tokens as well as placeholders.
+        if (raw.contains("${") || (!allowUnresolvablePlaceholder && beans.hasEmbeddedValueResolver())) {
+            try {
+                final String resolved = beans.resolveEmbeddedValue(raw);
+                if (resolved != null && spelText(resolved)) {
+                    return true;
+                }
+            } catch (final IllegalArgumentException unresolvable) {
+                if (!allowUnresolvablePlaceholder) {
+                    return true;
+                }
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean textContainsDirectOrResolvedSpel(
+        final ConfigurableListableBeanFactory beans,
+        final String raw
+    ) {
+        return textContainsDirectOrResolvedSpel(beans, raw, false);
+    }
+
+    private static boolean definitionEmbeddedValuesResolveToSpel(
+        final ConfigurableListableBeanFactory beans,
+        final BeanDefinition definition,
+        final Set<Object> seen,
+        final boolean frameworkDefinition
+    ) {
+        if (!seen.add(definition)) {
+            return false;
+        }
+        try {
+            final MutablePropertyValues properties = definition.getPropertyValues();
+            if (properties != null) {
+                for (final PropertyValue property : properties.getPropertyValueList()) {
+                    if (property != null
+                        && valueResolvesToSpel(beans, property.getValue(), seen, frameworkDefinition)) {
+                        return true;
+                    }
+                }
+            }
+            final ConstructorArgumentValues arguments = definition.getConstructorArgumentValues();
+            if (arguments != null && !arguments.isEmpty()) {
+                final List<ConstructorArgumentValues.ValueHolder> holders =
+                    new ArrayList<>(arguments.getGenericArgumentValues());
+                holders.addAll(arguments.getIndexedArgumentValues().values());
+                for (final ConstructorArgumentValues.ValueHolder holder : holders) {
+                    if (holder != null
+                        && valueResolvesToSpel(beans, holder.getValue(), seen, frameworkDefinition)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (final RuntimeException | LinkageError exception) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean valueResolvesToSpel(
+        final ConfigurableListableBeanFactory beans,
+        final Object value,
+        final Set<Object> seen,
+        final boolean frameworkDefinition
+    ) {
+        if (value == null) {
+            return false;
+        }
+        if (value instanceof BeanReference reference) {
+            return textContainsDirectOrResolvedSpel(beans, reference.getBeanName(), frameworkDefinition);
+        }
+        if (value instanceof Expression) {
+            return true;
+        }
+        if (value instanceof String text) {
+            return textContainsDirectOrResolvedSpel(beans, text, frameworkDefinition);
+        }
+        if (value instanceof TypedStringValue typed) {
+            return textContainsDirectOrResolvedSpel(beans, typed.getValue(), frameworkDefinition);
+        }
+        if (value instanceof PropertyValue property) {
+            return valueResolvesToSpel(beans, property.getValue(), seen, frameworkDefinition);
+        }
+        if (value instanceof ConstructorArgumentValues.ValueHolder holder) {
+            return valueResolvesToSpel(beans, holder.getValue(), seen, frameworkDefinition);
+        }
+        if (value instanceof BeanDefinition nested) {
+            return definitionEmbeddedValuesResolveToSpel(beans, nested, seen, frameworkDefinition);
+        }
+        if (value instanceof BeanDefinitionHolder holder) {
+            return holder.getBeanDefinition() != null
+                && valueResolvesToSpel(beans, holder.getBeanDefinition(), seen, frameworkDefinition);
+        }
+        if (value instanceof Map<?, ?> map) {
+            if (!seen.add(map)) {
+                return false;
+            }
+            for (final Map.Entry<?, ?> entry : map.entrySet()) {
+                if (valueResolvesToSpel(beans, entry.getKey(), seen, frameworkDefinition)
+                    || valueResolvesToSpel(beans, entry.getValue(), seen, frameworkDefinition)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (value instanceof Iterable<?> items) {
+            if (!seen.add(value)) {
+                return false;
+            }
+            for (final Object item : items) {
+                if (valueResolvesToSpel(beans, item, seen, frameworkDefinition)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (value.getClass().isArray()) {
+            if (!seen.add(value)) {
+                return false;
+            }
+            final int length = Array.getLength(value);
+            for (int index = 0; index < length; index++) {
+                if (valueResolvesToSpel(beans, Array.get(value, index), seen, frameworkDefinition)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean frameworkPropertyOnlySpelDefinition(
+        final ConfigurableListableBeanFactory beans,
+        final BeanDefinition definition,
+        final Class<?> type
+    ) {
+        final String beanClass;
+        try {
+            beanClass = definition.getBeanClassName();
+            if (!"org.grails.datastore.gorm.bootstrap.support.InstanceFactoryBean".equals(beanClass)) {
+                return false;
+            }
+            final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            final MutablePropertyValues properties = definition.getPropertyValues();
+            if (properties != null) {
+                for (final PropertyValue property : properties.getPropertyValueList()) {
+                    if (property != null && !valueSpelSafeForFrameworkBean(beans, property.getValue(), type, seen)) {
+                        return false;
+                    }
+                }
+            }
+            final ConstructorArgumentValues arguments = definition.getConstructorArgumentValues();
+            if (arguments != null && !arguments.isEmpty()) {
+                final List<ConstructorArgumentValues.ValueHolder> holders =
+                    new ArrayList<>(arguments.getGenericArgumentValues());
+                holders.addAll(arguments.getIndexedArgumentValues().values());
+                for (final ConstructorArgumentValues.ValueHolder holder : holders) {
+                    if (holder != null && !valueSpelSafeForFrameworkBean(beans, holder.getValue(), type, seen)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+    }
+
+    private static boolean valueSpelSafeForFrameworkBean(
+        final ConfigurableListableBeanFactory beans,
+        final Object value,
+        final Class<?> type,
+        final Set<Object> seen
+    ) {
+        if (value == null) {
+            return true;
+        }
+        if (value instanceof BeanReference reference) {
+            final String refName = reference.getBeanName();
+            return !textContainsDirectOrResolvedSpel(beans, refName, true)
+                || isSimpleFrameworkPropertySpel(beans, refName, type);
+        }
+        if (value instanceof Expression) {
+            return false;
+        }
+        if (value instanceof String text) {
+            return !textContainsDirectOrResolvedSpel(beans, text, true) || isSimpleFrameworkPropertySpel(beans, text, type);
+        }
+        if (value instanceof TypedStringValue typed) {
+            final String text = typed.getValue();
+            return !textContainsDirectOrResolvedSpel(beans, text, true) || isSimpleFrameworkPropertySpel(beans, text, type);
+        }
+        if (value instanceof PropertyValue property) {
+            return valueSpelSafeForFrameworkBean(beans, property.getValue(), type, seen);
+        }
+        if (value instanceof ConstructorArgumentValues.ValueHolder holder) {
+            return valueSpelSafeForFrameworkBean(beans, holder.getValue(), type, seen);
+        }
+        if (value instanceof BeanDefinition || value instanceof BeanDefinitionHolder) {
+            return false;
+        }
+        if (value instanceof Map<?, ?> map) {
+            if (!seen.add(map)) {
+                return true;
+            }
+            for (final Map.Entry<?, ?> entry : map.entrySet()) {
+                if (!valueSpelSafeForFrameworkBean(beans, entry.getKey(), type, seen)
+                    || !valueSpelSafeForFrameworkBean(beans, entry.getValue(), type, seen)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (value instanceof Iterable<?> items) {
+            if (!seen.add(value)) {
+                return true;
+            }
+            for (final Object item : items) {
+                if (!valueSpelSafeForFrameworkBean(beans, item, type, seen)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (value.getClass().isArray()) {
+            if (!seen.add(value)) {
+                return true;
+            }
+            final int length = Array.getLength(value);
+            for (int index = 0; index < length; index++) {
+                if (!valueSpelSafeForFrameworkBean(beans, Array.get(value, index), type, seen)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isSimpleFrameworkPropertySpel(
+        final ConfigurableListableBeanFactory beans,
+        final String text,
+        final Class<?> type
+    ) {
+        if (text == null || !text.startsWith("#{") || !text.endsWith("}") || text.indexOf("#{", 2) >= 0) {
+            return false;
+        }
+        final String body = text.substring(2, text.length() - 1).trim();
+        if (body.isEmpty() || body.contains(type.getSimpleName())) {
+            return false;
+        }
+        // Standard Grails GORM DataSource wiring:
+        // #{dataSourceConnectionSourceFactory.create('<name>', environment).source}
+        if (body.startsWith("dataSourceConnectionSourceFactory.create('")
+            && body.endsWith("', environment).source")) {
+            final String dsName = body.substring(
+                "dataSourceConnectionSourceFactory.create('".length(),
+                body.length() - "', environment).source".length());
+            boolean safeName = !dsName.isEmpty();
+            for (int i = 0; i < dsName.length(); i++) {
+                final char ch = dsName.charAt(i);
+                if (!Character.isLetterOrDigit(ch) && ch != '_' && ch != '-') {
+                    safeName = false;
+                    break;
+                }
+            }
+            if (safeName) {
+                final Object factoryObj = liveSingletonInHierarchy(beans, "dataSourceConnectionSourceFactory");
+                final Object envObj = liveSingletonInHierarchy(beans, "environment");
+                if (factoryObj == null || envObj == null) {
+                    return false;
+                }
+                final String factoryClass = org.springframework.util.ClassUtils.getUserClass(
+                    AopUtils.getTargetClass(factoryObj)).getName();
+                final String envClass = org.springframework.util.ClassUtils.getUserClass(
+                    AopUtils.getTargetClass(envObj)).getName();
+                return factoryClass.startsWith("org.grails.datastore.gorm.jdbc.connections.")
+                    && envObj instanceof org.springframework.core.env.Environment
+                    && excludedName(envClass);
+            }
+        }
+        return false;
+    }
+
+    private static Object liveSingletonInHierarchy(
+        final ConfigurableListableBeanFactory beans,
+        final String beanName
+    ) {
+        Object current = beans;
+        final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int depth = 0; depth < 8 && current instanceof ConfigurableListableBeanFactory factory
+            && seen.add(current); depth++) {
+            try {
+                if (factory.containsSingleton(beanName)) {
+                    final Object singleton = factory.getSingleton(beanName);
+                    if (singleton != null) {
+                        return singleton;
+                    }
+                }
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            current = factory instanceof HierarchicalBeanFactory hierarchy
+                ? hierarchy.getParentBeanFactory() : null;
+        }
+        return null;
+    }
+
+    private static boolean plainJavaProcessorsCapture(
+        final Class<?> type,
+        final Set<String> methodNames,
+        final BeanDefinitionRegistry registry
+    ) {
+        final Map<String, byte[]> processors = new LinkedHashMap<>();
+        final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Object current = registry;
+        int examined = 0;
+        while (current != null) {
+            if (!(current instanceof BeanDefinitionRegistry definitions)
+                || !(current instanceof AbstractBeanFactory factory)
+                || !seen.add(current)
+                || examined >= 8) {
+                return true;
+            }
+            examined++;
+            final List<?> registered;
+            try {
+                registered = factory.getBeanPostProcessors();
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (registered == null) {
+                return true;
+            }
+            for (final Object processor : registered) {
+                if (processor == null) {
+                    return true;
+                }
+                final Class<?> processorType = processor.getClass();
+                if (excludedName(processorType.getName())) {
+                    continue;
+                }
+                final byte[] bytes = currentBytes(processorType);
+                if (bytes == null) {
+                    return true;
+                }
+                processors.putIfAbsent(processorType.getName().replace('.', '/'), bytes);
+            }
+            final String[] beanNames;
+            try {
+                beanNames = definitions.getBeanDefinitionNames();
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (beanNames == null) {
+                return true;
+            }
+            for (final String beanName : beanNames) {
+                if (beanName == null) {
+                    continue;
+                }
+                final BeanDefinition definition;
+                try {
+                    definition = definitions.getBeanDefinition(beanName);
+                    if (definition == null || definition.isAbstract()) {
+                        continue;
+                    }
+                } catch (final RuntimeException | LinkageError exception) {
+                    return true;
+                }
+                if (alreadyInstantiatedExcludedNonProcessor(factory, beanName, definition)) {
+                    continue;
+                }
+                if (definitionClassIsExcluded(definitions, definition)) {
+                    continue;
+                }
+                if (!addDefinedProcessor(definitions, definition, type.getClassLoader(), processors)) {
+                    return true;
+                }
+            }
+            current = current instanceof HierarchicalBeanFactory hierarchy
+                ? hierarchy.getParentBeanFactory() : null;
+        }
+        for (final Map.Entry<String, byte[]> processor : processors.entrySet()) {
+            if (excludedName(processor.getKey().replace('/', '.'))) {
+                continue;
+            }
+            for (final String methodName : methodNames) {
+                if (!processorMethodsProveAbsent(processor.getValue(), methodName, type, registry)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean alreadyInstantiatedExcludedNonProcessor(
+        final AbstractBeanFactory factory,
+        final String beanName,
+        final BeanDefinition definition
+    ) {
+        try {
+            if (!definition.isSingleton() || presentText(definition.getParentName())
+                || !factory.containsSingleton(beanName)) {
+                return false;
+            }
+            final Object singleton = factory.getSingleton(beanName);
+            if (singleton == null || singleton instanceof org.springframework.beans.factory.config.BeanPostProcessor) {
+                return false;
+            }
+            if (singleton instanceof FactoryBean<?>) {
+                final Class<?> fbClass = AopUtils.getTargetClass(singleton);
+                return excludedName(fbClass.getName());
+            }
+            return true;
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+    }
+
+    private static boolean definitionClassIsExcluded(
+        final BeanDefinitionRegistry registry,
+        final BeanDefinition root
+    ) {
+        final String[] className = {null};
+        final String[] declared = {null};
+        final Object[] supplier = {null};
+        if (readDefinedType(registry, root, ControllerRefreshEvidence.class.getClassLoader(),
+            className, declared, supplier)) {
+            if (supplier[0] != null) {
+                return excludedName(supplier[0].getClass().getName())
+                    && presentText(className[0]) && excludedName(className[0]);
+            }
+            if (presentText(declared[0]) && !UNRESOLVED.equals(declared[0]) && excludedName(declared[0])) {
+                return true;
+            }
+            if (presentText(className[0]) && !UNRESOLVED.equals(className[0]) && excludedName(className[0])) {
+                return true;
+            }
+        }
+        try {
+            if (presentText(root.getFactoryMethodName())) {
+                final String factoryBean = root.getFactoryBeanName();
+                if (presentText(factoryBean)) {
+                    final String owner = owningClassName(registry, factoryBean);
+                    if (presentText(owner) && excludedName(owner)) {
+                        return true;
+                    }
+                }
+                final String beanClass = root.getBeanClassName();
+                if (presentText(beanClass) && excludedName(beanClass)) {
+                    return true;
+                }
+            }
+        } catch (final RuntimeException | LinkageError ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean plainJavaApplicationFactoriesCapture(
+        final Class<?> type,
+        final BeanDefinitionRegistry registry
+    ) {
+        final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Object current = registry;
+        int examined = 0;
+        while (current != null) {
+            if (!(current instanceof BeanDefinitionRegistry definitions)
+                || !(current instanceof ConfigurableListableBeanFactory beans)
+                || !seen.add(current)
+                || examined >= 8) {
+                return true;
+            }
+            examined++;
+            final List<NamedBeanDefinition> allDefinitions = collectDefinitionsWithNested(definitions);
+            if (allDefinitions == null) {
+                return true;
+            }
+            for (final NamedBeanDefinition entry : allDefinitions) {
+                final String beanName = entry.beanName();
+                final BeanDefinition definition = entry.definition();
+                final ResolvedFactoryDef resolved = resolveInheritedFactoryDef(definitions, definition);
+                if (resolved == null) {
+                    return true;
+                }
+                if (resolved.instanceSupplier() != null) {
+                    if (!excludedName(resolved.instanceSupplier().getClass().getName())) {
+                        return true;
+                    }
+                }
+                final String factoryMethod = resolved.factoryMethodName();
+                if (presentText(factoryMethod)) {
+                    final String factoryBean = resolved.factoryBeanName();
+                    final String beanClass = resolved.className();
+                    final Set<String> owners = new LinkedHashSet<>();
+                    if (presentText(factoryBean)) {
+                        final String declaredOwner = owningClassName(definitions, factoryBean);
+                        if (presentText(declaredOwner)) {
+                            owners.add(declaredOwner);
+                        }
+                        final String runtimeOwner = liveFactoryOwnerClassName(beans, factoryBean);
+                        if (presentText(runtimeOwner)) {
+                            owners.add(runtimeOwner);
+                        }
+                    }
+                    if (presentText(beanClass)) {
+                        owners.add(beanClass);
+                    }
+                    if (owners.isEmpty()) {
+                        return true;
+                    }
+                    for (final String owner : owners) {
+                        if (excludedName(owner)) {
+                            continue;
+                        }
+                        final byte[] bytes = classFileBytes(type.getClassLoader(), owner);
+                        if (bytes == null) {
+                            return true;
+                        }
+                        if (factoryMethodDeclaredOnlyInExcludedHierarchy(bytes, factoryMethod, type.getClassLoader())) {
+                            continue;
+                        }
+                        if (!factoryMethodBytecodeProvesNoTargetTouch(
+                            bytes, factoryMethod, type, type.getClassLoader())) {
+                            return true;
+                        }
+                    }
+                }
+                final boolean liveSingleton = beanName != null && beans.containsSingleton(beanName);
+                if (!liveSingleton && presentText(resolved.className())
+                    && classHierarchyIsSpringInvokingBean(resolved.className(), type.getClassLoader())) {
+                    return true;
+                }
+                if (presentText(resolved.className()) && !excludedName(resolved.className())
+                    && classHierarchyImplementsFactoryBean(resolved.className(), type.getClassLoader())) {
+                    final byte[] fbBytes = classFileBytes(type.getClassLoader(), resolved.className());
+                    if (fbBytes == null || !factoryMethodBytecodeProvesNoTargetTouch(
+                        fbBytes, "getObject", type, type.getClassLoader())) {
+                        return true;
+                    }
+                }
+            }
+            final String[] singletonNames;
+            try {
+                singletonNames = beans.getSingletonNames();
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (singletonNames == null) {
+                return true;
+            }
+            for (final String singletonName : singletonNames) {
+                if (singletonName == null) {
+                    continue;
+                }
+                final Object singleton;
+                try {
+                    singleton = beans.getSingleton(singletonName);
+                } catch (final RuntimeException | LinkageError exception) {
+                    return true;
+                }
+                if (isSpringDynamicInvokingBeanInstance(singleton)) {
+                    if (!datastoreServiceFactoryBeanProvenUnrelated(
+                        singleton, AopUtils.getTargetClass(singleton), type)) {
+                        return true;
+                    }
+                    continue;
+                }
+                if (!(singleton instanceof FactoryBean<?>)) {
+                    continue;
+                }
+                final Class<?> fbClass = org.springframework.util.ClassUtils.getUserClass(
+                    AopUtils.getTargetClass(singleton));
+                if (excludedName(fbClass.getName())) {
+                    continue;
+                }
+                final byte[] fbBytes = currentBytes(fbClass);
+                if (fbBytes == null || !factoryMethodBytecodeProvesNoTargetTouch(
+                    fbBytes, "getObject", type, type.getClassLoader())) {
+                    return true;
+                }
+            }
+            current = current instanceof HierarchicalBeanFactory hierarchy
+                ? hierarchy.getParentBeanFactory() : null;
+        }
+        return false;
+    }
+
+    private static boolean plainJavaOtherApplicationBeansMayCapture(
+        final Class<?> type,
+        final BeanDefinitionRegistry registry
+    ) {
+        final String targetInternal = type.getName().replace('.', '/');
+        final ClassLoader loader = type.getClassLoader();
+        final Set<Object> seenRegistries = Collections.newSetFromMap(new IdentityHashMap<>());
+        final Map<String, Set<String>> configuredInitMethods = new LinkedHashMap<>();
+        final Map<String, Class<?>> loadedBeans = new LinkedHashMap<>();
+        Object current = registry;
+        int examined = 0;
+        while (current != null) {
+            if (!(current instanceof BeanDefinitionRegistry definitions)
+                || !(current instanceof ConfigurableListableBeanFactory beans)
+                || !seenRegistries.add(current)
+                || examined >= 8) {
+                return true;
+            }
+            examined++;
+            final String[] singletonNames;
+            try {
+                singletonNames = beans.getSingletonNames();
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (singletonNames == null) {
+                return true;
+            }
+            for (final String name : singletonNames) {
+                if (name == null) {
+                    continue;
+                }
+                final Object singleton;
+                try {
+                    singleton = beans.getSingleton(name);
+                } catch (final RuntimeException | LinkageError exception) {
+                    return true;
+                }
+                if (singleton == null || isSpringDynamicInvokingBeanInstance(singleton)) {
+                    continue;
+                }
+                final Class<?> userClass = org.springframework.util.ClassUtils.getUserClass(
+                    AopUtils.getTargetClass(singleton));
+                if (userClass == type || excludedRuntimeOrLibraryClass(userClass)) {
+                    continue;
+                }
+                final Class<?> previous = loadedBeans.putIfAbsent(userClass.getName(), userClass);
+                if (previous != null && previous != userClass) {
+                    return true;
+                }
+                configuredInitMethods.computeIfAbsent(userClass.getName(), ignored -> new LinkedHashSet<>());
+            }
+            final List<NamedBeanDefinition> allDefinitions = collectDefinitionsWithNested(definitions);
+            if (allDefinitions == null) {
+                return true;
+            }
+            for (final NamedBeanDefinition entry : allDefinitions) {
+                final String beanName = entry.beanName();
+                final BeanDefinition definition = entry.definition();
+                final ResolvedFactoryDef factoryDef = resolveInheritedFactoryDef(definitions, definition);
+                if (factoryDef == null) {
+                    return true;
+                }
+                final Set<String> initMethods = resolveInheritedInitMethodNames(definitions, definition);
+                if (initMethods == null) {
+                    return true;
+                }
+                final boolean isFactoryMethodDef = presentText(factoryDef.factoryMethodName());
+                final boolean liveSingleton = beanName != null && beans.containsSingleton(beanName);
+                if (liveSingleton) {
+                    if (!initMethods.isEmpty()) {
+                        final Object live;
+                        try {
+                            live = beans.getSingleton(beanName);
+                        } catch (final RuntimeException | LinkageError exception) {
+                            return true;
+                        }
+                        if (live != null && !isSpringDynamicInvokingBeanInstance(live)) {
+                            final Class<?> liveClass = org.springframework.util.ClassUtils.getUserClass(
+                                AopUtils.getTargetClass(live));
+                            if (liveClass != type && !excludedRuntimeOrLibraryClass(liveClass)) {
+                                loadedBeans.putIfAbsent(liveClass.getName(), liveClass);
+                                configuredInitMethods
+                                    .computeIfAbsent(liveClass.getName(), ignored -> new LinkedHashSet<>())
+                                    .addAll(initMethods);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (isFactoryMethodDef) {
+                    if (!definitionClassIsExcluded(definitions, definition)) {
+                        if (!initMethods.isEmpty()) {
+                            return true;
+                        }
+                        final Set<String> productClasses = factoryMethodProductReturnClasses(
+                            definitions, beans, factoryDef, loader);
+                        if (productClasses == null) {
+                            return true;
+                        }
+                        for (final String productClass : productClasses) {
+                            if (!type.getName().equals(productClass)
+                                && !excludedRuntimeOrLibraryName(productClass)) {
+                                configuredInitMethods.computeIfAbsent(
+                                    productClass, ignored -> new LinkedHashSet<>());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                final String resolvedClass = factoryDef.className();
+                if (!presentText(resolvedClass)) {
+                    if (!initMethods.isEmpty() || !definitionClassIsExcluded(definitions, definition)) {
+                        return true;
+                    }
+                    continue;
+                }
+                if (type.getName().equals(resolvedClass) || excludedRuntimeOrLibraryName(resolvedClass)) {
+                    continue;
+                }
+                if (classHierarchyIsSpringInvokingBean(resolvedClass, loader)) {
+                    continue;
+                }
+                configuredInitMethods
+                    .computeIfAbsent(resolvedClass, ignored -> new LinkedHashSet<>())
+                    .addAll(initMethods);
+            }
+            current = current instanceof HierarchicalBeanFactory hierarchy
+                ? hierarchy.getParentBeanFactory() : null;
+        }
+        for (final Map.Entry<String, Set<String>> entry : configuredInitMethods.entrySet()) {
+            final String beanClassName = entry.getKey();
+            final Class<?> loaded = loadedBeans.get(beanClassName);
+            if (!otherApplicationBeanProvesNoTargetCapture(
+                beanClassName, loaded, entry.getValue(), targetInternal, loader)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Set<String> factoryMethodProductReturnClasses(
+        final BeanDefinitionRegistry definitions,
+        final ConfigurableListableBeanFactory beans,
+        final ResolvedFactoryDef factoryDef,
+        final ClassLoader loader
+    ) {
+        final String factoryMethod = factoryDef.factoryMethodName();
+        final Set<String> owners = new LinkedHashSet<>();
+        if (presentText(factoryDef.factoryBeanName())) {
+            final String declaredOwner = owningClassName(definitions, factoryDef.factoryBeanName());
+            if (presentText(declaredOwner)) {
+                owners.add(declaredOwner);
+            }
+            final String runtimeOwner = liveFactoryOwnerClassName(beans, factoryDef.factoryBeanName());
+            if (presentText(runtimeOwner)) {
+                owners.add(runtimeOwner);
+            }
+        }
+        if (presentText(factoryDef.className())) {
+            owners.add(factoryDef.className());
+        }
+        if (owners.isEmpty()) {
+            return null;
+        }
+        final Set<String> returnClasses = new LinkedHashSet<>();
+        for (final String owner : owners) {
+            if (excludedName(owner)) {
+                continue;
+            }
+            final byte[] bytes = classFileBytes(loader, owner);
+            if (bytes == null) {
+                return null;
+            }
+            if (factoryMethodDeclaredOnlyInExcludedHierarchy(bytes, factoryMethod, loader)) {
+                continue;
+            }
+            final boolean[] found = {false};
+            final boolean[] unresolvable = {false};
+            final Set<String> candidateClasses = new LinkedHashSet<>();
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public MethodVisitor visitMethod(
+                        final int access, final String name, final String descriptor,
+                        final String signature, final String[] exceptions
+                    ) {
+                        if (!factoryMethod.equals(name)
+                            || (access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) != 0) {
+                            return null;
+                        }
+                        found[0] = true;
+                        final String ret = objectReturnName(descriptor);
+                        if (!presentText(ret) || "java.lang.Object".equals(ret)) {
+                            unresolvable[0] = true;
+                            return null;
+                        }
+                        candidateClasses.add(ret);
+                        return new MethodVisitor(Opcodes.ASM9) {
+                            @Override
+                            public void visitTypeInsn(final int opcode, final String constructedType) {
+                                if (opcode == Opcodes.NEW && presentText(constructedType)) {
+                                    candidateClasses.add(constructedType.replace('/', '.'));
+                                }
+                            }
+                        };
+                    }
+                }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            if (!found[0] || unresolvable[0]) {
+                return null;
+            }
+            for (final String candidate : candidateClasses) {
+                if (!isConcreteClassName(candidate, loader)) {
+                    return null;
+                }
+                returnClasses.add(candidate);
+            }
+        }
+        return returnClasses;
+    }
+
+    private static boolean isConcreteClassName(final String binaryName, final ClassLoader loader) {
+        if (!presentText(binaryName) || binaryName.startsWith("[") || "java.lang.Object".equals(binaryName)) {
+            return false;
+        }
+        final byte[] bytes = classBytesOrPlatform(loader, binaryName.replace('.', '/'));
+        if (bytes == null) {
+            return false;
+        }
+        final boolean[] concrete = {false};
+        try {
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version, final int access, final String name,
+                    final String signature, final String superName, final String[] interfaces
+                ) {
+                    concrete[0] = (access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT)) == 0;
+                }
+            }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+        return concrete[0];
+    }
+
+    private static Set<String> resolveInheritedInitMethodNames(
+        final BeanDefinitionRegistry registry,
+        final BeanDefinition root
+    ) {
+        final Set<String> methods = new LinkedHashSet<>();
+        final Set<String> seenParents = new LinkedHashSet<>();
+        BeanDefinition current = root;
+        for (int depth = 0; depth < 8 && current != null; depth++) {
+            final String[] read = lifecycleMethodNames(current, true);
+            if (read == UNREADABLE_METHOD_NAMES) {
+                return null;
+            }
+            if (read != null) {
+                for (final String name : read) {
+                    if (presentText(name)) {
+                        // Spring accepts a fully qualified declaring class before the init method name.
+                        methods.add(name.substring(name.lastIndexOf('.') + 1));
+                    }
+                }
+            }
+            final String parentName;
+            try {
+                parentName = current.getParentName();
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            if (!presentText(parentName)) {
+                return methods;
+            }
+            if (!seenParents.add(parentName)) {
+                return null;
+            }
+            current = registeredDefinition(registry, parentName);
+        }
+        return null;
+    }
+
+    private static boolean otherApplicationBeanProvesNoTargetCapture(
+        final String startClassName,
+        final Class<?> loadedClass,
+        final Set<String> configuredInitMethods,
+        final String targetInternal,
+        final ClassLoader loader
+    ) {
+        final ArrayDeque<Class<?>> pending = new ArrayDeque<>();
+        final Set<Class<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        try {
+            pending.add(loadedClass != null ? loadedClass : Class.forName(startClassName, false, loader));
+            while (!pending.isEmpty()) {
+                final Class<?> current = pending.removeFirst();
+                if (excludedRuntimeOrLibraryClass(current) || !seen.add(current)) {
+                    continue;
+                }
+                if (seen.size() > 32 || !declaredCallbacksProveNoTargetCapture(
+                    current, configuredInitMethods, targetInternal)) {
+                    return false;
+                }
+                if (current.getSuperclass() != null) {
+                    pending.add(current.getSuperclass());
+                }
+                Collections.addAll(pending, current.getInterfaces());
+            }
+            return true;
+        } catch (final ClassNotFoundException | RuntimeException | LinkageError exception) {
+            return false;
+        }
+    }
+
+    private static boolean declaredCallbacksProveNoTargetCapture(
+        final Class<?> current,
+        final Set<String> configuredInitMethods,
+        final String targetInternal
+    ) {
+        final byte[] bytes = currentBytes(current);
+        if (bytes == null) {
+            return false;
+        }
+        final ClassReader reader = new ClassReader(bytes);
+        final String owner = Type.getInternalName(current);
+        if (!owner.equals(reader.getClassName())) {
+            return false;
+        }
+        final Set<String> lifecycleAnnotated = new LinkedHashSet<>();
+        for (final java.lang.reflect.Method method : current.getDeclaredMethods()) {
+            if (hasSpringInjectionOrLifecycleAnnotation(method)) {
+                lifecycleAnnotated.add(method.getName() + "\0" + Type.getMethodDescriptor(method));
+            }
+        }
+        final boolean[] unsafe = {false};
+        reader.accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public MethodVisitor visitMethod(
+                final int access, final String name, final String descriptor,
+                final String signature, final String[] exceptions
+            ) {
+                if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) != 0) {
+                    return null;
+                }
+                if ("<clinit>".equals(name)) {
+                    return new ClinitTargetTouchScanner(targetInternal, unsafe);
+                }
+                final boolean mustCheck = "<init>".equals(name)
+                    || isSingleArgInstanceSetter(access, name, descriptor)
+                    || isSpringInitializationCallback(access, name, descriptor)
+                    || configuredInitMethods.contains(name)
+                    || lifecycleAnnotated.contains(name + "\0" + descriptor);
+                return new OtherBeanMethodScanner(owner, reader.getSuperName(), targetInternal,
+                    current.getClassLoader(), mustCheck, unsafe);
+            }
+        }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return !unsafe[0];
+    }
+
+    private static boolean hasSpringInjectionOrLifecycleAnnotation(final java.lang.reflect.Method method) {
+        final MergedAnnotations annotations =
+            MergedAnnotations.from(method, MergedAnnotations.SearchStrategy.TYPE_HIERARCHY);
+        return OtherBeanMethodScanner.LIFECYCLE_ANNOTATIONS.stream().anyMatch(annotations::isPresent);
+    }
+
+    private static boolean isSingleArgInstanceSetter(
+        final int access,
+        final String name,
+        final String descriptor
+    ) {
+        if ((access & Opcodes.ACC_STATIC) != 0 || name == null || descriptor == null
+            || name.length() <= 3 || !name.startsWith("set")) {
+            return false;
+        }
+        return Type.getArgumentTypes(descriptor).length == 1;
+    }
+
+    private static boolean isSpringInitializationCallback(
+        final int access,
+        final String name,
+        final String descriptor
+    ) {
+        if ((access & Opcodes.ACC_STATIC) != 0 || name == null || descriptor == null) {
+            return false;
+        }
+        return ("afterPropertiesSet".equals(name) && "()V".equals(descriptor))
+            || ("afterSingletonsInstantiated".equals(name) && "()V".equals(descriptor))
+            || "onApplicationEvent".equals(name)
+            || ("run".equals(name) && ("([Ljava/lang/String;)V".equals(descriptor)
+                || "(Lorg/springframework/boot/ApplicationArguments;)V".equals(descriptor)))
+            || ("start".equals(name) && "()V".equals(descriptor))
+            || ("onRefresh".equals(name) && "()V".equals(descriptor))
+            || ("()Z".equals(descriptor) && ("isAutoStartup".equals(name) || "isRunning".equals(name)
+                || "isEagerInit".equals(name) || "isSingleton".equals(name) || "isPrototype".equals(name)))
+            || ("()I".equals(descriptor) && ("getPhase".equals(name) || "getOrder".equals(name)))
+            || ("getObjectType".equals(name) && "()Ljava/lang/Class;".equals(descriptor))
+            || "postProcessBeanDefinitionRegistry".equals(name)
+            || "postProcessBeanFactory".equals(name)
+            || "supportsEventType".equals(name)
+            || "supportsSourceType".equals(name)
+            || "setApplicationContext".equals(name)
+            || "setBeanFactory".equals(name)
+            || "setEnvironment".equals(name)
+            || "setResourceLoader".equals(name);
+    }
+
+    private static final class ClinitTargetTouchScanner extends MethodVisitor {
+        private final String targetInternal;
+        private final boolean[] unsafe;
+
+        private ClinitTargetTouchScanner(final String targetInternal, final boolean[] unsafe) {
+            super(Opcodes.ASM9);
+            this.targetInternal = targetInternal;
+            this.unsafe = unsafe;
+        }
+
+        @Override
+        public void visitFieldInsn(final int opcode, final String owner, final String name, final String desc) {
+            if (targetInternal.equals(owner) || (desc != null && desc.contains("L" + targetInternal + ";"))) {
+                unsafe[0] = true;
+            }
+        }
+
+        @Override
+        public void visitTypeInsn(final int opcode, final String type) {
+            if (targetInternal.equals(type)) {
+                unsafe[0] = true;
+            }
+        }
+
+        @Override
+        public void visitMethodInsn(
+            final int opcode, final String owner, final String name, final String desc, final boolean isInterface
+        ) {
+            if (targetInternal.equals(owner) || (desc != null && desc.contains("L" + targetInternal + ";"))
+                || "java/lang/reflect/Method".equals(owner)
+                || "java/lang/invoke/MethodHandle".equals(owner)
+                || ("org/springframework/context/ApplicationContext".equals(owner) && "getBean".equals(name))
+                || ("org/springframework/beans/factory/BeanFactory".equals(owner) && "getBean".equals(name))) {
+                unsafe[0] = true;
+            }
+        }
+
+        @Override
+        public void visitLdcInsn(final Object value) {
+            if (value instanceof Type type && targetInternal.equals(type.getInternalName())) {
+                unsafe[0] = true;
+            }
+        }
+    }
+
+    private static final class OtherBeanMethodScanner extends MethodVisitor {
+        private static final Set<String> LIFECYCLE_ANNOTATIONS = Set.of(
+            "jakarta.annotation.PostConstruct",
+            "javax.annotation.PostConstruct",
+            "org.springframework.beans.factory.annotation.Autowired",
+            "org.springframework.beans.factory.annotation.Value",
+            "org.springframework.beans.factory.annotation.Lookup",
+            "jakarta.inject.Inject",
+            "javax.inject.Inject",
+            "jakarta.annotation.Resource",
+            "javax.annotation.Resource",
+            "jakarta.ejb.EJB",
+            "javax.ejb.EJB",
+            "jakarta.persistence.PersistenceContext",
+            "javax.persistence.PersistenceContext",
+            "jakarta.persistence.PersistenceUnit",
+            "javax.persistence.PersistenceUnit",
+            "org.springframework.context.event.EventListener",
+            "org.springframework.scheduling.annotation.Scheduled",
+            "org.springframework.scheduling.annotation.Schedules",
+            "org.springframework.scheduling.annotation.Async"
+        );
+        private static final Set<String> SAFE_EMPTY_CONSTRUCTORS = Set.of(
+            "java/lang/Object",
+            "java/util/ArrayList",
+            "java/util/HashMap",
+            "java/util/LinkedHashMap",
+            "java/util/HashSet",
+            "java/util/LinkedHashSet",
+            "java/util/concurrent/ConcurrentHashMap",
+            "java/util/concurrent/CopyOnWriteArrayList",
+            "java/util/concurrent/atomic/AtomicBoolean",
+            "java/util/concurrent/atomic/AtomicInteger",
+            "java/util/concurrent/atomic/AtomicLong",
+            "java/util/concurrent/atomic/AtomicReference"
+        );
+
+        private final String ownerInternal;
+        private final String superInternal;
+        private final String targetInternal;
+        private final ClassLoader loader;
+        private boolean mustCheck;
+        private final List<Runnable> delayedChecks = new ArrayList<>();
+        private final boolean[] unsafe;
+        private boolean methodUnsafe;
+        private boolean hasCode;
+        private Type lastLdcType;
+
+        private OtherBeanMethodScanner(
+            final String ownerInternal,
+            final String superInternal,
+            final String targetInternal,
+            final ClassLoader loader,
+            final boolean mustCheck,
+            final boolean[] unsafe
+        ) {
+            super(Opcodes.ASM9);
+            this.ownerInternal = ownerInternal;
+            this.superInternal = superInternal;
+            this.targetInternal = targetInternal;
+            this.loader = loader;
+            this.mustCheck = mustCheck;
+            this.unsafe = unsafe;
+        }
+
+        @Override
+        public AnnotationVisitor visitAnnotation(final String desc, final boolean visible) {
+            if (desc != null && desc.startsWith("L") && desc.endsWith(";")) {
+                final String binaryName = Type.getType(desc).getClassName();
+                if (LIFECYCLE_ANNOTATIONS.contains(binaryName) || !excludedName(binaryName)) {
+                    // Also check custom annotations whose composition cannot be proved from the descriptor.
+                    mustCheck = true;
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void visitCode() {
+            hasCode = true;
+        }
+
+        @Override
+        public void visitInsn(final int opcode) {
+            lastLdcType = null;
+            switch (opcode) {
+                case Opcodes.NOP, Opcodes.ACONST_NULL, Opcodes.ICONST_M1, Opcodes.ICONST_0, Opcodes.ICONST_1,
+                    Opcodes.ICONST_2, Opcodes.ICONST_3, Opcodes.ICONST_4, Opcodes.ICONST_5, Opcodes.LCONST_0,
+                    Opcodes.LCONST_1, Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2, Opcodes.DCONST_0,
+                    Opcodes.DCONST_1, Opcodes.POP, Opcodes.POP2, Opcodes.DUP, Opcodes.DUP_X1, Opcodes.DUP_X2,
+                    Opcodes.DUP2, Opcodes.SWAP, Opcodes.RETURN, Opcodes.IRETURN, Opcodes.ARETURN -> { }
+                default -> methodUnsafe = true;
+            }
+        }
+
+        @Override
+        public void visitIntInsn(final int opcode, final int operand) {
+            lastLdcType = null;
+            if (opcode != Opcodes.BIPUSH && opcode != Opcodes.SIPUSH) {
+                methodUnsafe = true;
+            }
+        }
+
+        @Override
+        public void visitVarInsn(final int opcode, final int varIndex) {
+            lastLdcType = null;
+            if (opcode != Opcodes.ALOAD && opcode != Opcodes.ASTORE
+                && opcode != Opcodes.ILOAD && opcode != Opcodes.ISTORE
+                && opcode != Opcodes.LLOAD && opcode != Opcodes.LSTORE
+                && opcode != Opcodes.FLOAD && opcode != Opcodes.FSTORE
+                && opcode != Opcodes.DLOAD && opcode != Opcodes.DSTORE) {
+                methodUnsafe = true;
+            }
+        }
+
+        @Override
+        public void visitTypeInsn(final int opcode, final String type) {
+            lastLdcType = null;
+            if (opcode == Opcodes.CHECKCAST) {
+                return;
+            }
+            if (opcode == Opcodes.NEW && type != null && !targetInternal.equals(type)) {
+                return;
+            }
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitFieldInsn(final int opcode, final String owner, final String name, final String desc) {
+            lastLdcType = null;
+            if (opcode == Opcodes.PUTFIELD && ownerInternal.equals(owner)) {
+                return;
+            }
+            if (opcode == Opcodes.GETFIELD && ownerInternal.equals(owner)
+                && (primitiveDescriptor(desc)
+                    || "Lorg/springframework/context/ApplicationContext;".equals(desc)
+                    || "Lorg/springframework/beans/factory/BeanFactory;".equals(desc))) {
+                return;
+            }
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitMethodInsn(
+            final int opcode, final String owner, final String name, final String desc, final boolean isInterface
+        ) {
+            final Type prevType = lastLdcType;
+            lastLdcType = null;
+            if (owner == null || name == null || desc == null || targetInternal.equals(owner)) {
+                methodUnsafe = true;
+                return;
+            }
+            if (opcode == Opcodes.INVOKESPECIAL && "<init>".equals(name)) {
+                if ("()V".equals(desc)
+                    && (SAFE_EMPTY_CONSTRUCTORS.contains(owner)
+                        || (owner.equals(superInternal) && excludedName(owner.replace('/', '.'))))) {
+                    return;
+                }
+                if (owner.startsWith(ownerInternal + "$")) {
+                    delayedChecks.add(() -> {
+                        if (!trivialClosureInnerConstructor(owner, desc, loader)) {
+                            unsafe[0] = true;
+                        }
+                    });
+                    return;
+                }
+                methodUnsafe = true;
+                return;
+            }
+            if (opcode == Opcodes.INVOKESTATIC) {
+                if (("java/util/Objects".equals(owner) && "requireNonNull".equals(name))
+                    || (ownerInternal.equals(owner) && "$getCallSiteArray".equals(name))
+                    || ("org/codehaus/groovy/runtime/ScriptBytecodeAdapter".equals(owner)
+                        && "initMetaClass".equals(name))
+                    || (("java/util/List".equals(owner) || "java/util/Set".equals(owner)
+                        || "java/util/Map".equals(owner)) && "of".equals(name))) {
+                    return;
+                }
+                methodUnsafe = true;
+                return;
+            }
+            if (opcode == Opcodes.INVOKEVIRTUAL) {
+                if (ownerInternal.equals(owner) && "$getStaticMetaClass".equals(name)
+                    && "()Lgroovy/lang/MetaClass;".equals(desc)) {
+                    return;
+                }
+                methodUnsafe = true;
+                return;
+            }
+            if (opcode == Opcodes.INVOKEINTERFACE) {
+                if (("org/springframework/context/ApplicationContext".equals(owner)
+                        || "org/springframework/beans/factory/BeanFactory".equals(owner))
+                    && "getBean".equals(name)
+                    && ("(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;".equals(desc)
+                        || "(Ljava/lang/Class;)Ljava/lang/Object;".equals(desc))
+                    && prevType != null
+                    && prevType.getSort() == Type.OBJECT
+                    && excludedName(prevType.getClassName())) {
+                    return;
+                }
+                methodUnsafe = true;
+                return;
+            }
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitInvokeDynamicInsn(
+            final String name, final String desc, final Handle bsm, final Object... args
+        ) {
+            lastLdcType = null;
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitJumpInsn(final int opcode, final Label label) {
+            lastLdcType = null;
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitIincInsn(final int varIndex, final int increment) {
+            lastLdcType = null;
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitTableSwitchInsn(final int min, final int max, final Label dflt, final Label... labels) {
+            lastLdcType = null;
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitLookupSwitchInsn(final Label dflt, final int[] keys, final Label[] labels) {
+            lastLdcType = null;
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitMultiANewArrayInsn(final String descriptor, final int numDimensions) {
+            lastLdcType = null;
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitTryCatchBlock(final Label start, final Label end, final Label handler, final String type) {
+            methodUnsafe = true;
+        }
+
+        @Override
+        public void visitLdcInsn(final Object value) {
+            if (value instanceof Type type) {
+                if (targetInternal.equals(type.getInternalName())) {
+                    methodUnsafe = true;
+                }
+                lastLdcType = type;
+                return;
+            }
+            lastLdcType = null;
+            if (!(value instanceof String || value instanceof Integer || value instanceof Long
+                || value instanceof Float || value instanceof Double)) {
+                methodUnsafe = true;
+            }
+        }
+
+        @Override
+        public void visitEnd() {
+            if (mustCheck) {
+                if (methodUnsafe || !hasCode) {
+                    unsafe[0] = true;
+                } else {
+                    for (final Runnable check : delayedChecks) {
+                        check.run();
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean trivialClosureInnerConstructor(
+        final String innerInternal,
+        final String constructorDescriptor,
+        final ClassLoader loader
+    ) {
+        final byte[] bytes = classFileBytes(loader, innerInternal.replace('/', '.'));
+        if (bytes == null) {
+            return false;
+        }
+        final boolean[] isClosure = {false};
+        final boolean[] found = {false};
+        final boolean[] unsafe = {false};
+        try {
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version, final int access, final String name,
+                    final String signature, final String superName, final String[] interfaces
+                ) {
+                    isClosure[0] = "groovy/lang/Closure".equals(superName);
+                }
+
+                @Override
+                public MethodVisitor visitMethod(
+                    final int access, final String name, final String descriptor,
+                    final String signature, final String[] exceptions
+                ) {
+                    if (!"<init>".equals(name) || !constructorDescriptor.equals(descriptor)) {
+                        return null;
+                    }
+                    found[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9) {
+                        @Override
+                        public void visitInsn(final int opcode) {
+                            if (opcode != Opcodes.NOP && opcode != Opcodes.RETURN) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitVarInsn(final int opcode, final int varIndex) {
+                            if (opcode != Opcodes.ALOAD) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitFieldInsn(
+                            final int opcode, final String owner, final String fName, final String fDesc
+                        ) {
+                            if (opcode != Opcodes.PUTFIELD || !innerInternal.equals(owner)) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitMethodInsn(
+                            final int opcode, final String owner, final String mName,
+                            final String mDesc, final boolean isInterface
+                        ) {
+                            if (opcode != Opcodes.INVOKESPECIAL || !"groovy/lang/Closure".equals(owner)
+                                || !"<init>".equals(mName)) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitInvokeDynamicInsn(
+                            final String mName, final String mDesc, final Handle bsm, final Object... args
+                        ) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitJumpInsn(final int opcode, final Label label) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitTryCatchBlock(
+                            final Label start, final Label end, final Label handler, final String exType
+                        ) {
+                            unsafe[0] = true;
+                        }
+                    };
+                }
+            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+        return isClosure[0] && found[0] && !unsafe[0];
+    }
+
+    private static boolean excludedRuntimeOrLibraryClass(final Class<?> candidate) {
+        if (candidate == null) {
+            return false;
+        }
+        Class<?> current = candidate;
+        while (current.isArray()) {
+            current = current.getComponentType();
+        }
+        return current.isPrimitive() || excludedRuntimeOrLibraryName(current.getName());
+    }
+
+    private static boolean excludedRuntimeOrLibraryName(final String binaryName) {
+        return excludedName(binaryName)
+            || binaryName.startsWith("org.sitemesh.")
+            || binaryName.startsWith("org.hibernate.")
+            || binaryName.startsWith("com.zaxxer.")
+            || binaryName.startsWith("tools.jackson.")
+            || binaryName.startsWith("com.fasterxml.jackson.")
+            || binaryName.startsWith("io.micrometer.")
+            || binaryName.startsWith("org.apache.tomcat.")
+            || binaryName.startsWith("org.apache.catalina.")
+            || binaryName.startsWith("org.apache.coyote.")
+            || binaryName.startsWith("org.apache.el.")
+            || binaryName.startsWith("org.apache.jasper.")
+            || binaryName.startsWith("org.apache.naming.")
+            || binaryName.startsWith("org.apache.juli.")
+            || binaryName.startsWith("org.apache.commons.")
+            || binaryName.startsWith("org.apache.logging.")
+            || binaryName.startsWith("org.h2.")
+            || binaryName.startsWith("org.slf4j.")
+            || binaryName.startsWith("ch.qos.logback.")
+            || binaryName.startsWith("org.jboss.")
+            || binaryName.startsWith("org.eclipse.")
+            || binaryName.startsWith("net.bytebuddy.")
+            || binaryName.startsWith("org.objectweb.asm.")
+            || binaryName.startsWith("org.yaml.snakeyaml.")
+            || binaryName.startsWith("com.sun.")
+            || binaryName.startsWith("org.w3c.")
+            || binaryName.startsWith("org.xml.")
+            || binaryName.startsWith("com.triumphinteractive.reload.browser.");
+    }
+
+    private static boolean isSpringDynamicInvokingBeanInstance(final Object singleton) {
+        if (singleton == null) {
+            return false;
+        }
+        return singleton instanceof org.springframework.beans.factory.config.MethodInvokingBean
+            || singleton instanceof org.springframework.beans.factory.config.PropertyPathFactoryBean
+            || singleton instanceof org.springframework.beans.factory.config.ServiceLocatorFactoryBean
+            || singleton instanceof org.springframework.beans.factory.config.FieldRetrievingFactoryBean;
+    }
+
+    private static boolean classHierarchyIsSpringInvokingBean(final String binaryName, final ClassLoader loader) {
+        final ArrayDeque<String> pending = new ArrayDeque<>();
+        final Set<String> seen = new LinkedHashSet<>();
+        pending.add(binaryName.replace('.', '/'));
+        while (!pending.isEmpty()) {
+            final String internal = pending.removeFirst();
+            if (internal == null || "java/lang/Object".equals(internal) || !seen.add(internal)) {
+                continue;
+            }
+            if ("org/springframework/beans/factory/config/MethodInvokingBean".equals(internal)
+                || "org/springframework/beans/factory/config/MethodInvokingFactoryBean".equals(internal)
+                || "org/springframework/beans/factory/config/PropertyPathFactoryBean".equals(internal)
+                || "org/springframework/beans/factory/config/ServiceLocatorFactoryBean".equals(internal)
+                || "org/springframework/beans/factory/config/FieldRetrievingFactoryBean".equals(internal)) {
+                return true;
+            }
+            if (seen.size() > 32) {
+                return true;
+            }
+            final byte[] bytes = classBytesOrPlatform(loader, internal);
+            if (bytes == null) {
+                return true;
+            }
+            final String[] nextSuper = {null};
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(
+                        final int version, final int access, final String name,
+                        final String signature, final String superName, final String[] interfaces
+                    ) {
+                        nextSuper[0] = superName;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (nextSuper[0] != null && !"java/lang/Object".equals(nextSuper[0])) {
+                pending.add(nextSuper[0]);
+            }
+        }
+        return false;
+    }
+
+    private record ResolvedFactoryDef(
+        String className,
+        Class<?> beanClass,
+        String declaredTypeName,
+        String factoryMethodName,
+        String factoryBeanName,
+        Object instanceSupplier
+    ) {
+    }
+
+    private static ResolvedFactoryDef resolveInheritedFactoryDef(
+        final BeanDefinitionRegistry registry,
+        final BeanDefinition root
+    ) {
+        String className = null;
+        Class<?> beanClass = null;
+        String declaredTypeName = null;
+        String factoryMethodName = null;
+        String factoryBeanName = null;
+        Object instanceSupplier = null;
+        final Set<String> seenParents = new LinkedHashSet<>();
+        BeanDefinition current = root;
+        for (int depth = 0; depth < 8 && current != null; depth++) {
+            if (className == null) {
+                final boolean[] failed = {false};
+                final String localClass = readBeanClassName(current, failed);
+                if (failed[0]) {
+                    return null;
+                }
+                if (presentText(localClass)) {
+                    className = localClass;
+                    if (current instanceof AbstractBeanDefinition definition && definition.hasBeanClass()) {
+                        beanClass = definition.getBeanClass();
+                    }
+                }
+            }
+            if (factoryMethodName == null) {
+                final boolean[] failed = {false};
+                final String localMethod = readFactoryMethodName(current, failed);
+                if (failed[0]) {
+                    return null;
+                }
+                if (presentText(localMethod)) {
+                    factoryMethodName = localMethod;
+                }
+            }
+            if (factoryBeanName == null) {
+                final boolean[] failed = {false};
+                final String localFactoryBean = readFactoryBeanName(current, failed);
+                if (failed[0]) {
+                    return null;
+                }
+                if (presentText(localFactoryBean)) {
+                    factoryBeanName = localFactoryBean;
+                }
+            }
+            if (declaredTypeName == null && factoryMethodName == null) {
+                final boolean[] failed = {false};
+                final String localType = readExplicitProductType(current, failed);
+                if (failed[0]) {
+                    return null;
+                }
+                if (localType != null) {
+                    declaredTypeName = localType;
+                }
+            }
+            if (instanceSupplier == null) {
+                final boolean[] failed = {false};
+                final Object supplier = readInstanceSupplier(current, failed);
+                if (failed[0]) {
+                    return null;
+                }
+                if (supplier != null) {
+                    instanceSupplier = supplier;
+                }
+            }
+            final String parentName;
+            try {
+                parentName = current.getParentName();
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            if (!presentText(parentName)) {
+                return new ResolvedFactoryDef(
+                    className, beanClass, declaredTypeName, factoryMethodName, factoryBeanName, instanceSupplier);
+            }
+            if (!seenParents.add(parentName)) {
+                return null;
+            }
+            current = registeredDefinition(registry, parentName);
+        }
+        return null;
+    }
+
+    private static boolean classHierarchyImplementsFactoryBean(final String binaryName, final ClassLoader loader) {
+        final ArrayDeque<String> pending = new ArrayDeque<>();
+        final Set<String> seen = new LinkedHashSet<>();
+        pending.add(binaryName.replace('.', '/'));
+        while (!pending.isEmpty()) {
+            final String internal = pending.removeFirst();
+            if (internal == null || "java/lang/Object".equals(internal) || !seen.add(internal)) {
+                continue;
+            }
+            if ("org/springframework/beans/factory/FactoryBean".equals(internal)) {
+                return true;
+            }
+            if (seen.size() > 32) {
+                return true;
+            }
+            final byte[] bytes = classBytesOrPlatform(loader, internal);
+            if (bytes == null) {
+                return true;
+            }
+            final String[] nextSuper = {null};
+            final List<String> nextIfaces = new ArrayList<>();
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(
+                        final int version, final int access, final String name,
+                        final String signature, final String superName, final String[] interfaces
+                    ) {
+                        nextSuper[0] = superName;
+                        if (interfaces != null) {
+                            Collections.addAll(nextIfaces, interfaces);
+                        }
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (nextSuper[0] != null && !"java/lang/Object".equals(nextSuper[0])) {
+                pending.add(nextSuper[0]);
+            }
+            for (final String iface : nextIfaces) {
+                if (iface != null && !"java/lang/Object".equals(iface)) {
+                    pending.add(iface);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean factoryMethodDeclaredOnlyInExcludedHierarchy(
+        final byte[] startBytes,
+        final String methodName,
+        final ClassLoader loader
+    ) {
+        final ArrayDeque<byte[]> queue = new ArrayDeque<>();
+        final Set<String> seen = new LinkedHashSet<>();
+        queue.add(startBytes);
+        boolean foundExcluded = false;
+        while (!queue.isEmpty()) {
+            final byte[] bytes = queue.removeFirst();
+            final String[] internal = {null};
+            final String[] superInternal = {null};
+            final List<String> ifaces = new ArrayList<>();
+            final boolean[] declaredHere = {false};
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(
+                        final int version, final int access, final String name,
+                        final String signature, final String superName, final String[] interfaces
+                    ) {
+                        internal[0] = name;
+                        superInternal[0] = superName;
+                        if (interfaces != null) {
+                            Collections.addAll(ifaces, interfaces);
+                        }
+                    }
+
+                    @Override
+                    public MethodVisitor visitMethod(
+                        final int access, final String name, final String descriptor,
+                        final String signature, final String[] exceptions
+                    ) {
+                        if (methodName.equals(name)
+                            && (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) == 0) {
+                            declaredHere[0] = true;
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return false;
+            }
+            if (internal[0] == null || !seen.add(internal[0])) {
+                continue;
+            }
+            if (seen.size() > 32) {
+                return false;
+            }
+            final boolean excluded = excludedName(internal[0].replace('/', '.'));
+            if (declaredHere[0]) {
+                if (!excluded) {
+                    return false;
+                }
+                foundExcluded = true;
+            }
+            if (superInternal[0] != null && !"java/lang/Object".equals(superInternal[0])) {
+                final byte[] next = classBytesOrPlatform(loader, superInternal[0]);
+                if (next == null) {
+                    return false;
+                }
+                queue.add(next);
+            }
+            for (final String iface : ifaces) {
+                if (iface != null && !"java/lang/Object".equals(iface)) {
+                    final byte[] next = classBytesOrPlatform(loader, iface);
+                    if (next == null) {
+                        return false;
+                    }
+                    queue.add(next);
+                }
+            }
+        }
+        return foundExcluded;
+    }
+
+    private static byte[] classBytesOrPlatform(final ClassLoader loader, final String internal) {
+        byte[] bytes = resourceBytes(loader, internal + ".class");
+        if (bytes == null) {
+            bytes = resourceBytes(ClassLoader.getPlatformClassLoader(), internal + ".class");
+        }
+        return bytes;
+    }
+
+    private static boolean factoryMethodBytecodeProvesNoTargetTouch(
+        final byte[] ownerBytes,
+        final String factoryMethodName,
+        final Class<?> target,
+        final ClassLoader loader
+    ) {
+        if (ownerBytes == null || !presentText(factoryMethodName) || target == null) {
+            return false;
+        }
+        final String targetInternal = target.getName().replace('.', '/');
+        final boolean[] found = {false};
+        final boolean[] unsafe = {false};
+        final List<String> directConstructed = new ArrayList<>();
+        final String[] ownerSuper = {null};
+        final List<String> ownerInterfaces = new ArrayList<>();
+        try {
+            new ClassReader(ownerBytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version, final int access, final String name,
+                    final String signature, final String superName, final String[] interfaces
+                ) {
+                    ownerSuper[0] = superName;
+                    if (interfaces != null) {
+                        Collections.addAll(ownerInterfaces, interfaces);
+                    }
+                }
+
+                @Override
+                public MethodVisitor visitMethod(
+                    final int access, final String name, final String descriptor,
+                    final String signature, final String[] exceptions
+                ) {
+                    if (!factoryMethodName.equals(name)
+                        || (access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) != 0) {
+                        return null;
+                    }
+                    found[0] = true;
+                    if (descriptor == null || !descriptor.startsWith("()")) {
+                        unsafe[0] = true;
+                        return null;
+                    }
+                    final String ret = objectReturnName(descriptor);
+                    if (presentText(ret) && (target.getName().equals(ret) || hierarchyMayContain(target, ret))) {
+                        unsafe[0] = true;
+                        return null;
+                    }
+                    return new MethodVisitor(Opcodes.ASM9) {
+                        @Override
+                        public void visitInsn(final int opcode) {
+                            switch (opcode) {
+                                case Opcodes.NOP, Opcodes.ACONST_NULL, Opcodes.ICONST_M1, Opcodes.ICONST_0,
+                                    Opcodes.ICONST_1, Opcodes.ICONST_2, Opcodes.ICONST_3, Opcodes.ICONST_4,
+                                    Opcodes.ICONST_5, Opcodes.LCONST_0, Opcodes.LCONST_1, Opcodes.FCONST_0,
+                                    Opcodes.FCONST_1, Opcodes.FCONST_2, Opcodes.DCONST_0, Opcodes.DCONST_1,
+                                    Opcodes.DUP, Opcodes.POP, Opcodes.ARETURN -> { }
+                                default -> unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitIntInsn(final int opcode, final int operand) {
+                            if (opcode != Opcodes.BIPUSH && opcode != Opcodes.SIPUSH) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitVarInsn(final int opcode, final int varIndex) {
+                            if (varIndex == 0 || (opcode != Opcodes.ALOAD && opcode != Opcodes.ASTORE)) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitTypeInsn(final int opcode, final String t) {
+                            if (opcode != Opcodes.NEW || t == null || targetInternal.equals(t)) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitFieldInsn(final int opcode, final String owner, final String fName, final String fDesc) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitMethodInsn(final int opcode, final String owner, final String mName,
+                            final String mDesc, final boolean isInterface) {
+                            if (isInterface || owner == null || mName == null || mDesc == null
+                                || targetInternal.equals(owner) || mDesc.contains("L" + targetInternal + ";")) {
+                                unsafe[0] = true;
+                                return;
+                            }
+                            if (opcode == Opcodes.INVOKESPECIAL && "<init>".equals(mName) && "()V".equals(mDesc)) {
+                                if (!"java/lang/Object".equals(owner) && !excludedName(owner.replace('/', '.'))) {
+                                    directConstructed.add(owner);
+                                }
+                                return;
+                            }
+                            if (opcode == Opcodes.INVOKEVIRTUAL && excludedName(owner.replace('/', '.'))
+                                && isPrimitiveOrStringVoidSetter(mDesc)) {
+                                return;
+                            }
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitInvokeDynamicInsn(final String indyName, final String indyDesc,
+                            final Handle bsm, final Object... args) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitJumpInsn(final int opcode, final Label label) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitIincInsn(final int varIndex, final int increment) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitTableSwitchInsn(final int min, final int max, final Label dflt, final Label... lbls) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitLookupSwitchInsn(final Label dflt, final int[] keys, final Label[] lbls) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitMultiANewArrayInsn(final String desc, final int dims) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitTryCatchBlock(final Label start, final Label end, final Label handler, final String exType) {
+                            unsafe[0] = true;
+                        }
+
+                        @Override
+                        public void visitLdcInsn(final Object value) {
+                            if (!(value instanceof String || value instanceof Integer || value instanceof Long
+                                || value instanceof Float || value instanceof Double)) {
+                                unsafe[0] = true;
+                            }
+                        }
+                    };
+                }
+            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+        if (!found[0] || unsafe[0]) {
+            return false;
+        }
+        if (hierarchyDeclaresMethod(ownerSuper[0], ownerInterfaces, factoryMethodName, loader)) {
+            return false;
+        }
+        for (final String constructedInternal : directConstructed) {
+            if (!trivialNoArgConstructor(constructedInternal, loader)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hierarchyDeclaresMethod(
+        final String superInternal,
+        final List<String> interfaces,
+        final String methodName,
+        final ClassLoader loader
+    ) {
+        final ArrayDeque<String> pending = new ArrayDeque<>();
+        final Set<String> seen = new LinkedHashSet<>();
+        if (superInternal != null && !"java/lang/Object".equals(superInternal)) {
+            pending.add(superInternal);
+        }
+        for (final String iface : interfaces) {
+            if (iface != null && !"java/lang/Object".equals(iface)) {
+                pending.add(iface);
+            }
+        }
+        while (!pending.isEmpty()) {
+            final String internal = pending.removeFirst();
+            if (internal == null || "java/lang/Object".equals(internal) || !seen.add(internal)) {
+                continue;
+            }
+            if (seen.size() > 32) {
+                return true;
+            }
+            byte[] bytes = resourceBytes(loader, internal + ".class");
+            if (bytes == null) {
+                bytes = resourceBytes(ClassLoader.getPlatformClassLoader(), internal + ".class");
+            }
+            if (bytes == null) {
+                return true;
+            }
+            final boolean[] declared = {false};
+            final String[] nextSuper = {null};
+            final List<String> nextIfaces = new ArrayList<>();
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(
+                        final int version, final int access, final String name,
+                        final String signature, final String superName, final String[] ifaces
+                    ) {
+                        nextSuper[0] = superName;
+                        if (ifaces != null) {
+                            Collections.addAll(nextIfaces, ifaces);
+                        }
+                    }
+
+                    @Override
+                    public MethodVisitor visitMethod(
+                        final int access, final String name, final String descriptor,
+                        final String signature, final String[] exceptions
+                    ) {
+                        if (methodName.equals(name)
+                            && (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) == 0) {
+                            declared[0] = true;
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            if (declared[0]) {
+                return true;
+            }
+            if (nextSuper[0] != null && !"java/lang/Object".equals(nextSuper[0])) {
+                pending.add(nextSuper[0]);
+            }
+            for (final String nextIface : nextIfaces) {
+                if (nextIface != null && !"java/lang/Object".equals(nextIface)) {
+                    pending.add(nextIface);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean trivialNoArgConstructor(final String internalName, final ClassLoader loader) {
+        final byte[] bytes = classFileBytes(loader, internalName.replace('/', '.'));
+        if (bytes == null) {
+            return false;
+        }
+        final boolean[] found = {false};
+        final boolean[] unsafe = {false};
+        try {
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version, final int access, final String name,
+                    final String signature, final String superName, final String[] interfaces
+                ) {
+                    if (!"java/lang/Object".equals(superName)) {
+                        unsafe[0] = true;
+                    }
+                }
+
+                @Override
+                public MethodVisitor visitMethod(
+                    final int access, final String name, final String descriptor,
+                    final String signature, final String[] exceptions
+                ) {
+                    if ("<clinit>".equals(name)) {
+                        unsafe[0] = true;
+                        return null;
+                    }
+                    if (!"<init>".equals(name) || !"()V".equals(descriptor)) {
+                        return null;
+                    }
+                    found[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9) {
+                        @Override
+                        public void visitMethodInsn(final int opcode, final String owner, final String mName,
+                            final String mDesc, final boolean isInterface) {
+                            if (!(opcode == Opcodes.INVOKESPECIAL && "java/lang/Object".equals(owner)
+                                && "<init>".equals(mName) && "()V".equals(mDesc))) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitFieldInsn(final int opcode, final String owner, final String fName, final String fDesc) {
+                            if (opcode != Opcodes.PUTFIELD || !internalName.equals(owner)) {
+                                unsafe[0] = true;
+                            }
+                        }
+
+                        @Override
+                        public void visitInvokeDynamicInsn(final String indyName, final String indyDesc,
+                            final Handle bsm, final Object... args) {
+                            unsafe[0] = true;
+                        }
+                    };
+                }
+            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+        return found[0] && !unsafe[0];
+    }
+
+    private static boolean plainJavaNonEscapingConstructorUnchanged(
+        final Class<?> type,
+        final byte[] previousBytes,
+        final byte[] currentBytes,
+        final Set<String> configuredLifecycle
+    ) {
+        if (type.getSuperclass() != Object.class || type.getInterfaces().length != 0) {
+            return false;
+        }
+        final ClassBody previousBody = read(previousBytes, type.getClassLoader());
+        final ClassBody currentBody = read(currentBytes, type.getClassLoader());
+        if (previousBody == null || currentBody == null
+            || previousBody.unreadable || currentBody.unreadable
+            || !previousBody.lifecycleKeys().isEmpty() || !currentBody.lifecycleKeys().isEmpty()) {
+            return false;
+        }
+        final String expectedInternal = type.getName().replace('.', '/');
+        final PlainJavaClassSummary previous = readPlainJavaClassSummary(previousBytes, expectedInternal, configuredLifecycle);
+        final PlainJavaClassSummary current = readPlainJavaClassSummary(currentBytes, expectedInternal, configuredLifecycle);
+        if (previous == null || current == null) {
+            return false;
+        }
+        return !previous.hasClinit() && !current.hasClinit()
+            && !previous.constructors().isEmpty()
+            && previous.constructors().equals(current.constructors())
+            && previous.staticFields().equals(current.staticFields())
+            && previous.staticMethods().equals(current.staticMethods());
+    }
+
+    private record PlainJavaConstructorDeclaration(
+        int access,
+        String descriptor,
+        String signature,
+        List<String> exceptions,
+        List<Object> annotations,
+        List<Object> parameterAnnotations,
+        List<Object> typeAnnotations,
+        List<Object> parameters
+    ) {
+    }
+
+    private record PlainJavaMethodFingerprint(
+        int access,
+        String signature,
+        List<String> exceptions,
+        List<Object> instructions
+    ) {
+    }
+
+    private record PlainJavaFieldFingerprint(
+        int access,
+        String signature,
+        String valueType,
+        Object value
+    ) {
+    }
+
+    private record PlainJavaClassSummary(
+        boolean hasClinit,
+        Map<String, PlainJavaMethodFingerprint> constructors,
+        Map<String, PlainJavaFieldFingerprint> staticFields,
+        Map<String, PlainJavaMethodFingerprint> staticMethods
+    ) {
+    }
+
+    private static boolean plainJavaStaticStateUnchanged(
+        final byte[] previousBytes,
+        final byte[] currentBytes,
+        final String expectedInternal
+    ) {
+        final PlainJavaStaticSummary previous = readPlainJavaStaticSummary(previousBytes, expectedInternal);
+        final PlainJavaStaticSummary current = readPlainJavaStaticSummary(currentBytes, expectedInternal);
+        return previous != null && current != null
+            && previous.staticFields().equals(current.staticFields())
+            && previous.staticMethods().equals(current.staticMethods());
+    }
+
+    private record PlainJavaStaticSummary(
+        Map<String, PlainJavaFieldFingerprint> staticFields,
+        Map<String, PlainJavaMethodFingerprint> staticMethods
+    ) {
+    }
+
+    private static PlainJavaStaticSummary readPlainJavaStaticSummary(
+        final byte[] bytes,
+        final String expectedInternal
+    ) {
+        final boolean[] invalid = {false};
+        final Map<String, PlainJavaFieldFingerprint> staticFields = new LinkedHashMap<>();
+        final Map<String, PlainJavaMethodFingerprint> staticMethods = new LinkedHashMap<>();
+        try {
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version, final int access, final String name,
+                    final String signature, final String superName, final String[] interfaces
+                ) {
+                    if (!expectedInternal.equals(name)) {
+                        invalid[0] = true;
+                    }
+                }
+
+                @Override
+                public org.objectweb.asm.FieldVisitor visitField(
+                    final int access, final String name, final String descriptor,
+                    final String signature, final Object value
+                ) {
+                    if ((access & Opcodes.ACC_STATIC) != 0) {
+                        final String key = name + "\0" + descriptor;
+                        final String valueType = value == null ? "" : value.getClass().getName();
+                        if (staticFields.put(key, new PlainJavaFieldFingerprint(
+                            access, signature == null ? "" : signature, valueType, value)) != null) {
+                            invalid[0] = true;
+                        }
+                    }
+                    return null;
+                }
+
+                @Override
+                public MethodVisitor visitMethod(
+                    final int access, final String name, final String descriptor,
+                    final String signature, final String[] exceptions
+                ) {
+                    if ((access & Opcodes.ACC_STATIC) == 0 && !"<clinit>".equals(name)) {
+                        return null;
+                    }
+                    final String key = name + "\0" + descriptor;
+                    final List<Object> instructions = new ArrayList<>();
+                    final List<String> exList = exceptions == null ? List.of() : List.of(exceptions);
+                    return structuredInstructionRecorder(instructions, null, () -> {
+                        if (staticMethods.put(key, new PlainJavaMethodFingerprint(
+                            access, signature == null ? "" : signature, exList, List.copyOf(instructions))) != null) {
+                            invalid[0] = true;
+                        }
+                    });
+                }
+            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return null;
+        }
+        return invalid[0] ? null : new PlainJavaStaticSummary(staticFields, staticMethods);
+    }
+
+    private static boolean constructorDeclarationsEqual(
+        final byte[] previousBytes,
+        final byte[] currentBytes,
+        final String expectedInternal
+    ) {
+        final Map<String, PlainJavaConstructorDeclaration> previous =
+            readConstructorDeclarations(previousBytes, expectedInternal);
+        final Map<String, PlainJavaConstructorDeclaration> current =
+            readConstructorDeclarations(currentBytes, expectedInternal);
+        return previous != null && current != null && !previous.isEmpty() && previous.equals(current);
+    }
+
+    private static Map<String, PlainJavaConstructorDeclaration> readConstructorDeclarations(
+        final byte[] bytes,
+        final String expectedInternal
+    ) {
+        final boolean[] invalid = {false};
+        final Map<String, PlainJavaConstructorDeclaration> declarations = new LinkedHashMap<>();
+        try {
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version, final int access, final String name,
+                    final String signature, final String superName, final String[] interfaces
+                ) {
+                    if (!expectedInternal.equals(name)) {
+                        invalid[0] = true;
+                    }
+                }
+
+                @Override
+                public MethodVisitor visitMethod(
+                    final int access, final String name, final String descriptor,
+                    final String signature, final String[] exceptions
+                ) {
+                    if (!"<init>".equals(name)) {
+                        return null;
+                    }
+                    final List<Object> annotations = new ArrayList<>();
+                    final List<Object> parameterAnnotations = new ArrayList<>();
+                    final List<Object> typeAnnotations = new ArrayList<>();
+                    final List<Object> parameters = new ArrayList<>();
+                    final List<String> exList = exceptions == null ? List.of() : List.of(exceptions);
+                    return new MethodVisitor(Opcodes.ASM9) {
+                        @Override
+                        public void visitParameter(final String paramName, final int paramAccess) {
+                            parameters.add(List.of(paramName == null ? "" : paramName, paramAccess));
+                        }
+
+                        @Override
+                        public AnnotationVisitor visitAnnotation(final String desc, final boolean visible) {
+                            final List<Object> values = new ArrayList<>();
+                            annotations.add(List.of(visible, desc == null ? "" : desc, values));
+                            return structuredAnnotationCapture(values);
+                        }
+
+                        @Override
+                        public AnnotationVisitor visitParameterAnnotation(
+                            final int parameter, final String desc, final boolean visible
+                        ) {
+                            final List<Object> values = new ArrayList<>();
+                            parameterAnnotations.add(List.of(parameter, visible, desc == null ? "" : desc, values));
+                            return structuredAnnotationCapture(values);
+                        }
+
+                        @Override
+                        public AnnotationVisitor visitTypeAnnotation(
+                            final int typeRef, final org.objectweb.asm.TypePath typePath,
+                            final String desc, final boolean visible
+                        ) {
+                            final List<Object> values = new ArrayList<>();
+                            typeAnnotations.add(List.of(
+                                typeRef, typePath == null ? "" : typePath.toString(), visible,
+                                desc == null ? "" : desc, values));
+                            return structuredAnnotationCapture(values);
+                        }
+
+                        @Override
+                        public void visitEnd() {
+                            final PlainJavaConstructorDeclaration decl = new PlainJavaConstructorDeclaration(
+                                access, descriptor == null ? "" : descriptor, signature == null ? "" : signature,
+                                exList, List.copyOf(annotations), List.copyOf(parameterAnnotations),
+                                List.copyOf(typeAnnotations), List.copyOf(parameters));
+                            if (declarations.put(decl.descriptor(), decl) != null) {
+                                invalid[0] = true;
+                            }
+                        }
+                    };
+                }
+            }, ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return null;
+        }
+        return invalid[0] ? null : declarations;
+    }
+
+    private static AnnotationVisitor structuredAnnotationCapture(final List<Object> target) {
+        return new AnnotationVisitor(Opcodes.ASM9) {
+            @Override
+            public void visit(final String name, final Object value) {
+                target.add(List.of("V", name == null ? "" : name, structuredValue(value)));
+            }
+
+            @Override
+            public void visitEnum(final String name, final String descriptor, final String value) {
+                target.add(List.of("E", name == null ? "" : name,
+                    descriptor == null ? "" : descriptor, value == null ? "" : value));
+            }
+
+            @Override
+            public AnnotationVisitor visitAnnotation(final String name, final String descriptor) {
+                final List<Object> nested = new ArrayList<>();
+                target.add(List.of("A", name == null ? "" : name, descriptor == null ? "" : descriptor, nested));
+                return structuredAnnotationCapture(nested);
+            }
+
+            @Override
+            public AnnotationVisitor visitArray(final String name) {
+                final List<Object> elements = new ArrayList<>();
+                target.add(List.of("R", name == null ? "" : name, elements));
+                return structuredAnnotationCapture(elements);
+            }
+        };
+    }
+
+    private static Object structuredValue(final Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value.getClass().isArray()) {
+            final int length = Array.getLength(value);
+            final List<Object> items = new ArrayList<>(length + 1);
+            items.add(value.getClass().getName());
+            for (int i = 0; i < length; i++) {
+                items.add(structuredValue(Array.get(value, i)));
+            }
+            return List.copyOf(items);
+        }
+        if (value instanceof ConstantDynamic dynamic) {
+            final List<Object> args = new ArrayList<>(dynamic.getBootstrapMethodArgumentCount());
+            for (int i = 0; i < dynamic.getBootstrapMethodArgumentCount(); i++) {
+                args.add(structuredValue(dynamic.getBootstrapMethodArgument(i)));
+            }
+            return List.of("CD", dynamic.getName(), dynamic.getDescriptor(),
+                structuredValue(dynamic.getBootstrapMethod()), List.copyOf(args));
+        }
+        if (value instanceof Handle handle) {
+            return List.of("H", handle.getTag(), handle.getOwner(), handle.getName(),
+                handle.getDesc(), handle.isInterface());
+        }
+        return List.of(value.getClass().getName(), value);
+    }
+
+    private static Map<String, PlainJavaMethodFingerprint> readPlainJavaMethodFingerprints(
+        final byte[] bytes,
+        final String expectedInternal
+    ) {
+        final boolean[] invalid = {false};
+        final Map<String, PlainJavaMethodFingerprint> result = new LinkedHashMap<>();
+        try {
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version, final int access, final String name,
+                    final String signature, final String superName, final String[] interfaces
+                ) {
+                    if (!expectedInternal.equals(name)) {
+                        invalid[0] = true;
+                    }
+                }
+
+                @Override
+                public MethodVisitor visitMethod(
+                    final int access, final String name, final String descriptor,
+                    final String signature, final String[] exceptions
+                ) {
+                    final List<Object> instructions = new ArrayList<>();
+                    final List<String> exList = exceptions == null ? List.of() : List.of(exceptions);
+                    return structuredInstructionRecorder(instructions, null, () ->
+                        result.put(name + '\0' + descriptor, new PlainJavaMethodFingerprint(
+                            access, signature == null ? "" : signature, exList, List.copyOf(instructions))));
+                }
+            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return null;
+        }
+        return invalid[0] ? null : result;
+    }
+
+    private static MethodVisitor structuredInstructionRecorder(
+        final List<Object> instructions,
+        final PlainJavaInitEscapeVerifier escapeVerifier,
+        final Runnable onEnd
+    ) {
+        return new MethodVisitor(Opcodes.ASM9) {
+            private final Map<Label, Integer> labels = new IdentityHashMap<>();
+
+            private int labelId(final Label label) {
+                return labels.computeIfAbsent(label, ignored -> labels.size());
+            }
+
+            @Override
+            public void visitInsn(final int opcode) {
+                if (instructions != null) {
+                    instructions.add(List.of("I", opcode));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitInsn(opcode);
+                }
+            }
+
+            @Override
+            public void visitIntInsn(final int opcode, final int operand) {
+                if (instructions != null) {
+                    instructions.add(List.of("N", opcode, operand));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitIntInsn(opcode, operand);
+                }
+            }
+
+            @Override
+            public void visitVarInsn(final int opcode, final int varIndex) {
+                if (instructions != null) {
+                    instructions.add(List.of("V", opcode, varIndex));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitVarInsn(opcode, varIndex);
+                }
+            }
+
+            @Override
+            public void visitTypeInsn(final int opcode, final String t) {
+                if (instructions != null) {
+                    instructions.add(List.of("T", opcode, t == null ? "" : t));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitTypeInsn(opcode, t);
+                }
+            }
+
+            @Override
+            public void visitFieldInsn(final int opcode, final String owner, final String fName, final String fDesc) {
+                if (instructions != null) {
+                    instructions.add(List.of("F", opcode, owner == null ? "" : owner,
+                        fName == null ? "" : fName, fDesc == null ? "" : fDesc));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitFieldInsn(opcode, owner, fDesc);
+                }
+            }
+
+            @Override
+            public void visitMethodInsn(final int opcode, final String owner, final String mName,
+                final String mDesc, final boolean isInterface) {
+                if (instructions != null) {
+                    instructions.add(List.of("M", opcode, owner == null ? "" : owner,
+                        mName == null ? "" : mName, mDesc == null ? "" : mDesc, isInterface));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitMethodInsn(opcode, owner, mName, mDesc);
+                }
+            }
+
+            @Override
+            public void visitInvokeDynamicInsn(final String indyName, final String indyDesc,
+                final Handle bsm, final Object... args) {
+                if (instructions != null) {
+                    final List<Object> structuredArgs = new ArrayList<>(args == null ? 0 : args.length);
+                    if (args != null) {
+                        for (final Object arg : args) {
+                            structuredArgs.add(structuredValue(arg));
+                        }
+                    }
+                    instructions.add(List.of("D", indyName == null ? "" : indyName,
+                        indyDesc == null ? "" : indyDesc, structuredValue(bsm), List.copyOf(structuredArgs)));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.fail();
+                }
+            }
+
+            @Override
+            public void visitJumpInsn(final int opcode, final Label label) {
+                if (instructions != null) {
+                    instructions.add(List.of("J", opcode, labelId(label)));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.fail();
+                }
+            }
+
+            @Override
+            public void visitLabel(final Label label) {
+                if (instructions != null) {
+                    instructions.add(List.of("L", labelId(label)));
+                }
+            }
+
+            @Override
+            public void visitLdcInsn(final Object value) {
+                if (instructions != null) {
+                    instructions.add(List.of("C", structuredValue(value)));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitLdcInsn(value);
+                }
+            }
+
+            @Override
+            public void visitIincInsn(final int varIndex, final int increment) {
+                if (instructions != null) {
+                    instructions.add(List.of("INC", varIndex, increment));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.visitIincInsn(varIndex);
+                }
+            }
+
+            @Override
+            public void visitTableSwitchInsn(final int min, final int max, final Label dflt, final Label... lbls) {
+                if (instructions != null) {
+                    final List<Integer> targetIds = new ArrayList<>(lbls == null ? 0 : lbls.length);
+                    if (lbls != null) {
+                        for (final Label l : lbls) {
+                            targetIds.add(labelId(l));
+                        }
+                    }
+                    instructions.add(List.of("TS", min, max, labelId(dflt), List.copyOf(targetIds)));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.fail();
+                }
+            }
+
+            @Override
+            public void visitLookupSwitchInsn(final Label dflt, final int[] keys, final Label[] lbls) {
+                if (instructions != null) {
+                    final List<Integer> keyList = new ArrayList<>(keys == null ? 0 : keys.length);
+                    if (keys != null) {
+                        for (final int k : keys) {
+                            keyList.add(k);
+                        }
+                    }
+                    final List<Integer> targetIds = new ArrayList<>(lbls == null ? 0 : lbls.length);
+                    if (lbls != null) {
+                        for (final Label l : lbls) {
+                            targetIds.add(labelId(l));
+                        }
+                    }
+                    instructions.add(List.of("LS", labelId(dflt), List.copyOf(keyList), List.copyOf(targetIds)));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.fail();
+                }
+            }
+
+            @Override
+            public void visitMultiANewArrayInsn(final String desc, final int dims) {
+                if (instructions != null) {
+                    instructions.add(List.of("MA", desc == null ? "" : desc, dims));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.fail();
+                }
+            }
+
+            @Override
+            public void visitTryCatchBlock(final Label start, final Label end, final Label handler, final String exType) {
+                if (instructions != null) {
+                    instructions.add(List.of("TC", labelId(start), labelId(end), labelId(handler),
+                        exType == null ? "" : exType));
+                }
+                if (escapeVerifier != null) {
+                    escapeVerifier.fail();
+                }
+            }
+
+            @Override
+            public void visitEnd() {
+                onEnd.run();
+            }
+        };
+    }
+
+    private static PlainJavaClassSummary readPlainJavaClassSummary(
+        final byte[] bytes,
+        final String expectedInternal,
+        final Set<String> configuredLifecycle
+    ) {
+        final boolean[] invalid = {false};
+        final boolean[] hasClinit = {false};
+        final Map<String, PlainJavaMethodFingerprint> constructors = new LinkedHashMap<>();
+        final Map<String, PlainJavaFieldFingerprint> staticFields = new LinkedHashMap<>();
+        final Map<String, PlainJavaMethodFingerprint> staticMethods = new LinkedHashMap<>();
+        final Set<String> configuredBareNames = new LinkedHashSet<>();
+        for (final String configured : configuredLifecycle) {
+            if (configured == null || configured.isEmpty() || configured.charAt(0) == '<') {
+                return null;
+            }
+            final int dot = configured.lastIndexOf('.');
+            if (dot > 0 && dot < configured.length() - 1) {
+                final String owner = configured.substring(0, dot);
+                if (!expectedInternal.replace('/', '.').equals(owner)) {
+                    return null;
+                }
+                configuredBareNames.add(configured.substring(dot + 1));
+            } else {
+                configuredBareNames.add(configured);
+            }
+        }
+        try {
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(
+                    final int version,
+                    final int access,
+                    final String name,
+                    final String signature,
+                    final String superName,
+                    final String[] interfaces
+                ) {
+                    if (!expectedInternal.equals(name) || !"java/lang/Object".equals(superName)
+                        || (interfaces != null && interfaces.length > 0)) {
+                        invalid[0] = true;
+                    }
+                }
+
+                @Override
+                public org.objectweb.asm.FieldVisitor visitField(
+                    final int access,
+                    final String name,
+                    final String descriptor,
+                    final String signature,
+                    final Object value
+                ) {
+                    if ((access & Opcodes.ACC_STATIC) != 0) {
+                        staticFields.put(name + '\0' + descriptor, new PlainJavaFieldFingerprint(
+                            access, signature == null ? "" : signature,
+                            value == null ? "null" : value.getClass().getName(),
+                            value == null ? "null" : structuredValue(value)));
+                    }
+                    return new org.objectweb.asm.FieldVisitor(Opcodes.ASM9) {
+                        @Override
+                        public AnnotationVisitor visitAnnotation(final String desc, final boolean visible) {
+                            if (injectionOrLifecycle(desc)) {
+                                invalid[0] = true;
+                            }
+                            return null;
+                        }
+                    };
+                }
+
+                @Override
+                public MethodVisitor visitMethod(
+                    final int access,
+                    final String name,
+                    final String descriptor,
+                    final String signature,
+                    final String[] exceptions
+                ) {
+                    if ("<clinit>".equals(name)) {
+                        hasClinit[0] = true;
+                        invalid[0] = true;
+                        return null;
+                    }
+                    if ("afterPropertiesSet".equals(name) || "destroy".equals(name)
+                        || configuredBareNames.contains(name)) {
+                        invalid[0] = true;
+                        return null;
+                    }
+                    if ((access & (Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC | Opcodes.ACC_BRIDGE)) == 0
+                        && name != null && name.startsWith("set") && name.length() > 3
+                        && descriptor != null && Type.getArgumentTypes(descriptor).length == 1) {
+                        invalid[0] = true;
+                        return null;
+                    }
+                    final boolean isInit = "<init>".equals(name);
+                    final boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
+                    if (isInit) {
+                        for (final Type arg : Type.getArgumentTypes(descriptor)) {
+                            if (arg.getSort() == Type.OBJECT && expectedInternal.equals(arg.getInternalName())) {
+                                invalid[0] = true;
+                                return null;
+                            }
+                        }
+                    }
+                    final List<Object> instructions = (isInit || isStatic) ? new ArrayList<>() : null;
+                    final List<String> exList = exceptions == null ? List.of() : List.of(exceptions);
+                    final PlainJavaInitEscapeVerifier escapeVerifier = isInit
+                        ? new PlainJavaInitEscapeVerifier(expectedInternal) : null;
+                    final MethodVisitor recorder = structuredInstructionRecorder(instructions, escapeVerifier, () -> {
+                        if (isInit) {
+                            if (escapeVerifier == null || !escapeVerifier.valid() || !escapeVerifier.returned()) {
+                                invalid[0] = true;
+                            } else {
+                                constructors.put(descriptor, new PlainJavaMethodFingerprint(
+                                    access, signature == null ? "" : signature, exList, List.copyOf(instructions)));
+                            }
+                        } else if (isStatic) {
+                            staticMethods.put(name + '\0' + descriptor, new PlainJavaMethodFingerprint(
+                                access, signature == null ? "" : signature, exList, List.copyOf(instructions)));
+                        }
+                    });
+                    return new MethodVisitor(Opcodes.ASM9, recorder) {
+                        @Override
+                        public AnnotationVisitor visitAnnotation(final String desc, final boolean visible) {
+                            if (injectionOrLifecycle(desc)) {
+                                invalid[0] = true;
+                            }
+                            return null;
+                        }
+
+                        @Override
+                        public AnnotationVisitor visitParameterAnnotation(
+                            final int parameter, final String desc, final boolean visible
+                        ) {
+                            if (injectionOrLifecycle(desc)) {
+                                invalid[0] = true;
+                            }
+                            return null;
+                        }
+                    };
+                }
+            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (final RuntimeException | LinkageError exception) {
+            return null;
+        }
+        return invalid[0] ? null : new PlainJavaClassSummary(hasClinit[0], constructors, staticFields, staticMethods);
+    }
+
+    private static final class PlainJavaInitEscapeVerifier {
+        private final String ownerInternal;
+        private final ArrayDeque<Boolean> stack = new ArrayDeque<>();
+        private final Map<Integer, Boolean> locals = new LinkedHashMap<>();
+        private boolean failed;
+        private boolean returned;
+        private boolean superInitCalled;
+
+        private PlainJavaInitEscapeVerifier(final String ownerInternal) {
+            this.ownerInternal = ownerInternal;
+            locals.put(0, Boolean.TRUE);
+        }
+
+        void fail() {
+            failed = true;
+        }
+
+        boolean valid() {
+            return !failed && superInitCalled && stack.isEmpty();
+        }
+
+        boolean returned() {
+            return returned;
+        }
+
+        private boolean pop() {
+            if (stack.isEmpty()) {
+                failed = true;
+                return true;
+            }
+            return stack.removeLast();
+        }
+
+        private void push(final boolean tainted) {
+            stack.addLast(tainted);
+        }
+
+        private void popUntainted(final int slots) {
+            for (int i = 0; i < slots; i++) {
+                if (pop()) {
+                    failed = true;
+                }
+            }
+        }
+
+        void visitInsn(final int opcode) {
+            if (failed || returned) {
+                failed = true;
+                return;
+            }
+            switch (opcode) {
+                case Opcodes.NOP -> { }
+                case Opcodes.ACONST_NULL, Opcodes.ICONST_M1, Opcodes.ICONST_0, Opcodes.ICONST_1,
+                    Opcodes.ICONST_2, Opcodes.ICONST_3, Opcodes.ICONST_4, Opcodes.ICONST_5,
+                    Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2 -> push(false);
+                case Opcodes.LCONST_0, Opcodes.LCONST_1, Opcodes.DCONST_0, Opcodes.DCONST_1 -> {
+                    push(false);
+                    push(false);
+                }
+                case Opcodes.POP -> pop();
+                case Opcodes.POP2 -> {
+                    pop();
+                    pop();
+                }
+                case Opcodes.DUP -> {
+                    final boolean top = pop();
+                    push(top);
+                    push(top);
+                }
+                case Opcodes.SWAP -> {
+                    final boolean first = pop();
+                    final boolean second = pop();
+                    push(first);
+                    push(second);
+                }
+                case Opcodes.IALOAD, Opcodes.FALOAD, Opcodes.AALOAD, Opcodes.BALOAD,
+                    Opcodes.CALOAD, Opcodes.SALOAD -> {
+                    popUntainted(2);
+                    push(false);
+                }
+                case Opcodes.LALOAD, Opcodes.DALOAD -> {
+                    popUntainted(2);
+                    push(false);
+                    push(false);
+                }
+                case Opcodes.IASTORE, Opcodes.FASTORE, Opcodes.AASTORE, Opcodes.BASTORE,
+                    Opcodes.CASTORE, Opcodes.SASTORE -> popUntainted(3);
+                case Opcodes.LASTORE, Opcodes.DASTORE -> popUntainted(4);
+                case Opcodes.ARRAYLENGTH -> {
+                    popUntainted(1);
+                    push(false);
+                }
+                case Opcodes.RETURN -> returned = true;
+                default -> failed = true;
+            }
+        }
+
+        void visitIntInsn(final int opcode, final int operand) {
+            if (failed || returned) {
+                failed = true;
+                return;
+            }
+            if (opcode == Opcodes.BIPUSH || opcode == Opcodes.SIPUSH) {
+                push(false);
+            } else if (opcode == Opcodes.NEWARRAY) {
+                popUntainted(1);
+                push(false);
+            } else {
+                failed = true;
+            }
+        }
+
+        void visitVarInsn(final int opcode, final int varIndex) {
+            if (failed || returned) {
+                failed = true;
+                return;
+            }
+            switch (opcode) {
+                case Opcodes.ALOAD -> push(Boolean.TRUE.equals(locals.get(varIndex)));
+                case Opcodes.ASTORE -> {
+                    if (varIndex == 0) {
+                        failed = true;
+                        return;
+                    }
+                    locals.put(varIndex, pop());
+                }
+                case Opcodes.ILOAD, Opcodes.FLOAD -> push(false);
+                case Opcodes.LLOAD, Opcodes.DLOAD -> {
+                    push(false);
+                    push(false);
+                }
+                case Opcodes.ISTORE, Opcodes.FSTORE -> {
+                    if (varIndex == 0) {
+                        failed = true;
+                        return;
+                    }
+                    popUntainted(1);
+                    locals.put(varIndex, false);
+                }
+                case Opcodes.LSTORE, Opcodes.DSTORE -> {
+                    if (varIndex == 0) {
+                        failed = true;
+                        return;
+                    }
+                    popUntainted(2);
+                    locals.put(varIndex, false);
+                    locals.put(varIndex + 1, false);
+                }
+                default -> failed = true;
+            }
+        }
+
+        void visitIincInsn(final int varIndex) {
+            if (failed || returned || varIndex == 0 || Boolean.TRUE.equals(locals.get(varIndex))) {
+                failed = true;
+            }
+        }
+
+        void visitTypeInsn(final int opcode, final String type) {
+            if (failed || returned || type == null) {
+                failed = true;
+                return;
+            }
+            switch (opcode) {
+                case Opcodes.NEW -> {
+                    if (ownerInternal.equals(type)) {
+                        failed = true;
+                        return;
+                    }
+                    push(false);
+                }
+                case Opcodes.ANEWARRAY, Opcodes.CHECKCAST, Opcodes.INSTANCEOF -> {
+                    popUntainted(1);
+                    push(false);
+                }
+                default -> failed = true;
+            }
+        }
+
+        void visitFieldInsn(final int opcode, final String owner, final String desc) {
+            if (failed || returned || owner == null || desc == null) {
+                failed = true;
+                return;
+            }
+            final int size = Type.getType(desc).getSize();
+            switch (opcode) {
+                case Opcodes.GETSTATIC -> {
+                    for (int i = 0; i < size; i++) {
+                        push(false);
+                    }
+                }
+                case Opcodes.PUTSTATIC -> popUntainted(size);
+                case Opcodes.GETFIELD -> {
+                    final boolean receiverTainted = pop();
+                    if (receiverTainted && !ownerInternal.equals(owner)) {
+                        failed = true;
+                        return;
+                    }
+                    for (int i = 0; i < size; i++) {
+                        push(false);
+                    }
+                }
+                case Opcodes.PUTFIELD -> {
+                    popUntainted(size);
+                    final boolean receiverTainted = pop();
+                    if (receiverTainted && !ownerInternal.equals(owner)) {
+                        failed = true;
+                    }
+                }
+                default -> failed = true;
+            }
+        }
+
+        void visitMethodInsn(final int opcode, final String owner, final String name, final String desc) {
+            if (failed || returned || owner == null || name == null || desc == null) {
+                failed = true;
+                return;
+            }
+            if (ownerInternal.equals(owner)) {
+                failed = true;
+                return;
+            }
+            final Type[] argTypes = Type.getArgumentTypes(desc);
+            int argSlots = 0;
+            for (final Type arg : argTypes) {
+                argSlots += arg.getSize();
+            }
+            popUntainted(argSlots);
+            if (opcode != Opcodes.INVOKESTATIC) {
+                final boolean receiverTainted = pop();
+                if (receiverTainted) {
+                    if (!superInitCalled && opcode == Opcodes.INVOKESPECIAL && "java/lang/Object".equals(owner)
+                        && "<init>".equals(name) && "()V".equals(desc)) {
+                        superInitCalled = true;
+                    } else {
+                        failed = true;
+                        return;
+                    }
+                }
+            }
+            final Type returnType = Type.getReturnType(desc);
+            for (int i = 0; i < returnType.getSize(); i++) {
+                push(false);
+            }
+        }
+
+        void visitLdcInsn(final Object value) {
+            if (failed || returned || value == null || value instanceof ConstantDynamic || value instanceof Handle) {
+                failed = true;
+                return;
+            }
+            if (value instanceof Type t) {
+                if (t.getSort() == Type.METHOD || ownerInternal.equals(t.getInternalName())
+                    || (t.getSort() == Type.ARRAY && ownerInternal.equals(t.getElementType().getInternalName()))) {
+                    failed = true;
+                    return;
+                }
+                push(false);
+                return;
+            }
+            if (value instanceof Long || value instanceof Double) {
+                push(false);
+                push(false);
+            } else {
+                push(false);
+            }
+        }
     }
 
     static boolean initializerChanged(final Class<?> type, final byte[] previousBytes) {
@@ -7239,6 +10757,1003 @@ final class ControllerRefreshEvidence {
             || opcode == Opcodes.CASTORE || opcode == Opcodes.SASTORE;
     }
 
+    private record PlainJavaTarget(
+        List<BeanDefinitionRegistry> levels, BeanDefinitionRegistry owner, String name
+    ) {
+    }
+
+    static boolean hasUniquePlainJavaTarget(final ConfigurableListableBeanFactory beans, final Class<?> type) {
+        return beans instanceof BeanDefinitionRegistry registry && plainJavaTarget(registry, type) != null;
+    }
+
+    private static PlainJavaTarget plainJavaTarget(final BeanDefinitionRegistry registry, final Class<?> type) {
+        if (registry == null || type == null || type.isPrimitive() || type.isArray()) {
+            return null;
+        }
+        final List<BeanDefinitionRegistry> levels = new ArrayList<>();
+        final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        BeanDefinitionRegistry owner = null;
+        String matchedName = null;
+        Object current = registry;
+        while (current != null) {
+            if (!(current instanceof BeanDefinitionRegistry definitions)
+                || !(current instanceof ConfigurableListableBeanFactory beans)
+                || !seen.add(current) || levels.size() >= 8 || hasFactoryBeanProductConflict(beans, type)) {
+                return null;
+            }
+            levels.add(definitions);
+            // Include lazy definitions without creating them, and live proxies hidden by their exposed type.
+            final Set<String> candidates = new LinkedHashSet<>(List.of(beans.getBeanNamesForType(type, true, false)));
+            for (final String name : beans.getSingletonNames()) {
+                final Object singleton = beans.getSingleton(name);
+                if (singleton != null && (type.isInstance(singleton)
+                    || type.isAssignableFrom(AopUtils.getTargetClass(singleton)))) {
+                    candidates.add(name);
+                }
+            }
+            for (final String name : candidates) {
+                final Object singleton = beans.getSingleton(name);
+                if (matchedName != null || singleton == null || singleton.getClass() != type
+                    || AopUtils.isAopProxy(singleton) || name.startsWith("&")
+                    || singleton instanceof FactoryBean<?> || beans.isFactoryBean(name)) {
+                    return null;
+                }
+                owner = definitions;
+                matchedName = name;
+            }
+            current = beans.getParentBeanFactory();
+        }
+        return matchedName == null ? null : new PlainJavaTarget(levels, owner, matchedName);
+    }
+
+    static Set<String> plainJavaConfiguredLifecycleMethods(
+        final BeanDefinitionRegistry registry,
+        final Class<?> type
+    ) {
+        final PlainJavaTarget target = plainJavaTarget(registry, type);
+        if (target == null) {
+            return Set.of(UNPROVED_CONFIGURED_LIFECYCLE);
+        }
+        final List<BeanDefinitionRegistry> levels = target.levels();
+        final Set<String> names = new LinkedHashSet<>();
+        boolean matchedDefinitionFound = false;
+        for (final BeanDefinitionRegistry definitions : levels) {
+            final ConfigurableListableBeanFactory beans = (ConfigurableListableBeanFactory) definitions;
+            final String[] beanNames;
+            try {
+                beanNames = definitions.getBeanDefinitionNames();
+            } catch (final RuntimeException | LinkageError exception) {
+                return Set.of(UNPROVED_CONFIGURED_LIFECYCLE);
+            }
+            if (beanNames == null) {
+                return Set.of(UNPROVED_CONFIGURED_LIFECYCLE);
+            }
+            for (final String beanName : beanNames) {
+                if (beanName == null) {
+                    continue;
+                }
+                final BeanDefinition definition;
+                try {
+                    definition = definitions.getBeanDefinition(beanName);
+                } catch (final RuntimeException | LinkageError exception) {
+                    return Set.of(UNPROVED_CONFIGURED_LIFECYCLE);
+                }
+                if (definition == null) {
+                    continue;
+                }
+                if (definitions == target.owner() && beanName.equals(target.name())) {
+                    matchedDefinitionFound = true;
+                    if (!collectOwnPlainJavaLifecycle(definitions, definition, type, names)) {
+                        return Set.of(UNPROVED_CONFIGURED_LIFECYCLE);
+                    }
+                    continue;
+                }
+                if (alreadyInstantiatedUnrelatedSingleton(beans, beanName, definition, type)) {
+                    continue;
+                }
+                if (!inheritPlainJavaOtherLifecycle(definitions, beans, definition, type, names)) {
+                    return Set.of(UNPROVED_CONFIGURED_LIFECYCLE);
+                }
+            }
+        }
+        return matchedDefinitionFound ? Set.copyOf(names) : Set.of(UNPROVED_CONFIGURED_LIFECYCLE);
+    }
+
+    private static boolean inheritPlainJavaOtherLifecycle(
+        final BeanDefinitionRegistry registry,
+        final ConfigurableListableBeanFactory beans,
+        final BeanDefinition root,
+        final Class<?> type,
+        final Set<String> names
+    ) {
+        if (inheritLifecycle(registry, root, type, names)) {
+            return true;
+        }
+        return unrelatedFullHierarchyFactoryProduct(registry, beans, root, type);
+    }
+
+    private static boolean unrelatedFullHierarchyFactoryProduct(
+        final BeanDefinitionRegistry registry,
+        final ConfigurableListableBeanFactory beans,
+        final BeanDefinition root,
+        final Class<?> type
+    ) {
+        try {
+            if (root.isAbstract()) {
+                return true;
+            }
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+        String className = null;
+        String declaredTypeName = null;
+        String factoryMethodName = null;
+        String factoryBeanName = null;
+        Object instanceSupplier = null;
+        final Set<String> seenParents = new LinkedHashSet<>();
+        boolean parentChainComplete = false;
+        BeanDefinition current = root;
+        for (int depth = 0; depth < 8 && current != null; depth++) {
+            if (className == null) {
+                final boolean[] failed = {false};
+                final String localClass = readBeanClassName(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (presentText(localClass)) {
+                    className = localClass;
+                }
+            }
+            if (factoryMethodName == null) {
+                final boolean[] failed = {false};
+                final String localMethod = readFactoryMethodName(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (presentText(localMethod)) {
+                    factoryMethodName = localMethod;
+                }
+            }
+            if (factoryBeanName == null) {
+                final boolean[] failed = {false};
+                final String localFactoryBean = readFactoryBeanName(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (presentText(localFactoryBean)) {
+                    factoryBeanName = localFactoryBean;
+                }
+            }
+            if (declaredTypeName == null && factoryMethodName == null) {
+                final boolean[] failed = {false};
+                final String localType = readExplicitProductType(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (localType != null) {
+                    declaredTypeName = localType;
+                }
+            }
+            if (instanceSupplier == null) {
+                final boolean[] failed = {false};
+                final Object supplier = readInstanceSupplier(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (supplier != null) {
+                    instanceSupplier = supplier;
+                }
+            }
+            final String parentName;
+            try {
+                parentName = current.getParentName();
+            } catch (final RuntimeException | LinkageError exception) {
+                return false;
+            }
+            if (!presentText(parentName)) {
+                parentChainComplete = true;
+                break;
+            }
+            if (!seenParents.add(parentName)) {
+                return false;
+            }
+            current = registeredDefinition(registry, parentName);
+            if (current == null) {
+                return false;
+            }
+        }
+        if (!parentChainComplete || instanceSupplier != null || !presentText(factoryMethodName)) {
+            return false;
+        }
+        if (UNRESOLVED.equals(declaredTypeName)
+            || declaredTypeName != null && (type.getName().equals(declaredTypeName)
+                || supertypeName(type, declaredTypeName))) {
+            return false;
+        }
+        final Set<String> owners = new LinkedHashSet<>();
+        if (presentText(factoryBeanName)) {
+            final String factoryClass = owningClassName(registry, factoryBeanName);
+            if (factoryClass != null) {
+                owners.add(factoryClass);
+            }
+            final String runtimeFactoryClass = liveFactoryOwnerClassName(beans, factoryBeanName);
+            if (runtimeFactoryClass != null) {
+                owners.add(runtimeFactoryClass);
+            } else {
+                final BeanDefinition factoryDef = registeredDefinition(registry, factoryBeanName);
+                if (factoryClass == null || factoryDef == null || !factoryDefinitionHasDirectClass(registry, factoryDef)) {
+                    return false;
+                }
+            }
+            if (owners.isEmpty()) {
+                return false;
+            }
+        }
+        if (presentText(className)) {
+            owners.add(className);
+        }
+        if (owners.isEmpty()) {
+            return false;
+        }
+        final boolean[] found = {false};
+        final boolean[] relatedOrPossible = {false};
+        final boolean[] unread = {false};
+        for (final String owner : owners) {
+            readFullHierarchyFactoryReturns(type, owner, factoryMethodName, found, relatedOrPossible, unread);
+            if (relatedOrPossible[0] || unread[0]) {
+                return false;
+            }
+        }
+        return found[0];
+    }
+
+    private static String liveFactoryOwnerClassName(
+        final ConfigurableListableBeanFactory beans,
+        final String factoryBeanName
+    ) {
+        Object current = beans;
+        final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int depth = 0; depth < 8 && current instanceof ConfigurableListableBeanFactory factory
+            && seen.add(current); depth++) {
+            try {
+                if (factory.containsSingleton(factoryBeanName)) {
+                    final Object singleton = factory.getSingleton(factoryBeanName);
+                    if (singleton != null) {
+                        return org.springframework.util.ClassUtils.getUserClass(
+                            AopUtils.getTargetClass(singleton)).getName();
+                    }
+                }
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            current = factory instanceof HierarchicalBeanFactory hierarchy
+                ? hierarchy.getParentBeanFactory() : null;
+        }
+        return null;
+    }
+
+    private static boolean factoryDefinitionHasDirectClass(
+        final BeanDefinitionRegistry registry,
+        final BeanDefinition root
+    ) {
+        final Set<String> seenParents = new LinkedHashSet<>();
+        BeanDefinition current = root;
+        for (int depth = 0; depth < 8 && current != null; depth++) {
+            final boolean[] failed = {false};
+            final String factoryMethod = readFactoryMethodName(current, failed);
+            if (failed[0] || presentText(factoryMethod)) {
+                return false;
+            }
+            final Object supplier = readInstanceSupplier(current, failed);
+            if (failed[0] || supplier != null) {
+                return false;
+            }
+            final String parentName;
+            try {
+                parentName = current.getParentName();
+            } catch (final RuntimeException | LinkageError exception) {
+                return false;
+            }
+            if (!presentText(parentName)) {
+                return true;
+            }
+            if (!seenParents.add(parentName)) {
+                return false;
+            }
+            current = registeredDefinition(registry, parentName);
+        }
+        return false;
+    }
+
+    private static void readFullHierarchyFactoryReturns(
+        final Class<?> target,
+        final String binaryName,
+        final String methodName,
+        final boolean[] found,
+        final boolean[] relatedOrPossible,
+        final boolean[] unread
+    ) {
+        final ClassLoader loader = target.getClassLoader();
+        final ArrayDeque<String> pending = new ArrayDeque<>();
+        final Set<String> seen = new LinkedHashSet<>();
+        pending.add(binaryName.replace('.', '/'));
+        while (!pending.isEmpty()) {
+            final String internal = pending.removeFirst();
+            if (internal == null || "java/lang/Object".equals(internal) || !seen.add(internal)) {
+                continue;
+            }
+            if ("org/springframework/beans/factory/FactoryBean".equals(internal)) {
+                unread[0] = true;
+                return;
+            }
+            if (seen.size() > 32) {
+                unread[0] = true;
+                return;
+            }
+            byte[] bytes = resourceBytes(loader, internal + ".class");
+            if (bytes == null) {
+                bytes = resourceBytes(ClassLoader.getPlatformClassLoader(), internal + ".class");
+            }
+            if (bytes == null) {
+                unread[0] = true;
+                return;
+            }
+            final String[] superInternal = {null};
+            final List<String> interfaceInternals = new ArrayList<>();
+            final List<String> returns = new ArrayList<>();
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(
+                        final int version,
+                        final int access,
+                        final String name,
+                        final String signature,
+                        final String superName,
+                        final String[] interfaces
+                    ) {
+                        superInternal[0] = superName;
+                        if (interfaces != null) {
+                            Collections.addAll(interfaceInternals, interfaces);
+                        }
+                    }
+
+                    @Override
+                    public MethodVisitor visitMethod(
+                        final int access,
+                        final String name,
+                        final String descriptor,
+                        final String signature,
+                        final String[] exceptions
+                    ) {
+                        if (methodName.equals(name)
+                            && (access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) == 0) {
+                            returns.add(objectReturnName(descriptor));
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                unread[0] = true;
+                return;
+            }
+            if (!returns.isEmpty()) {
+                found[0] = true;
+                for (final String returnName : returns) {
+                    if (presentText(returnName)
+                        && (target.getName().equals(returnName) || hierarchyMayContain(target, returnName))) {
+                        relatedOrPossible[0] = true;
+                        return;
+                    }
+                }
+            }
+            if (superInternal[0] != null && !"java/lang/Object".equals(superInternal[0])) {
+                pending.add(superInternal[0]);
+            }
+            for (final String iface : interfaceInternals) {
+                if (iface != null && !"java/lang/Object".equals(iface)) {
+                    pending.add(iface);
+                }
+            }
+        }
+    }
+
+    private static boolean hierarchyMayContain(final Class<?> type, final String binaryName) {
+        final Set<Class<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        final ArrayDeque<Class<?>> pending = new ArrayDeque<>();
+        pending.add(type);
+        int visited = 0;
+        while (!pending.isEmpty() && visited < 32) {
+            final Class<?> current = pending.removeFirst();
+            if (current == null || !seen.add(current)) {
+                continue;
+            }
+            visited++;
+            if (binaryName.equals(current.getName())) {
+                return true;
+            }
+            final Class<?> superclass = current.getSuperclass();
+            if (superclass != null) {
+                pending.add(superclass);
+            }
+            for (final Class<?> candidate : current.getInterfaces()) {
+                pending.add(candidate);
+            }
+        }
+        return !pending.isEmpty();
+    }
+
+    static boolean hasFactoryBeanProductConflict(
+        final ConfigurableListableBeanFactory beans,
+        final Class<?> type
+    ) {
+        if (beans == null || type == null) {
+            return true;
+        }
+        final Map<?, ?> objectCache = factoryBeanObjectCache(beans);
+        if (objectCache == null) {
+            return true;
+        }
+        try {
+            for (final Object cached : objectCache.values()) {
+                if (cached != null && (type.isInstance(cached) || type.isAssignableFrom(AopUtils.getTargetClass(cached)))) {
+                    return true;
+                }
+            }
+            final String[] singletonNames = beans.getSingletonNames();
+            if (singletonNames == null) {
+                return true;
+            }
+            for (final String name : singletonNames) {
+                if (name == null) {
+                    continue;
+                }
+                final Object singleton = beans.getSingleton(name);
+                if (isSpringDynamicInvokingBeanInstance(singleton)) {
+                    if (!datastoreServiceFactoryBeanProvenUnrelated(
+                        singleton, AopUtils.getTargetClass(singleton), type)) {
+                        return true;
+                    }
+                    continue;
+                }
+                if (!(singleton instanceof FactoryBean<?>)) {
+                    continue;
+                }
+                final Class<?> fbClass = AopUtils.getTargetClass(singleton);
+                if (factoryBeanProductMayMatch(fbClass, type)) {
+                    if (datastoreServiceFactoryBeanProvenUnrelated(singleton, fbClass, type)) {
+                        continue;
+                    }
+                    final String canonicalName = name.startsWith("&") ? name.substring(1) : name;
+                    if (!excludedName(fbClass.getName())) {
+                        return true;
+                    }
+                    final Object cached = objectCache.get(canonicalName);
+                    if (cached == null) {
+                        return true;
+                    }
+                    if (type.isInstance(cached) || type.isAssignableFrom(AopUtils.getTargetClass(cached))) {
+                        return true;
+                    }
+                }
+            }
+            if (beans instanceof BeanDefinitionRegistry definitions
+                && hasUninstantiatedFactoryBeanOrPrototypeConflict(definitions, beans, type)) {
+                return true;
+            }
+            return false;
+        } catch (final RuntimeException | LinkageError exception) {
+            return true;
+        }
+    }
+
+    private static boolean isPrimitiveOrStringVoidSetter(final String descriptor) {
+        final Type returnType = Type.getReturnType(descriptor);
+        if (returnType.getSort() != Type.VOID) {
+            return false;
+        }
+        final Type[] args = Type.getArgumentTypes(descriptor);
+        if (args.length == 0) {
+            return false;
+        }
+        for (final Type arg : args) {
+            final int sort = arg.getSort();
+            if (sort == Type.OBJECT && "java/lang/String".equals(arg.getInternalName())) {
+                continue;
+            }
+            if (sort >= Type.BOOLEAN && sort <= Type.DOUBLE) {
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean hasUninstantiatedFactoryBeanOrPrototypeConflict(
+        final BeanDefinitionRegistry definitions,
+        final ConfigurableListableBeanFactory beans,
+        final Class<?> type
+    ) {
+        final List<NamedBeanDefinition> allDefinitions = collectDefinitionsWithNested(definitions);
+        if (allDefinitions == null) {
+            return true;
+        }
+        for (final NamedBeanDefinition entry : allDefinitions) {
+            final String beanName = entry.beanName();
+            final BeanDefinition definition = entry.definition();
+            try {
+                if (beanName != null && beans.containsSingleton(beanName)) {
+                    continue;
+                }
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            final ResolvedFactoryDef resolved = resolveInheritedFactoryDef(definitions, definition);
+            if (resolved == null) {
+                return true;
+            }
+            if (!definition.isAbstract() && (type.getName().equals(resolved.className())
+                || type.getName().equals(resolved.declaredTypeName()))) {
+                return true;
+            }
+            if (resolved.instanceSupplier() != null
+                && !excludedName(resolved.instanceSupplier().getClass().getName())) {
+                return true;
+            }
+            if (presentText(resolved.className())
+                && classHierarchyIsSpringInvokingBean(resolved.className(), type.getClassLoader())) {
+                return true;
+            }
+            if (presentText(resolved.className()) && !excludedName(resolved.className())
+                && classHierarchyImplementsFactoryBean(resolved.className(), type.getClassLoader())) {
+                if (factoryBeanClassNameProductMayMatch(resolved.className(), type, type.getClassLoader())) {
+                    return true;
+                }
+            }
+            if (presentText(resolved.factoryMethodName())) {
+                final Set<String> owners = new LinkedHashSet<>();
+                if (presentText(resolved.factoryBeanName())) {
+                    final String declaredOwner = owningClassName(definitions, resolved.factoryBeanName());
+                    if (presentText(declaredOwner)) {
+                        owners.add(declaredOwner);
+                    }
+                    final String runtimeOwner = liveFactoryOwnerClassName(beans, resolved.factoryBeanName());
+                    if (presentText(runtimeOwner)) {
+                        owners.add(runtimeOwner);
+                    }
+                }
+                if (presentText(resolved.className())) {
+                    owners.add(resolved.className());
+                }
+                if (owners.isEmpty()) {
+                    return true;
+                }
+                for (final String owner : owners) {
+                    if (excludedName(owner)) {
+                        continue;
+                    }
+                    final byte[] ownerBytes = classFileBytes(type.getClassLoader(), owner);
+                    if (ownerBytes == null) {
+                        return true;
+                    }
+                    if (factoryMethodDeclaredOnlyInExcludedHierarchy(
+                        ownerBytes, resolved.factoryMethodName(), type.getClassLoader())) {
+                        continue;
+                    }
+                    if (applicationFactoryReturnsTargetOrFactoryBean(
+                        owner, resolved.factoryMethodName(), type, type.getClassLoader())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean factoryBeanClassNameProductMayMatch(
+        final String binaryName,
+        final Class<?> target,
+        final ClassLoader loader
+    ) {
+        final String returnType = concreteFactoryBeanGetObjectReturnByName(binaryName, loader);
+        if (returnType == null || "java.lang.Object".equals(returnType)) {
+            return true;
+        }
+        return target.getName().equals(returnType) || hierarchyMayContain(target, returnType);
+    }
+
+    private static String concreteFactoryBeanGetObjectReturnByName(
+        final String binaryName,
+        final ClassLoader loader
+    ) {
+        String internal = binaryName.replace('.', '/');
+        final Set<String> seen = new LinkedHashSet<>();
+        for (int depth = 0; depth < 16 && internal != null && !"java/lang/Object".equals(internal)
+            && seen.add(internal); depth++) {
+            final byte[] bytes = classBytesOrPlatform(loader, internal);
+            if (bytes == null) {
+                return null;
+            }
+            final String[] foundReturn = {null};
+            final String[] nextSuper = {null};
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(
+                        final int version, final int access, final String name,
+                        final String signature, final String superName, final String[] interfaces
+                    ) {
+                        nextSuper[0] = superName;
+                    }
+
+                    @Override
+                    public MethodVisitor visitMethod(
+                        final int access, final String name, final String descriptor,
+                        final String signature, final String[] exceptions
+                    ) {
+                        if ("getObject".equals(name)
+                            && descriptor != null && descriptor.startsWith("()")
+                            && (access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC | Opcodes.ACC_STATIC
+                                | Opcodes.ACC_ABSTRACT)) == 0) {
+                            final String ret = objectReturnName(descriptor);
+                            if (presentText(ret)) {
+                                foundReturn[0] = ret;
+                            }
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            if (foundReturn[0] != null) {
+                return foundReturn[0];
+            }
+            internal = nextSuper[0];
+        }
+        return null;
+    }
+
+    private static boolean applicationFactoryReturnsTargetOrFactoryBean(
+        final String ownerBinary,
+        final String methodName,
+        final Class<?> target,
+        final ClassLoader loader
+    ) {
+        final ArrayDeque<String> pending = new ArrayDeque<>();
+        final Set<String> seen = new LinkedHashSet<>();
+        pending.add(ownerBinary.replace('.', '/'));
+        while (!pending.isEmpty()) {
+            final String internal = pending.removeFirst();
+            if (internal == null || "java/lang/Object".equals(internal) || !seen.add(internal)) {
+                continue;
+            }
+            if (seen.size() > 32) {
+                return true;
+            }
+            final byte[] bytes = classBytesOrPlatform(loader, internal);
+            if (bytes == null) {
+                return true;
+            }
+            final String[] superInternal = {null};
+            final List<String> ifaces = new ArrayList<>();
+            final List<String> returns = new ArrayList<>();
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(
+                        final int version, final int access, final String name,
+                        final String signature, final String superName, final String[] interfaces
+                    ) {
+                        superInternal[0] = superName;
+                        if (interfaces != null) {
+                            Collections.addAll(ifaces, interfaces);
+                        }
+                    }
+
+                    @Override
+                    public MethodVisitor visitMethod(
+                        final int access, final String name, final String descriptor,
+                        final String signature, final String[] exceptions
+                    ) {
+                        if (methodName.equals(name)
+                            && (access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) == 0) {
+                            returns.add(objectReturnName(descriptor));
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return true;
+            }
+            for (final String ret : returns) {
+                if (!presentText(ret)) {
+                    continue;
+                }
+                if (target.getName().equals(ret) || hierarchyMayContain(target, ret)
+                    || classHierarchyImplementsFactoryBean(ret, loader)) {
+                    return true;
+                }
+            }
+            if (superInternal[0] != null && !"java/lang/Object".equals(superInternal[0])) {
+                pending.add(superInternal[0]);
+            }
+            for (final String iface : ifaces) {
+                if (iface != null && !"java/lang/Object".equals(iface)) {
+                    pending.add(iface);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean datastoreServiceFactoryBeanProvenUnrelated(
+        final Object factoryBean,
+        final Class<?> factoryBeanClass,
+        final Class<?> target
+    ) {
+        if (factoryBean == null || factoryBeanClass == null || target == null
+            || factoryBean.getClass() != factoryBeanClass
+            || !"org.grails.datastore.mapping.config.DatastoreServiceMethodInvokingFactoryBean"
+                .equals(factoryBeanClass.getName())) {
+            return false;
+        }
+        try {
+            if (!(factoryBean instanceof org.springframework.beans.factory.config.MethodInvokingFactoryBean invoker)) {
+                return false;
+            }
+            if (!"getService".equals(invoker.getTargetMethod())) {
+                return false;
+            }
+            final Object targetObj = invoker.getTargetObject();
+            if (targetObj != null && !excludedName(
+                org.springframework.util.ClassUtils.getUserClass(AopUtils.getTargetClass(targetObj)).getName())) {
+                return false;
+            }
+            final Class<?> targetCls = invoker.getTargetClass();
+            if (targetCls != null && !excludedName(targetCls.getName())) {
+                return false;
+            }
+            final java.lang.reflect.Field serviceClassField = factoryBeanClass.getDeclaredField("serviceClass");
+            serviceClassField.setAccessible(true);
+            final Object declaredService = serviceClassField.get(factoryBean);
+            if (!(declaredService instanceof Class<?> serviceClass) || serviceClass == Object.class
+                || serviceClass.isAssignableFrom(target) || target.isAssignableFrom(serviceClass)) {
+                return false;
+            }
+            final java.lang.reflect.Field singletonObjectField =
+                org.springframework.beans.factory.config.MethodInvokingFactoryBean.class
+                    .getDeclaredField("singletonObject");
+            singletonObjectField.setAccessible(true);
+            final Object cached = singletonObjectField.get(factoryBean);
+            return cached == null
+                || (cached.getClass() != target && AopUtils.getTargetClass(cached) != target);
+        } catch (final ReflectiveOperationException | RuntimeException | LinkageError exception) {
+            return false;
+        }
+    }
+
+    private static Map<?, ?> factoryBeanObjectCache(final ConfigurableListableBeanFactory beans) {
+        if (!(beans instanceof FactoryBeanRegistrySupport)) {
+            return null;
+        }
+        try {
+            final java.lang.reflect.Field field =
+                FactoryBeanRegistrySupport.class.getDeclaredField("factoryBeanObjectCache");
+            field.setAccessible(true);
+            final Object value = field.get(beans);
+            return value instanceof Map<?, ?> map ? map : null;
+        } catch (final ReflectiveOperationException | RuntimeException | LinkageError exception) {
+            return null;
+        }
+    }
+
+    private static boolean factoryBeanProductMayMatch(final Class<?> factoryBeanClass, final Class<?> target) {
+        if (factoryBeanClass == null || target == null) {
+            return true;
+        }
+        final String returnType = concreteFactoryBeanGetObjectReturn(factoryBeanClass);
+        if (returnType == null) {
+            return true;
+        }
+        if (!"java.lang.Object".equals(returnType)) {
+            return target.getName().equals(returnType) || hierarchyMayContain(target, returnType);
+        }
+        if (!excludedName(factoryBeanClass.getName())) {
+            return true;
+        }
+        try {
+            final Class<?> genericProduct = ResolvableType.forClass(factoryBeanClass)
+                .as(FactoryBean.class).getGeneric(0).resolve();
+            if (genericProduct != null && genericProduct != Object.class
+                && !genericProduct.isAssignableFrom(target) && !target.isAssignableFrom(genericProduct)) {
+                return false;
+            }
+        } catch (final RuntimeException | LinkageError ignored) {
+            return true;
+        }
+        return true;
+    }
+
+    private static String concreteFactoryBeanGetObjectReturn(final Class<?> factoryBeanClass) {
+        Class<?> current = factoryBeanClass;
+        for (int depth = 0; depth < 16 && current != null && current != Object.class; depth++) {
+            final byte[] bytes = currentBytes(current);
+            if (bytes == null) {
+                return null;
+            }
+            final String[] foundReturn = {null};
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public MethodVisitor visitMethod(
+                        final int access, final String name, final String descriptor,
+                        final String signature, final String[] exceptions
+                    ) {
+                        if ("getObject".equals(name)
+                            && descriptor != null && descriptor.startsWith("()")
+                            && (access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC | Opcodes.ACC_STATIC
+                                | Opcodes.ACC_ABSTRACT)) == 0) {
+                            final String ret = objectReturnName(descriptor);
+                            if (presentText(ret)) {
+                                foundReturn[0] = ret;
+                            }
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (final RuntimeException | LinkageError exception) {
+                return null;
+            }
+            if (foundReturn[0] != null) {
+                return foundReturn[0];
+            }
+            current = current.getSuperclass();
+        }
+        return null;
+    }
+
+    private static boolean alreadyInstantiatedUnrelatedSingleton(
+        final ConfigurableListableBeanFactory beans,
+        final String beanName,
+        final BeanDefinition definition,
+        final Class<?> type
+    ) {
+        try {
+            if (definition.isAbstract() || !definition.isSingleton()
+                || presentText(definition.getParentName())
+                || !beans.containsSingleton(beanName)) {
+                return false;
+            }
+            final Object singleton = beans.getSingleton(beanName);
+            return singleton != null
+                && singleton.getClass() != type
+                && AopUtils.getTargetClass(singleton) != type;
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+    }
+
+    private static boolean collectOwnPlainJavaLifecycle(
+        final BeanDefinitionRegistry registry,
+        final BeanDefinition root,
+        final Class<?> type,
+        final Set<String> names
+    ) {
+        try {
+            if (root.isAbstract() || !root.isSingleton()) {
+                return false;
+            }
+        } catch (final RuntimeException | LinkageError exception) {
+            return false;
+        }
+        String className = null;
+        String declaredTypeName = null;
+        String factoryMethodName = null;
+        String factoryBeanName = null;
+        String[] initNames = null;
+        String[] destroyNames = null;
+        Object instanceSupplier = null;
+        final Set<String> seenParents = new LinkedHashSet<>();
+        BeanDefinition current = root;
+        for (int depth = 0; depth < 8 && current != null; depth++) {
+            if (className == null) {
+                final boolean[] failed = {false};
+                final String localClass = readBeanClassName(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (presentText(localClass)) {
+                    className = localClass;
+                }
+            }
+            if (factoryMethodName == null) {
+                final boolean[] failed = {false};
+                final String localMethod = readFactoryMethodName(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (presentText(localMethod)) {
+                    factoryMethodName = localMethod;
+                }
+            }
+            if (factoryBeanName == null) {
+                final boolean[] failed = {false};
+                final String localFactoryBean = readFactoryBeanName(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (presentText(localFactoryBean)) {
+                    factoryBeanName = localFactoryBean;
+                }
+            }
+            if (declaredTypeName == null && factoryMethodName == null) {
+                final boolean[] failed = {false};
+                final String localType = readExplicitProductType(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (localType != null) {
+                    declaredTypeName = localType;
+                }
+            }
+            if (initNames == null) {
+                final String[] read = lifecycleMethodNames(current, true);
+                if (read == UNREADABLE_METHOD_NAMES) {
+                    return false;
+                }
+                if (read != null) {
+                    initNames = read;
+                }
+            }
+            if (destroyNames == null) {
+                final String[] read = lifecycleMethodNames(current, false);
+                if (read == UNREADABLE_METHOD_NAMES) {
+                    return false;
+                }
+                if (read != null) {
+                    destroyNames = read;
+                }
+            }
+            if (instanceSupplier == null) {
+                final boolean[] failed = {false};
+                final Object supplier = readInstanceSupplier(current, failed);
+                if (failed[0]) {
+                    return false;
+                }
+                if (supplier != null) {
+                    instanceSupplier = supplier;
+                }
+            }
+            final String parentName;
+            try {
+                parentName = current.getParentName();
+            } catch (final RuntimeException | LinkageError exception) {
+                return false;
+            }
+            if (!presentText(parentName)) {
+                if (presentText(factoryMethodName) || presentText(factoryBeanName) || instanceSupplier != null
+                    || UNRESOLVED.equals(declaredTypeName)
+                    || declaredTypeName != null && !type.getName().equals(declaredTypeName)
+                    || !type.getName().equals(className)) {
+                    return false;
+                }
+                addConfiguredMethods(names, initNames);
+                addConfiguredMethods(names, destroyNames);
+                return true;
+            }
+            if (!seenParents.add(parentName)) {
+                return false;
+            }
+            final BeanDefinition parent = registeredDefinition(registry, parentName);
+            if (parent == null) {
+                return false;
+            }
+            current = parent;
+        }
+        return false;
+    }
+
     static Set<String> configuredLifecycleMethods(final BeanDefinitionRegistry registry, final Class<?> type) {
         if (registry == null || type == null || type.isPrimitive() || type.isArray()) {
             return Set.of();
@@ -8458,12 +12973,9 @@ final class ControllerRefreshEvidence {
             || internal.startsWith("org/springframework/beans/annotation/")) {
             return true;
         }
-        return "jakarta/annotation/PostConstruct".equals(internal)
-            || "javax/annotation/PostConstruct".equals(internal)
+        return OtherBeanMethodScanner.LIFECYCLE_ANNOTATIONS.contains(internal.replace('/', '.'))
             || "jakarta/annotation/PreDestroy".equals(internal)
-            || "javax/annotation/PreDestroy".equals(internal)
-            || "jakarta/annotation/Resource".equals(internal)
-            || "javax/annotation/Resource".equals(internal);
+            || "javax/annotation/PreDestroy".equals(internal);
     }
 
     private static boolean initializationRootAnnotation(final ClassLoader loader, final String descriptor) {
