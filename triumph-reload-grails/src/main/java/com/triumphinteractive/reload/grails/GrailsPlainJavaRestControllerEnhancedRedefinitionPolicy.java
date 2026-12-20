@@ -1,16 +1,9 @@
 package com.triumphinteractive.reload.grails;
 
 import java.nio.file.Path;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.Supplier;
-import org.springframework.aop.support.AopUtils;
-import org.springframework.beans.factory.BeanFactory;
-import org.springframework.beans.factory.FactoryBean;
-import org.springframework.beans.factory.HierarchicalBeanFactory;
-import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.web.bind.annotation.RestController;
 import com.triumphinteractive.reload.core.ClassShape;
@@ -43,8 +36,9 @@ public final class GrailsPlainJavaRestControllerEnhancedRedefinitionPolicy imple
         }
     }
 
-    private static boolean allowsRequest(final EnhancedRedefinitionRequest request) {
-        if (request.classifiedTier() != ReloadTier.CONTEXT_REBUILD || request.changedSourcePaths().size() != 1
+    static boolean allowsRequest(final EnhancedRedefinitionRequest request) {
+        if (request.classifiedTier() != ReloadTier.CONTEXT_REBUILD || request.statelessGormFinder()
+            || !request.generatedOutputChanges().isEmpty() || request.changedSourcePaths().size() != 1
             || request.classChanges().size() != 1) {
             return false;
         }
@@ -60,7 +54,7 @@ public final class GrailsPlainJavaRestControllerEnhancedRedefinitionPolicy imple
         }
         final Class<?> loadedClass = change.loadedClass().get();
         if (loadedClass.isAnnotation() || loadedClass.isEnum() || loadedClass.isInterface() || loadedClass.isRecord()
-            || loadedClass.isSynthetic()) {
+            || loadedClass.isSynthetic() || groovy.lang.GroovyObject.class.isAssignableFrom(loadedClass)) {
             return false;
         }
         final String internalName = change.binaryName().replace('.', '/');
@@ -81,33 +75,7 @@ public final class GrailsPlainJavaRestControllerEnhancedRedefinitionPolicy imple
             return false;
         }
         final ConfigurableApplicationContext context = contextSupplier.get();
-        if (context == null || !context.isActive()) {
-            return false;
-        }
-        Object candidate = null;
-        BeanFactory current = context.getBeanFactory();
-        while (current instanceof ConfigurableListableBeanFactory beans) {
-            final Set<String> matchingNames = new HashSet<>(
-                List.of(beans.getBeanNamesForType(loadedClass, true, false)));
-            for (final String name : beans.getSingletonNames()) {
-                if (name.startsWith("&")) {
-                    continue;
-                }
-                final Object singleton = beans.getSingleton(name);
-                if (singleton != null && AopUtils.getTargetClass(singleton) == loadedClass) {
-                    matchingNames.add(name);
-                }
-            }
-            for (final String name : matchingNames) {
-                final Object singleton = beans.getSingleton(name);
-                if (singleton == null || singleton instanceof FactoryBean<?> || beans.isFactoryBean(name)
-                    || singleton.getClass() != loadedClass || AopUtils.isAopProxy(singleton) || candidate != null) {
-                    return false;
-                }
-                candidate = singleton;
-            }
-            current = beans instanceof HierarchicalBeanFactory hierarchy ? hierarchy.getParentBeanFactory() : null;
-        }
-        return candidate != null;
+        return context != null && context.isActive()
+            && ControllerRefreshEvidence.hasUniquePlainJavaTarget(context.getBeanFactory(), loadedClass);
     }
 }

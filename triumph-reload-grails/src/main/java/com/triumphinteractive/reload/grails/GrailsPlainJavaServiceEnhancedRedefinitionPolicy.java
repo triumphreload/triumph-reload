@@ -4,11 +4,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
-import org.springframework.aop.support.AopUtils;
-import org.springframework.beans.factory.BeanFactory;
-import org.springframework.beans.factory.FactoryBean;
-import org.springframework.beans.factory.HierarchicalBeanFactory;
-import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.stereotype.Service;
 import com.triumphinteractive.reload.core.ClassShape;
@@ -39,9 +34,9 @@ public final class GrailsPlainJavaServiceEnhancedRedefinitionPolicy implements E
         }
     }
 
-    private static boolean allowsRequest(final EnhancedRedefinitionRequest request) {
-        if (request.classifiedTier() != ReloadTier.CONTEXT_REBUILD
-            || request.changedSourcePaths().size() != 1
+    static boolean allowsRequest(final EnhancedRedefinitionRequest request) {
+        if (request.classifiedTier() != ReloadTier.CONTEXT_REBUILD || request.statelessGormFinder()
+            || !request.generatedOutputChanges().isEmpty() || request.changedSourcePaths().size() != 1
             || request.classChanges().size() != 1) {
             return false;
         }
@@ -57,7 +52,8 @@ public final class GrailsPlainJavaServiceEnhancedRedefinitionPolicy implements E
         }
         final Class<?> loadedClass = change.loadedClass().get();
         if (loadedClass.isAnnotation() || loadedClass.isEnum()
-            || loadedClass.isInterface() || loadedClass.isRecord() || loadedClass.isSynthetic()) {
+            || loadedClass.isInterface() || loadedClass.isRecord() || loadedClass.isSynthetic()
+            || groovy.lang.GroovyObject.class.isAssignableFrom(loadedClass)) {
             return false;
         }
         final String simpleName = loadedClass.getSimpleName();
@@ -82,30 +78,8 @@ public final class GrailsPlainJavaServiceEnhancedRedefinitionPolicy implements E
             return false;
         }
         final ConfigurableApplicationContext context = contextSupplier.get();
-        if (context == null || !context.isActive()) {
-            return false;
-        }
-        Object candidate = null;
-        BeanFactory current = context.getBeanFactory();
-        while (current instanceof ConfigurableListableBeanFactory beans) {
-            for (final String name : beans.getSingletonNames()) {
-                if (name.startsWith("&")) {
-                    continue;
-                }
-                final Object singleton = beans.getSingleton(name);
-                if (singleton instanceof FactoryBean<?> || beans.isFactoryBean(name)) {
-                    continue;
-                }
-                if (singleton != null && singleton.getClass() == loadedClass) {
-                    if (candidate != null) {
-                        return false;
-                    }
-                    candidate = singleton;
-                }
-            }
-            current = beans instanceof HierarchicalBeanFactory hierarchy ? hierarchy.getParentBeanFactory() : null;
-        }
-        return candidate != null && !AopUtils.isAopProxy(candidate);
+        return context != null && context.isActive()
+            && ControllerRefreshEvidence.hasUniquePlainJavaTarget(context.getBeanFactory(), loadedClass);
     }
 
 }

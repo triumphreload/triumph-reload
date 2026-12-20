@@ -224,6 +224,11 @@ public final class GrailsPostRedefinitionHandler implements PostRedefinitionHand
                 return PostRedefinitionOutcome.contextRebuild(Duration.ofNanos(System.nanoTime() - startedAt),
                     "Certified finder scope evidence did not match post-redefinition state.");
             }
+            final boolean plainJavaEnhanced = isApprovedPlainJavaEnhanced(request, sources, artefacts, redefinedClasses);
+            if (request.isPresent() && !finder && !plainJavaEnhanced) {
+                return PostRedefinitionOutcome.contextRebuild(Duration.ofNanos(System.nanoTime() - startedAt),
+                    "Enhanced redefinition could not be verified as safe in place.");
+            }
             // Compiled GSPs dispatch tag invocations dynamically through TagLibraryLookup to the
             // TagLib bean's closure. When only one isolated, direct tag-property closure's
             // servlet-observed doCall literal changed (and the enclosing TagLib metadata/namespace/
@@ -236,7 +241,13 @@ public final class GrailsPostRedefinitionHandler implements PostRedefinitionHand
                 && requestEdit.method().startsWith("doCall(")
                 && isDirectTagPropertyClosure(artefacts.getFirst().loadedClass(), requestEdit.owner());
             report = sequencer.refreshAfterRedefinition(artefacts, tracked,
-                requestOnly || refreshedConstraints || finder, preserveTaglibTemplates);
+                requestOnly || refreshedConstraints || finder || plainJavaEnhanced, preserveTaglibTemplates);
+            if (plainJavaEnhanced && !report.jvmRestartRequired() && !report.contextRebuildRequired()
+                && !report.degraded()) {
+                org.springframework.util.ReflectionUtils.clearCache();
+                org.springframework.core.annotation.AnnotationUtils.clearCache();
+                org.springframework.core.ResolvableType.clearCache();
+            }
         } finally {
             pluginRollbackUnsafe = tracked.attempted();
         }
@@ -262,6 +273,102 @@ public final class GrailsPostRedefinitionHandler implements PostRedefinitionHand
                 "Grails plugin refresh failed: " + String.join("; ", plugins.failures()));
         }
         return PostRedefinitionOutcome.success(duration, "Grails refresh completed in place.");
+    }
+
+    private boolean isApprovedPlainJavaEnhanced(
+        final java.util.Optional<com.triumphinteractive.reload.engine.EnhancedRedefinitionRequest> request,
+        final List<Path> sources,
+        final List<GrailsRefreshSequencer.ChangedArtefact> artefacts,
+        final List<Class<?>> redefinedClasses
+    ) {
+        try {
+            if (request == null || request.isEmpty() || redefinedClasses == null || requestEdit != null
+                || command != null || finderScopeSource != null || sources.size() != 1 || artefacts.size() != 1) {
+                return false;
+            }
+            final com.triumphinteractive.reload.engine.EnhancedRedefinitionRequest enhanced = request.orElseThrow();
+            if (enhanced.statelessGormFinder() || !enhanced.generatedOutputChanges().isEmpty()) {
+                return false;
+            }
+            com.triumphinteractive.reload.engine.EnhancedRedefinitionRequest.ClassChange structuralChange = null;
+            for (final com.triumphinteractive.reload.engine.EnhancedRedefinitionRequest.ClassChange candidate
+                : enhanced.classChanges()) {
+                if (candidate.delta().structural()) {
+                    if (structuralChange != null) {
+                        return false;
+                    }
+                    structuralChange = candidate;
+                } else if (!candidate.previousShape().equals(candidate.currentShape())) {
+                    return false;
+                }
+            }
+            if (structuralChange == null) {
+                return false;
+            }
+            final Path normalizedSource = sources.getFirst().toAbsolutePath().normalize();
+            if (!normalizedSource.equals(structuralChange.owningSource())
+                || !enhanced.changedSourcePaths().contains(normalizedSource)) {
+                return false;
+            }
+            final GrailsRefreshSequencer.ChangedArtefact artefact = artefacts.getFirst();
+            final Class<?> loadedClass = artefact.loadedClass();
+            if (artefact.structural() || artefact.newlyCreated() || loadedClass == null
+                || structuralChange.loadedClass().orElse(null) != loadedClass
+                || !normalizedSource.equals(artefact.path().toAbsolutePath().normalize())
+                || !redefinedClasses.equals(List.of(loadedClass))
+                || groovy.lang.GroovyObject.class.isAssignableFrom(loadedClass)) {
+                return false;
+            }
+            final com.triumphinteractive.reload.engine.EnhancedRedefinitionRequest singleRequest =
+                new com.triumphinteractive.reload.engine.EnhancedRedefinitionRequest(
+                    enhanced.classifiedTier(), List.of(structuralChange.owningSource()), List.of(structuralChange));
+            final GrailsArtefactType type = artefact.type();
+            if (type == GrailsArtefactType.SERVICE) {
+                if (ArtefactClassifier.classify(artefact.path()) != GrailsArtefactType.SERVICE
+                    || !GrailsPlainJavaServiceEnhancedRedefinitionPolicy.allowsRequest(singleRequest)) {
+                    return false;
+                }
+                final org.springframework.stereotype.Service annotation =
+                    loadedClass.getDeclaredAnnotation(org.springframework.stereotype.Service.class);
+                if (annotation == null || !annotation.value().isEmpty()) {
+                    return false;
+                }
+            } else if (type == GrailsArtefactType.CONTROLLER) {
+                if (ArtefactClassifier.classify(artefact.path()) != GrailsArtefactType.CONTROLLER
+                    || !GrailsPlainJavaRestControllerEnhancedRedefinitionPolicy.allowsRequest(singleRequest)
+                    || runtime.controllerMetadata(loadedClass).isPresent()) {
+                    return false;
+                }
+                final org.springframework.web.bind.annotation.RestController annotation =
+                    loadedClass.getDeclaredAnnotation(org.springframework.web.bind.annotation.RestController.class);
+                if (annotation == null || !annotation.value().isEmpty()) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            final byte[] previousBytes = GrailsRefreshSequencer.previousClassBytes(loadedClass);
+            if (previousBytes == null) {
+                return false;
+            }
+            final org.springframework.beans.factory.support.BeanDefinitionRegistry registry =
+                runtime.beanDefinitionRegistry().orElse(null);
+            if (registry == null) {
+                return false;
+            }
+            final java.util.Set<String> configuredLifecycle =
+                ControllerRefreshEvidence.plainJavaConfiguredLifecycleMethods(registry, loadedClass);
+            if (ControllerRefreshEvidence.plainJavaInitializerChanged(loadedClass, previousBytes, configuredLifecycle)) {
+                return false;
+            }
+            if (ControllerRefreshEvidence.plainJavaExternalCaptureUnproved(loadedClass, previousBytes, registry)) {
+                return false;
+            }
+            return type != GrailsArtefactType.CONTROLLER
+                || !ControllerRefreshEvidence.metadataChanged(loadedClass, previousBytes);
+        } catch (final RuntimeException | LinkageError ignored) {
+            return false;
+        }
     }
 
     private boolean expectedTargets(final List<Class<?>> redefined) {
