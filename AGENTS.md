@@ -10,6 +10,10 @@ Never use em dashes or en dashes (including Unicode em/en dashes and HTML `&mdas
 - Never claim "sub-second" reloading across all edits. In-place and resource edits are fast (54 ms to 0.98 s), while structural and config edits run same-PID context rebuilds (3.86 to 7.33 s). Link to [JRebel](https://www.jrebel.com/) upfront for teams that need sub-second reloading on every structural change.
 - Clearly define JetBrains Runtime (JBR) as JetBrains' free, open-source (GPLv2+CE) OpenJDK 21/25 build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), and separate what JBR provides from what Triumph Reload provides.
 
+## Supported minor patch policy
+
+Whenever rebuilding, rechecking, or preparing a release on a maintained line (`1.0.x` or `2.0.x`), bump every supported Grails minor (`8.0.x`, `8.1.x`, `9.0.x`, and future supported minors) to its latest published patch release on Maven Central (along with aligned Spring Boot, Groovy, and Jackson patch versions), certify any updated AST transform provider JARs in `certified-distributions.txt`, verify Jackson codec inventories, and retest on that latest patch. Staying on the latest patch of each supported minor is mandatory so Triumph Reload stays verified against security updates users adopt immediately.
+
 ## Comparison runs
 
 Do not start a full `proveScaleComparison`. The default is five modes, 21 edits, five measured iterations, and one warmup. That is hours. It is forbidden until a Triumph-only slice is clean.

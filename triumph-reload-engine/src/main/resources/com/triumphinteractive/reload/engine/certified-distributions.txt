@@ -79,6 +79,34 @@ fd1ddecc011cbb9102c1a944bf9c99f8189ed551 # Groovy JSON 5.1.3
 23e9db9fdb8f2edcb1b15d442260208aa82ab6ee # Groovy XML 5.1.3
 d718d6107574d953ce7bbb6f604cd30b3e60c321 # Groovy macro 5.1.3
 
+# Grails 8.0.1 & certified provider JARs
+grails-core:ae00cd26cff97c38fbac51b84a34514794c3d0e7 # grails-core 8.0.1
+3f87b96a011c2295a1d4e8db693b984a83ca3bc3 # grails-core-cli 8.0.1
+fa420864b38321037cf914db98ac328b480b817f # grails-datamapping-core 8.0.1
+a5a4fbf6c070723e832dda655d7ddefa7ecc173d # grails-datamapping-support 8.0.1
+ea7d300c0eb01c24dafe4cf830bc1c7172dbda8 # grails-datastore-core 8.0.1
+134ae5273b2a22f7822bcc7733d1692c54bce0c3 # grails-data-hibernate5-core 8.0.1
+1a791c37ac72db8fb477112178d524e29d28a524 # grails-data-hibernate5 8.0.1
+4bb2dee46a295025f3818e8bf55aa288c6c6c8f2 # grails-data-hibernate7-core 8.0.1
+4932e13548e0ab1a14c01421a562a745ca397005 # grails-controllers 8.0.1
+761d15037c8107c84214f65e55850c525496323f # grails-converters 8.0.1
+de3fba565186df1392d1f2036494a5aac4c2dcf8 # grails-databinding 8.0.1
+10d27171788e17456a92c6b666b884bd51b84645 # grails-web-databinding 8.0.1
+e7e226c740eba2a8a369ca6ef945c87e8d369ac0 # grails-web-core 8.0.1
+97bf6da567029acde263e1a6049c67c830457d0a # grails-web-common 8.0.1
+5d2e94faf2146f8399823cc13efd887d98f178c9 # grails-web-mvc 8.0.1
+a81e5ad6ead290b0542e501f36b60ec7d2c92d9d # grails-services 8.0.1
+432391f3976e128a566e401b8fc513cb667d7d03 # grails-domain-class 8.0.1
+872745d08d4477fe35941fcdda95e6d998d96ee6 # grails-rest-transforms 8.0.1
+9f067813236f4e5a7941184a5f52cb7b139aa7ba # grails-gsp 8.0.1
+ff7e11db9370c615b47a0386182dd6b51c3d604e # grails-taglib 8.0.1
+770b0f6f61dcf97f0ab6baf365b9d7b773a65cfe # grails-web-taglib 8.0.1
+c58985fe2124a78a66a97213e3ac9817102da02d # grails-interceptors 8.0.1
+a6ae4a354bc0a0b35afce0a292fe5da7c6680688 # grails-validation 8.0.1
+fc4c74551d0e78297b3b4e1590a7e05fdc151bd4 # grails-codecs 8.0.1
+273aa0cd05dc7e57158ef4bee9415b1b44f20748 # grails-codecs-core 8.0.1
+1b901c6805ccbe99d0e00be66a090e5b70856fdb # grails-mimetypes 8.0.1
+
 # Grails 8.1.0 & certified provider JARs
 grails-core:e05e0921885fa22071fcd878128cca5cb1217abd # grails-core 8.1.0
 8eb6b52f92f2eb01eaf03887354f815e43a7b55b # grails-core-cli 8.1.0

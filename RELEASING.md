@@ -1,25 +1,32 @@
 # Releasing Triumph Reload
 
-This is the internal maintainer release procedure for `1.0.0-RC1`. Nothing is published by `build`
-or the local verification commands below. All seven artifacts and the Gradle plugin must use the
-same version. The default development and release branch is `1.0.x`, using `1.0.0-SNAPSHOT`;
-changes are merged forward to `master`. Set `1.0.0-RC1` when cutting the first release on `1.0.x`.
-Triumph Reload is a development-time tool, not a runtime for production workloads.
+This is the internal maintainer release procedure for Triumph Reload across its maintained release
+branches. Nothing is published by `build` or the local verification commands below. All seven
+artifacts and the Gradle plugin must use the same version.
+
+- **`2.0.x` (current default):** targets Grails 9.0.0-M1+, Spring Boot 4.2+, and Groovy 6.0.1+
+  (current milestone: `2.0.0-M1`).
+- **`1.0.x` (maintenance line):** targets Grails 8.0/8.1, Spring Boot 4.1, and Groovy 5 (current
+  release candidate: `1.0.0-RC2`).
+
+Triumph Reload is a development-time tool (`bootRun` only), not a runtime for production workloads.
 
 ## Maintainer Release Checklist
 
-1. Review the `1.0.x` release snapshot and prepare the fresh public repository with one initial commit and `1.0.x` as its default branch. Do not publish the private development history or cite its commit IDs as public links. Verify all shipped file links and obtain green hosted CI for the public revision.
-2. Complete the account, credential, and public signing-key setup below. Remote publication and published-coordinate installation are separate from local publication tests and remain release steps.
-3. Cut the release on `1.0.x`: set the shared version to `1.0.0-RC1`, finalize the changelog, run local release checks, and inspect artifacts and signatures.
-4. Run the manual `release.yml` workflow on the release revision, review Central validation, and explicitly release it in the Portal. Run the separate manual `publish-plugin.yml` workflow on that same revision only after the implementation coordinates resolve from Maven Central.
-5. Verify a fresh development application using only published coordinates, without Maven Local or included builds. Confirm all seven modules resolve at the same version and exercise a reload-enabled launch on enhanced JBR.
+1. Check Maven Central for the latest patch release of every supported Grails minor on the target branch (`8.0.x` and `8.1.x` on `1.0.x`; `9.0.x` on `2.0.x`) plus aligned Spring Boot, Groovy, and Jackson patches. Bump to the latest patch of each supported minor, certify any updated AST transform provider JARs in `certified-distributions.txt`, verify Jackson codec inventories, and retest cleanly before cutting.
+2. Review the target release branch (`2.0.x` or `1.0.x`), verify all shipped file links, and obtain green hosted CI on the release commit.
+3. Complete the account, credential, and public signing-key setup below. Remote publication and published-coordinate installation are separate from local publication tests and remain release steps.
+4. Cut the release on the target branch: set the shared version in `gradle.properties` (for example `2.0.0-M1` on `2.0.x` or `1.0.0-RC2` on `1.0.x`), finalize `CHANGELOG.md` and `docs-site/`, run local release checks, and inspect artifacts and signatures.
+5. Run the manual `release.yml` workflow on the release revision, review Central validation, and explicitly release it in the Portal. Run the separate manual `publish-plugin.yml` workflow on that same revision only after the implementation coordinates resolve from Maven Central.
+6. Verify a fresh development application using only published coordinates, without Maven Local or included builds. Confirm all seven modules resolve at the same version and exercise a reload-enabled launch on enhanced JBR.
 
-## Recorded Preparation and Limits
+## Historical Recorded Preparation and Limits (Grails 8.0.0 GA Baseline)
 
-The Grails 8.0.0 GA verification on 2026-10-21 passed 28/28 public proofs, 8/8 scale proofs,
-8/8 sample application unit tests, and the Grails, engine, Spring, Gradle plugin, and verification-runner test
-tasks. These are local results, not hosted CI or a new root-wide build result. Earlier failures
-remain in [COMPATIBILITY.md](COMPATIBILITY.md).
+The Grails 8.0.0 GA verification on 2026-10-21 (historical `1.0.x` baseline) passed 28/28 public
+proofs, 8/8 scale proofs, 8/8 sample application unit tests, and the Grails, engine, Spring, Gradle
+plugin, and verification-runner test tasks. These are historical local results on the `1.0.x`
+Grails 8 line, not hosted CI or `2.0.x` Grails 9 results. Current verification status and caveats
+are maintained in [COMPATIBILITY.md](COMPATIBILITY.md).
 
 The [four-way comparison](docs-site/modules/ROOT/pages/comparison.adoc) records the published
 results and method. Keep the current numbers and Gradle-compiled HotSwap/DevTools caveats until
@@ -105,9 +112,9 @@ pluginManagement {
 ```
 
 ```groovy
-// build.gradle
+// build.gradle (use 2.0.0-SNAPSHOT on 2.0.x or 1.0.0-SNAPSHOT on 1.0.x)
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-SNAPSHOT'
+    id 'com.triumphinteractive.reload' version '2.0.0-SNAPSHOT'
 }
 
 repositories {
@@ -116,11 +123,12 @@ repositories {
 }
 ```
 
-Keep every Triumph dependency on `1.0.0-SNAPSHOT`. Release consumers use the RC1 snippets below.
+Keep every Triumph dependency on the same snapshot version (for example `2.0.0-SNAPSHOT` on `2.0.x`,
+or `1.0.0-SNAPSHOT` on `1.0.x`). Release consumers use the release verification snippets below.
 
 ## Prepare and Verify Locally
 
-1. On `1.0.x`, set `version=1.0.0-RC1` in the root `gradle.properties` for the first release; otherwise keep `version=1.0.0-SNAPSHOT`. Do not override only a subproject version: consumer tests also read that file.
+1. On the target release branch (`2.0.x` or `1.0.x`), set the shared release version in the root `gradle.properties` (for example `version=2.0.0-M1` on `2.0.x`, or `version=1.0.0-RC2` on `1.0.x`); otherwise keep the branch `-SNAPSHOT` version. Do not override only a subproject version: consumer tests also read that file.
 2. Finalize the `CHANGELOG.md` entry and verify the documented compatibility limits.
 3. Run the following commands from the repository root. They only build or write local files.
 
@@ -158,7 +166,8 @@ versions are immutable; use a new version for corrections.
 
 ## Verify Published Installation
 
-In fresh Grails 8.0.0+ and Spring Boot 4.1 applications, follow the minimal
+In fresh Grails 9.0.0-M1+ and Spring Boot 4.2+ applications for `2.0.x` (or Grails 8.0.0+ and
+Spring Boot 4.1+ applications for `1.0.x`), follow the minimal
 [getting-started setup](docs-site/modules/ROOT/pages/getting-started.adoc) using only the Plugin
 Portal and Maven Central. Do not use `mavenLocal()` or an included build. Earlier Grails versions
 are not supported. The plugin selects the framework adapter; do not add it manually.
@@ -168,10 +177,10 @@ are not supported. The plugin selects the framework adapter; do not add it manua
 ./gradlew bootRun
 ```
 
-Confirm version `1.0.0-RC1` for all resolved Triumph modules, inspect the single plugin-owned
-agent, and exercise a reload over HTTP on enhanced JBR 21 and 25. The plugin ID and all Maven
-coordinates use `com.triumphinteractive.reload`. After the cut, restore `1.0.0-SNAPSHOT` on
-`1.0.x` for development and merge forward to `master`.
+Confirm the released version (for example `2.0.0-M1` on `2.0.x` or `1.0.0-RC2` on `1.0.x`) for all
+resolved Triumph modules, inspect the single plugin-owned agent, and exercise a reload over HTTP on
+enhanced JBR 21 and 25. The plugin ID and all Maven coordinates use `com.triumphinteractive.reload`.
+After the cut, bump the branch back to its next `-SNAPSHOT` version for development.
 
 ## Publishing References
 
