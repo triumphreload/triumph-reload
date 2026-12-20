@@ -25,6 +25,17 @@ Configure Triumph Reload (development-only code reloading for Grails 9+ or Sprin
 
 This guide is also packaged as an Agent Skill at {repo-url}/skills/triumph-reload-setup/SKILL.md[`skills/triumph-reload-setup/SKILL.md`].
 
+== Choose Your Version Line
+
+Usage, configuration, and reload behavior are the same across both lines; pick the plugin version that matches your framework baseline:
+
+[cols="1,2,2",options="header"]
+|===
+|Triumph Reload line |Target frameworks |Current version
+|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+) or Spring Boot 4.2+ |`2.0.0-M1`
+|`1.0.x` |Grails 8.0 / 8.1 (Groovy 5.x) or Spring Boot 4.1 |`1.0.0-RC2`
+|===
+
 == Grails 9 Application
 
 Add this line to the existing `plugins` block in `build.gradle`, and you're ready to run:

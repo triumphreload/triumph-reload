@@ -4,11 +4,21 @@ Triumph Reload `2.0.x` supports Grails 9.0.0-M1 or later (Groovy 6.0.1+; framewo
 
 The records below aren't a platform-wide guarantee. Historical milestone executions don't extend current Grails support to prereleases.
 
+== Version Lines
+
+[cols="1,2,2,1",options="header"]
+|===
+|Line |Frameworks |Jackson 3 coverage |Latest release
+|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+), Spring Boot 4.2+ |Boot manages `3.1.8`; Grails manages `3.2.4`; explicit test lane verifies `3.3.1` |`2.0.0-M1`
+|`1.0.x` |Grails 8.0 / 8.1 (Groovy 5.x), Spring Boot 4.1 |Framework-managed Jackson 3.0 / 3.1 |`1.0.0-RC2`
+|===
+
 == Recorded Local Executions
 
 [cols="1,1,2,2,3",options="header"]
 |===
 |Date |Wrapper |Runtime on Windows 11 amd64 |Frameworks |Evidence
+|2026-12-20 |9.9.4 |Corretto 21 host; JBR 21.0.11 applications (`6cf71c5`) |Boot 4.2.0, Grails 9.0.0-M1, Groovy 6.0.1, Jackson 3.1.8 / 3.2.4 / 3.3.1 |`verifyCompatibility`, `:triumph-reload-engine:jackson331Test` (1,107/1,107), `:triumph-reload-grails:check` (463/463) + `jbrTest` (8/8), `:triumph-reload-gradle:check`, `proveScaleReloads` (11/11), 11 CPU-gated scale comparison edits, fresh `grails-web` consumer smoke test, and hosted CI `Documentation` + `JBR runtime contract verification` green on `2.0.x`.
 |2026-10-21 |9.8.0 |Corretto 21.0.11 host; JBR 21.0.11+1-b1163.116 applications |Boot 4.1.1, Grails 8.0.0 |Scoped Grails, engine, Spring, Gradle plugin, and verification-runner tests passed. Public proofs passed 28/28; scale proofs 8/8; sample application unit tests 8/8. Not a new root build execution.
 |===
 

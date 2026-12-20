@@ -22,7 +22,7 @@ Visible times from source write to matching HTTP 200 response on a 50-domain, 15
 |Structural & config edits (11 edits) |3.86 to 7.33 s (same PID) |Timeout (0/11) |6.49 to 8.07 s
 |===
 
-On the 10 edits supported by JBR enhanced JDWP HotSwap, Triumph Reload finished faster on **9 of 10 shared first edits** and **3 of 3 controller session saves** (`519 / 459 / 429 ms` vs `656 / 583 / 457 ms`), while applying all **21 of 21** scenarios in the same PID. Read the xref:comparison.adoc[full comparison, CPU-gated methodology, and limits].
+On the 10 edits supported by JBR enhanced JDWP HotSwap, Triumph Reload finished faster on **9 of 10 shared first edits** and **3 of 3 controller session saves** (`519 / 459 / 429 ms` vs `656 / 583 / 457 ms`), while applying all **21 of 21** scenarios in the same PID. Read the xref:comparison.adoc[full per-version comparison (Grails 9 and Grails 8), CPU-gated methodology, and limits].
 
 == Open Source & Commercial Support
 

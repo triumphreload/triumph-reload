@@ -7,6 +7,7 @@
   - Extended `GrailsCommandConstraints` and `GrailsRequestExecution` to verify Grails 9 / Groovy 6 `invokedynamic` (`IndyInterface.bootstrap`) bytecode for command constraints, controller `render` / exception-handler wrappers, and interceptor `request` attribute calls alongside classic call-site bytecode.
   - Audited and certified 41 Grails 9.0.0-M1 and Groovy 6.0.1 AST transform, extension module, and factory provider JARs in `certified-distributions.txt` (including `grails-xml`, `grails-data-hibernate7-core`, and `groovy-macro`).
   - Forwarded audited Grails 9 compiler system properties (`protectSqlInjectionAttacks`, `grails.compile.artefacts.closures.convert`, `grails.compile.artefacts.*.static`, `grails.taglib.warnDeprecatedClosures`, `grails.gorm.defaultIdType`, `grails.autoconfigure.exclude.liquibase`, `grails.isolated.build`, `grails.version`, `grails.beans.dsl.dumpdir`) into the isolated C2 Groovy compiler worker (`StagedGroovyWorker`) and automatically retire/respawn the worker whenever that property snapshot changes.
+  - Updated `TriumphReloadPlugin` to recognize both `org.apache.grails.gradle.grails-app` and `org.apache.grails.gradle.grails-web` so Grails web applications automatically configure `framework: grails`, `triumph-reload-grails`, and `build/classes/groovy/main`.
   - Updated build dependencies to ASM `9.11.1` and JUnit `6.1.3`.
 
 ## 1.0.0-RC2 (2026-12-19)

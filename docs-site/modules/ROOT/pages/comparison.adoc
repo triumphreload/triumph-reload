@@ -1,10 +1,38 @@
-= Grails 8 Reload Comparison
+= Grails Reload Comparison
 
-== Current CPU-Gated Incremental Comparison
+Triumph Reload maintains separate benchmark baselines for each Grails line on the same **50 GORM domain, 159-source** scale application (`samples/grails-scale`, Windows 11, JetBrains Runtime 21 with `-XX:+AllowEnhancedClassRedefinition` and `-XX:TieredStopAtLevel=1`, incremental compilation via `-Ptriumph.comparisonCompile=incremental`). Visibility runs from immediately before the source write until the complete matching HTTP 200 response arrives. Startup, baseline preparation, idle waits, and 60-second post-edit stability checks are outside the edit timer.
 
-The current comparison exercises a Grails 8 scale application with **50 GORM domains and 159 sources** on Windows 11 and JetBrains Runtime 21 (`-XX:+AllowEnhancedClassRedefinition`, `-XX:TieredStopAtLevel=1`), using incremental compilation (`-Ptriumph.comparisonCompile=incremental`). Visibility runs from immediately before the source write until the complete matching HTTP 200 response arrives. Startup, baseline preparation, idle waits, and 60-second post-edit stability checks are outside the edit timer.
+Every CPU-gated sample below passed `ComparisonCpu` qualification (5 consecutive 1-second pre-edit idle samples <= 15% total CPU, and ~205 ms `GetSystemTimes` windows throughout each edit with < 85% total CPU and <= 15% estimated background CPU). One measured iteration per cell establishes a clean CPU-qualified snapshot, not a multi-sample distribution.
 
-Every shared Triumph and enhanced HotSwap sample below passed CPU qualification on clean detached checkouts of commit `3f25f77` (5 consecutive idle samples ≤ 15% total CPU before the edit, and ~205 ms `GetSystemTimes` windows throughout each edit with < 85% total CPU and ≤ 15% estimated background CPU). All 26 accepted saves completed with **34,160 matching HTTP 200 polls** and **zero post-first-match failures**. One measured iteration per cell establishes a clean CPU-qualified snapshot, not a multi-sample distribution.
+== Grails 9.0.0-M1 (`2.0.x`) Triumph Snapshot (`6cf71c5`)
+
+Recorded on commit `6cf71c5` (Triumph Reload `2.0.0-M1`, Grails `9.0.0-M1`, Spring Boot `4.2.0`, Groovy `6.0.1`). All 11 accepted edits completed their 60-second stability check with zero post-first-match failures, zero full-application compiles, and `speculative=hit` on every Groovy edit.
+
+[cols="2,1,1,1,1,1",options="header"]
+|===
+|Edit |Tier |Grails 9.0.0-M1 (`6cf71c5`) |Grails 8.1 (`3f25f77`) |Grails 8.0 (`13777d5`) |Compile scope (9.0.0-M1)
+|Controller body |`IN_PLACE` |*0.583 s* |0.509 s |1.050 s |1 / 159
+|GORM service body |`IN_PLACE` |*0.526 s* |0.377 s |0.742 s |1 / 159
+|GORM finder (add) |`IN_PLACE_ENHANCED` |*1.154 s* |0.981 s |3.414 s |3 / 159
+|Tag library body |`IN_PLACE` |*0.437 s* |0.351 s |0.945 s |1 / 159
+|Interceptor body |`IN_PLACE` |*0.518 s* |0.337 s |0.640 s |1 / 159
+|Command constraint |`IN_PLACE` |*0.431 s* |0.330 s |0.460 s |1 / 159
+|GSP body |`RESOURCE` |*0.120 s* |0.109 s |0.119 s |cache eviction
+|GSP layout |`RESOURCE` |*0.316 s* |0.302 s |0.307 s |cache eviction
+|GSP template |`RESOURCE` |*0.113 s* |0.114 s |0.133 s |cache eviction
+|Messages (i18n) |`RESOURCE` |*0.057 s* |0.054 s |0.060 s |cache eviction
+|Controller signature |`CONTEXT_REBUILD` |*5.319 s* |n/a |7.327 s |2 / 159
+|===
+
+* **Resources:** All four GSP and i18n edits stayed within -1 ms to +14 ms of Grails 8.1 (`57 ms` to `316 ms`).
+* **In-place Groovy 6 edits:** Substantially faster than the pre-worker Grails 8.0 baseline, and +74 ms to +181 ms relative to the Grails 8.1 worker baseline due to Groovy 6 `invokedynamic` compilation/redefinition and additional verification. Narrowing that delta is planned for post-`2.0.0-M1`.
+* **Structural context rebuild (`controller-signature`):** 2.0 seconds (-27%) faster than Grails 8.0 (`5.319 s` vs. `7.327 s`; `contextStart` fell from `5,592 ms` to `4,307 ms`).
+
+Full report: {repo-url}/verification/results/2026-12-20-grails9-scale-6cf71c5.md[CPU-gated Grails 9.0.0-M1 Triumph scale snapshot (`6cf71c5`)].
+
+== Grails 8 (`1.0.x`) CPU-Gated Incremental Comparison
+
+All 26 accepted shared Triumph and enhanced HotSwap saves on commit `3f25f77` completed with **34,160 matching HTTP 200 polls** and **zero post-first-match failures**.
 
 === First Edit After Startup (21 Scenarios)
 
@@ -64,8 +92,9 @@ Run a Triumph-only single-iteration slice first from the repository root; see th
 
 Source reports and attempt CSVs:
 
-* {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77.md[CPU-gated Triumph vs HotSwap report (`3f25f77`)] and {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77-attempts.csv[all 27 recorded attempts CSV].
-* {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 incremental speed report] (21-edit structural Triumph & DevTools `DEVTOOLS` / `DEVTOOLS_BOOTRUN` baselines).
+* {repo-url}/verification/results/2026-12-20-grails9-scale-6cf71c5.md[CPU-gated Grails 9.0.0-M1 Triumph snapshot (`6cf71c5`)].
+* {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77.md[CPU-gated Grails 8.1 Triumph vs HotSwap report (`3f25f77`)] and {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77-attempts.csv[all 27 recorded attempts CSV].
+* {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 Grails 8.0 incremental speed report] (21-edit structural Triumph & DevTools `DEVTOOLS` / `DEVTOOLS_BOOTRUN` baselines).
 * Full manifest: {repo-url}/verification/results/README.md[verification/results/README.md].
 
 Source: {repo-url}/samples/grails-scale/README.md[sample application README] and {repo-url}/verification/README.md[verification guide].
