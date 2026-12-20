@@ -12,7 +12,15 @@ import java.util.Set;
 
 /** One speculative, jointly compiled control. Never used to choose the actual reload scope. */
 record FinderBaseline(List<Path> sources, Map<Path, byte[]> text, ClassLoader loader, long generation,
-                      IsolatedBaselines.OutputStamp stamp, Set<String> fingerprint, Map<String, byte[]> bytes) {
+                      IsolatedBaselines.OutputStamp stamp, Set<String> fingerprint,
+                      Map<String, String> compilerProperties, Map<String, byte[]> bytes) {
+    FinderBaseline(final List<Path> sources, final Map<Path, byte[]> text, final ClassLoader loader,
+                   final long generation, final IsolatedBaselines.OutputStamp stamp,
+                   final Set<String> fingerprint, final Map<String, byte[]> bytes) {
+        this(sources, text, loader, generation, stamp, fingerprint,
+            StagedGroovyWorker.snapshotCompilerProperties(), bytes);
+    }
+
     private static final int LIMIT = 6;
 
     // Predict direct callers only. Additional transitive, source-only or static import edges
@@ -72,6 +80,7 @@ record FinderBaseline(List<Path> sources, Map<Path, byte[]> text, ClassLoader lo
                     final ClassLoader currentLoader, final long currentGeneration,
                     final IsolatedBaselines.OutputStamp currentStamp) {
         return generation == currentGeneration && loader == currentLoader && stamp.equals(currentStamp)
+            && compilerProperties.equals(StagedGroovyWorker.snapshotCompilerProperties())
             && selection.certified() && selection.statelessService()
             && selection.editKind() == GormCompileScope.EditKind.GORM_SERVICE_FINDER_ADD
             && sources.equals(selection.sources()) && bytes.keySet().equals(selection.family())

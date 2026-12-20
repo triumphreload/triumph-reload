@@ -293,7 +293,8 @@ public final class GrailsRequestExecution {
                 result = new Edit(owner, old.method());
             }
         }
-        return result != null && mayRetainValue(candidate, result.method()) ? null : result;
+        return result != null && (mayRetainValue(previous, result.method())
+            || mayRetainValue(candidate, result.method())) ? null : result;
     }
 
     // In classic Groovy the JVM target is just CallSite.call. Resolve every array index
@@ -311,11 +312,25 @@ public final class GrailsRequestExecution {
                 }
                 return new MethodVisitor(Opcodes.ASM9) {
                     private Integer index;
+                    @Override public void visitInsn(final int opcode) {
+                        if (opcode >= Opcodes.ICONST_0 && opcode <= Opcodes.ICONST_5) {
+                            index = opcode - Opcodes.ICONST_0;
+                        } else {
+                            index = null;
+                        }
+                    }
+                    @Override public void visitIntInsn(final int opcode, final int operand) {
+                        if ((opcode == Opcodes.BIPUSH || opcode == Opcodes.SIPUSH) && operand >= 0) {
+                            index = operand;
+                        } else {
+                            index = null;
+                        }
+                    }
                     @Override public void visitLdcInsn(final Object value) {
                         if (index != null && value instanceof String site) {
                             names.merge(index, site, (a, b) -> "");
                         }
-                        index = value instanceof Integer number ? number : null;
+                        index = value instanceof Integer number && number >= 0 ? number : null;
                     }
                 };
             }
@@ -349,27 +364,56 @@ public final class GrailsRequestExecution {
             targetedLabels.addAll(handlerLabels);
             final int firstLocalSlot = firstNonParameterSlot(methodNode);
             final Map<Integer, Integer> slotWrites = countSlotWrites(methodNode);
+            final Set<AbstractInsnNode> safeGetCallSiteArrayCalls = Collections.newSetFromMap(new IdentityHashMap<>());
             final int callSiteLocal = webMethod
-                ? findCallSiteArrayLocal(methodNode, classNode.name, firstLocalSlot, slotWrites, targetedLabels)
+                ? findCallSiteArrayLocal(methodNode, classNode.name, firstLocalSlot, slotWrites, targetedLabels,
+                    safeGetCallSiteArrayCalls)
                 : -1;
             final Set<AbstractInsnNode> safeArrayStores = Collections.newSetFromMap(new IdentityHashMap<>());
             final Set<AbstractInsnNode> safeCreateMapCalls = Collections.newSetFromMap(new IdentityHashMap<>());
             final Set<AbstractInsnNode> safeSiteLoads = Collections.newSetFromMap(new IdentityHashMap<>());
+            final Set<AbstractInsnNode> safeClassicCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+            final Set<AbstractInsnNode> safeBooleanUnboxCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+            final Set<AbstractInsnNode> safeCastToTypeCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+            final Set<AbstractInsnNode> safeCompareEqualCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+            final Set<AbstractInsnNode> safeCompareIdenticalCalls = Collections.newSetFromMap(new IdentityHashMap<>());
             final Set<AbstractInsnNode> safeExceptionInvokes = Collections.newSetFromMap(new IdentityHashMap<>());
-            if (webMethod && callSiteLocal >= 0 && (methodNode.access & Opcodes.ACC_STATIC) == 0
+            final Set<AbstractInsnNode> safeIndyInsns = Collections.newSetFromMap(new IdentityHashMap<>());
+            if (webMethod && (methodNode.access & Opcodes.ACC_STATIC) == 0
                 && slotWrites.getOrDefault(0, 0) == 0) {
-                if (hasGrailsTraitRequest(classNode)) {
-                    collectSafeRequestAttributeCalls(methodNode, sites, callSiteLocal, targetedLabels, safeSiteLoads);
-                }
-                if (controller) {
-                    if (hasGrailsTraitRender(classNode)) {
-                        collectSafeRenderCalls(methodNode, sites, callSiteLocal, targetedLabels,
-                            safeArrayStores, safeCreateMapCalls, safeSiteLoads);
+                if (callSiteLocal >= 0) {
+                    if (hasGrailsTraitRequest(classNode)) {
+                        collectSafeRequestAttributeCalls(methodNode, sites, callSiteLocal, firstLocalSlot,
+                            targetedLabels, safeSiteLoads, safeClassicCalls, safeBooleanUnboxCalls,
+                            safeCompareEqualCalls);
                     }
-                    if (hasGrailsTraitExceptionHandler(classNode)) {
-                        collectSafeExceptionHandlerInvokes(methodNode, sites, callSiteLocal, firstLocalSlot,
-                            slotWrites, jumpTargetCounts, handlerLabels, targetedLabels,
-                            safeArrayStores, safeExceptionInvokes, safeSiteLoads);
+                    if (controller) {
+                        if (hasGrailsTraitRender(classNode)) {
+                            collectSafeRenderCalls(methodNode, sites, callSiteLocal, targetedLabels,
+                                safeArrayStores, safeCreateMapCalls, safeSiteLoads, safeClassicCalls);
+                        }
+                        if (hasGrailsTraitExceptionHandler(classNode)) {
+                            collectSafeExceptionHandlerInvokes(methodNode, sites, callSiteLocal, firstLocalSlot,
+                                slotWrites, jumpTargetCounts, handlerLabels, targetedLabels,
+                                safeArrayStores, safeExceptionInvokes, safeSiteLoads, safeClassicCalls,
+                                safeBooleanUnboxCalls, safeCastToTypeCalls, safeCompareIdenticalCalls);
+                        }
+                    }
+                } else {
+                    if (hasGrailsTraitRequest(classNode)) {
+                        collectSafeIndyRequestAttributeCalls(classNode, methodNode, firstLocalSlot, targetedLabels,
+                            safeIndyInsns, safeCompareEqualCalls);
+                    }
+                    if (controller) {
+                        if (hasGrailsTraitRender(classNode)) {
+                            collectSafeIndyRenderCalls(classNode, methodNode, targetedLabels,
+                                safeArrayStores, safeCreateMapCalls, safeIndyInsns);
+                        }
+                        if (hasGrailsTraitExceptionHandler(classNode)) {
+                            collectSafeIndyExceptionHandlerInvokes(classNode, methodNode, firstLocalSlot,
+                                slotWrites, jumpTargetCounts, handlerLabels, targetedLabels,
+                                safeArrayStores, safeExceptionInvokes, safeIndyInsns, safeCompareIdenticalCalls);
+                        }
                     }
                 }
             }
@@ -388,10 +432,17 @@ public final class GrailsRequestExecution {
                     }
                     continue;
                 }
-                if (insn instanceof FieldInsnNode || insn instanceof InvokeDynamicInsnNode) {
-                    // Field access includes reads of maps/lazy fields; unknown invokedynamic
-                    // bootstrap targets include property writes and require normal refresh.
+                if (insn instanceof FieldInsnNode) {
+                    // Field access includes reads of maps/lazy fields and requires normal refresh.
                     unsafe = true;
+                    callSiteLoaded = false;
+                    callSiteIndex = null;
+                } else if (insn instanceof InvokeDynamicInsnNode) {
+                    // Unknown invokedynamic bootstrap targets include property writes and arbitrary
+                    // dispatch; only proven Groovy 6 IndyInterface sequences are permitted.
+                    if (!webMethod || callSiteLocal >= 0 || !safeIndyInsns.contains(insn)) {
+                        unsafe = true;
+                    }
                     callSiteLoaded = false;
                     callSiteIndex = null;
                 } else if (insn instanceof VarInsnNode var && var.getOpcode() == Opcodes.ALOAD
@@ -399,7 +450,14 @@ public final class GrailsRequestExecution {
                     callSiteLoaded = true;
                     callSiteIndex = null;
                 } else if (insn instanceof LdcInsnNode ldc) {
-                    callSiteIndex = callSiteLoaded && ldc.cst instanceof Integer number ? number : null;
+                    if (ldc.cst instanceof org.objectweb.asm.ConstantDynamic) {
+                        unsafe = true;
+                    }
+                    callSiteIndex = callSiteLoaded && ldc.cst instanceof Integer number && number >= 0 ? number : null;
+                    callSiteLoaded = false;
+                } else if (insn instanceof IntInsnNode intInsn) {
+                    final int idx = callSiteLoaded ? nonNegativeIntConstant(intInsn) : -1;
+                    callSiteIndex = idx >= 0 ? idx : null;
                     callSiteLoaded = false;
                 } else if (insn instanceof InsnNode) {
                     final int opcode = insn.getOpcode();
@@ -411,26 +469,38 @@ public final class GrailsRequestExecution {
                         if (opcode != Opcodes.AASTORE || !safeArrayStores.contains(insn)) {
                             unsafe = true;
                         }
+                        callSiteLoaded = false;
+                        callSiteIndex = null;
                     } else if (opcode == Opcodes.AALOAD) {
                         final String site = callSiteIndex != null ? sites.get(callSiteIndex) : null;
-                        unsafe |= !webMethod || site == null || !REQUEST_SITES.contains(site)
+                        unsafe |= !webMethod || callSiteLocal < 0 || site == null || !REQUEST_SITES.contains(site)
                             || !safeSiteLoads.contains(insn);
+                        callSiteLoaded = false;
+                        callSiteIndex = null;
+                    } else if (callSiteLoaded && opcode >= Opcodes.ICONST_0 && opcode <= Opcodes.ICONST_5) {
+                        callSiteIndex = opcode - Opcodes.ICONST_0;
+                        callSiteLoaded = false;
+                    } else {
+                        callSiteLoaded = false;
+                        callSiteIndex = null;
                     }
-                    callSiteLoaded = false;
-                    callSiteIndex = null;
                 } else if (insn instanceof MethodInsnNode call) {
-                    if (!(call.owner.equals(classNode.name) && call.name.equals("$getCallSiteArray"))) {
+                    if (call.owner.equals(classNode.name) && call.name.equals("$getCallSiteArray")) {
+                        unsafe |= !webMethod || callSiteLocal < 0 || !safeGetCallSiteArrayCalls.contains(call);
+                    } else {
                         unsafe |= !webMethod || !switch (call.owner) {
                             case "org/codehaus/groovy/runtime/callsite/CallSite" ->
-                                call.name.equals("call") || call.name.equals("callCurrent")
-                                    || call.name.equals("callGetProperty")
-                                    || call.name.equals("callGroovyObjectGetProperty");
+                                callSiteLocal >= 0 && safeClassicCalls.contains(call);
                             case "org/codehaus/groovy/runtime/typehandling/DefaultTypeTransformation" ->
-                                call.name.equals("booleanUnbox");
+                                safeBooleanUnboxCalls.contains(call);
                             case "org/codehaus/groovy/runtime/ScriptBytecodeAdapter" ->
-                                call.name.equals("createMap")
-                                    ? safeCreateMapCalls.contains(call)
-                                    : Set.of("compareEqual", "compareIdentical", "castToType").contains(call.name);
+                                switch (call.name) {
+                                    case "createMap" -> safeCreateMapCalls.contains(call);
+                                    case "castToType" -> safeCastToTypeCalls.contains(call);
+                                    case "compareEqual" -> safeCompareEqualCalls.contains(call);
+                                    case "compareIdentical" -> safeCompareIdenticalCalls.contains(call);
+                                    default -> false;
+                                };
                             case "java/lang/reflect/Method" ->
                                 safeExceptionInvokes.contains(call);
                             default -> false;
@@ -517,11 +587,14 @@ public final class GrailsRequestExecution {
     }
 
     private static int findCallSiteArrayLocal(final MethodNode method, final String owner, final int firstLocalSlot,
-        final Map<Integer, Integer> slotWrites, final Set<LabelNode> targetedLabels) {
+        final Map<Integer, Integer> slotWrites, final Set<LabelNode> targetedLabels,
+        final Set<AbstractInsnNode> safeGetCallSiteArrayCalls) {
         int found = -1;
+        AbstractInsnNode initCall = null;
         for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
             if (!(insn instanceof MethodInsnNode call)
                 || call.getOpcode() != Opcodes.INVOKESTATIC
+                || call.itf
                 || !owner.equals(call.owner)
                 || !"$getCallSiteArray".equals(call.name)
                 || !"()[Lorg/codehaus/groovy/runtime/callsite/CallSite;".equals(call.desc)) {
@@ -538,6 +611,10 @@ public final class GrailsRequestExecution {
                 return -1;
             }
             found = store.var;
+            initCall = call;
+        }
+        if (found >= 0 && initCall != null) {
+            safeGetCallSiteArrayCalls.add(initCall);
         }
         return found;
     }
@@ -550,6 +627,14 @@ public final class GrailsRequestExecution {
         "grails/web/api/ServletAttributes$Trait$Helper";
     private static final String CONTROLLER_TRAIT_HELPER =
         "grails/artefact/Controller$Trait$Helper";
+    private static final String INDY_OWNER = "org/codehaus/groovy/vmplugin/v8/IndyInterface";
+    private static final String INDY_METHOD = "bootstrap";
+    private static final String INDY_DESC =
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;I)"
+            + "Ljava/lang/invoke/CallSite;";
+    private static final int INDY_THIS_CALL = 2;
+    private static final int INDY_GROOVY_OBJECT = 4;
+    private static final int INDY_IMPLICIT_THIS = 8;
 
     private static boolean hasCleanGroovyDispatch(final ClassNode classNode) {
         if (!"java/lang/Object".equals(classNode.superName)) {
@@ -687,11 +772,14 @@ public final class GrailsRequestExecution {
      * preventing attribute mutations on unrelated or shared receivers.
      */
     private static void collectSafeRequestAttributeCalls(final MethodNode method, final Map<Integer, String> sites,
-        final int callSiteLocal, final Set<LabelNode> targetedLabels, final Set<AbstractInsnNode> safeSiteLoads) {
+        final int callSiteLocal, final int firstLocalSlot, final Set<LabelNode> targetedLabels,
+        final Set<AbstractInsnNode> safeSiteLoads, final Set<AbstractInsnNode> safeClassicCalls,
+        final Set<AbstractInsnNode> safeBooleanUnboxCalls, final Set<AbstractInsnNode> safeCompareEqualCalls) {
         for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
             final AbstractInsnNode afterLoad = matchVarInsn(insn, Opcodes.ALOAD, callSiteLocal, targetedLabels);
-            final AbstractInsnNode ldcInsn = nextRealInsn(afterLoad, targetedLabels);
-            if (!(ldcInsn instanceof LdcInsnNode ldc) || !(ldc.cst instanceof Integer idx)) {
+            final AbstractInsnNode idxInsn = nextRealInsn(afterLoad, targetedLabels);
+            final int idx = nonNegativeIntConstant(idxInsn);
+            if (idx < 0) {
                 continue;
             }
             final String siteName = sites.get(idx);
@@ -699,23 +787,24 @@ public final class GrailsRequestExecution {
             if (!isSet && !"getAttribute".equals(siteName) && !"removeAttribute".equals(siteName)) {
                 continue;
             }
-            final AbstractInsnNode attrOpLoad = nextRealInsn(ldcInsn.getNext(), targetedLabels);
+            final AbstractInsnNode attrOpLoad = nextRealInsn(idxInsn.getNext(), targetedLabels);
             if (attrOpLoad == null || attrOpLoad.getOpcode() != Opcodes.AALOAD) {
                 continue;
             }
             final AbstractInsnNode afterReqArr = matchVarInsn(attrOpLoad.getNext(), Opcodes.ALOAD,
                 callSiteLocal, targetedLabels);
-            final AbstractInsnNode reqLdc = nextRealInsn(afterReqArr, targetedLabels);
-            if (!(reqLdc instanceof LdcInsnNode reqIdxLdc) || !(reqIdxLdc.cst instanceof Integer reqIdx)
-                || !"request".equals(sites.get(reqIdx))) {
+            final AbstractInsnNode reqIdxInsn = nextRealInsn(afterReqArr, targetedLabels);
+            final int reqIdx = nonNegativeIntConstant(reqIdxInsn);
+            if (reqIdx < 0 || !"request".equals(sites.get(reqIdx))) {
                 continue;
             }
-            final AbstractInsnNode reqLoad = nextRealInsn(reqLdc.getNext(), targetedLabels);
+            final AbstractInsnNode reqLoad = nextRealInsn(reqIdxInsn.getNext(), targetedLabels);
             if (reqLoad == null || reqLoad.getOpcode() != Opcodes.AALOAD) {
                 continue;
             }
             AbstractInsnNode cursor = matchVarInsn(reqLoad.getNext(), Opcodes.ALOAD, 0, targetedLabels);
-            cursor = matchMethodInsn(cursor, Opcodes.INVOKEINTERFACE, true,
+            final AbstractInsnNode reqPropCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(reqPropCall, Opcodes.INVOKEINTERFACE, true,
                 "org/codehaus/groovy/runtime/callsite/CallSite", "callGroovyObjectGetProperty",
                 "(Ljava/lang/Object;)Ljava/lang/Object;", targetedLabels);
             final AbstractInsnNode keyArg = nextRealInsn(cursor, targetedLabels);
@@ -727,20 +816,40 @@ public final class GrailsRequestExecution {
                 if (!isSimpleArrayLiteralValue(valueArg)) {
                     continue;
                 }
-                final AbstractInsnNode afterCall = matchMethodInsn(valueArg.getNext(), Opcodes.INVOKEINTERFACE, true,
+                final AbstractInsnNode attrCall = nextRealInsn(valueArg.getNext(), targetedLabels);
+                final AbstractInsnNode afterCall = matchMethodInsn(attrCall, Opcodes.INVOKEINTERFACE, true,
                     "org/codehaus/groovy/runtime/callsite/CallSite", "call",
                     "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", targetedLabels);
                 if (afterCall != null) {
                     safeSiteLoads.add(attrOpLoad);
                     safeSiteLoads.add(reqLoad);
+                    safeClassicCalls.add(reqPropCall);
+                    safeClassicCalls.add(attrCall);
                 }
             } else {
-                final AbstractInsnNode afterCall = matchMethodInsn(keyArg.getNext(), Opcodes.INVOKEINTERFACE, true,
+                final AbstractInsnNode attrCall = nextRealInsn(keyArg.getNext(), targetedLabels);
+                final AbstractInsnNode afterCall = matchMethodInsn(attrCall, Opcodes.INVOKEINTERFACE, true,
                     "org/codehaus/groovy/runtime/callsite/CallSite", "call",
                     "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", targetedLabels);
                 if (afterCall != null) {
                     safeSiteLoads.add(attrOpLoad);
                     safeSiteLoads.add(reqLoad);
+                    safeClassicCalls.add(reqPropCall);
+                    safeClassicCalls.add(attrCall);
+                    if ("getAttribute".equals(siteName) && isAllowedMethodsHandledKey(keyArg)) {
+                        final AbstractInsnNode maybeUnbox = nextRealInsn(afterCall, targetedLabels);
+                        final AbstractInsnNode afterUnbox = matchMethodInsn(maybeUnbox, Opcodes.INVOKESTATIC, false,
+                            "org/codehaus/groovy/runtime/typehandling/DefaultTypeTransformation", "booleanUnbox",
+                            "(Ljava/lang/Object;)Z", targetedLabels);
+                        final AbstractInsnNode branch = nextRealInsn(afterUnbox, targetedLabels);
+                        if (branch instanceof JumpInsnNode
+                            && (branch.getOpcode() == Opcodes.IFEQ || branch.getOpcode() == Opcodes.IFNE)) {
+                            safeBooleanUnboxCalls.add(maybeUnbox);
+                        } else {
+                            matchAllowedMethodsCompareEqual(method, afterCall, firstLocalSlot, callSiteLocal,
+                                targetedLabels, safeCompareEqualCalls);
+                        }
+                    }
                 }
             }
         }
@@ -822,15 +931,15 @@ public final class GrailsRequestExecution {
     private static void collectSafeRenderCalls(final MethodNode method, final Map<Integer, String> sites,
         final int callSiteLocal, final Set<LabelNode> targetedLabels,
         final Set<AbstractInsnNode> safeStores, final Set<AbstractInsnNode> safeCreateMapCalls,
-        final Set<AbstractInsnNode> safeRenderLoads) {
+        final Set<AbstractInsnNode> safeRenderLoads, final Set<AbstractInsnNode> safeClassicCalls) {
         for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
             final AbstractInsnNode afterLoad = matchVarInsn(insn, Opcodes.ALOAD, callSiteLocal, targetedLabels);
-            final AbstractInsnNode ldcInsn = nextRealInsn(afterLoad, targetedLabels);
-            if (!(ldcInsn instanceof LdcInsnNode ldc) || !(ldc.cst instanceof Integer idx)
-                || !"render".equals(sites.get(idx))) {
+            final AbstractInsnNode idxInsn = nextRealInsn(afterLoad, targetedLabels);
+            final int idx = nonNegativeIntConstant(idxInsn);
+            if (idx < 0 || !"render".equals(sites.get(idx))) {
                 continue;
             }
-            final AbstractInsnNode renderLoad = nextRealInsn(ldcInsn.getNext(), targetedLabels);
+            final AbstractInsnNode renderLoad = nextRealInsn(idxInsn.getNext(), targetedLabels);
             if (renderLoad == null || renderLoad.getOpcode() != Opcodes.AALOAD) {
                 continue;
             }
@@ -844,11 +953,13 @@ public final class GrailsRequestExecution {
                 final AbstractInsnNode renderCall = nextRealInsn(argStart.getNext(), targetedLabels);
                 if (isCallCurrentOneArg(renderCall)) {
                     safeRenderLoads.add(renderLoad);
+                    safeClassicCalls.add(renderCall);
                 }
                 continue;
             }
             // Form 2: this.render(ScriptBytecodeAdapter.createMap(new Object[] { ... }))
-            if (!isNonNegativeIntConstant(argStart)) {
+            final int expectedLen = nonNegativeIntConstant(argStart);
+            if (expectedLen < 0 || (expectedLen & 1) != 0) {
                 continue;
             }
             cursor = matchTypeInsn(argStart.getNext(), Opcodes.ANEWARRAY, "java/lang/Object", targetedLabels);
@@ -865,10 +976,11 @@ public final class GrailsRequestExecution {
                     && "createMap".equals(call.name)
                     && "([Ljava/lang/Object;)Ljava/util/Map;".equals(call.desc)) {
                     final AbstractInsnNode renderCall = nextRealInsn(call.getNext(), targetedLabels);
-                    if (isCallCurrentOneArg(renderCall)) {
+                    if (candidateStores.size() == expectedLen && isCallCurrentOneArg(renderCall)) {
                         safeStores.addAll(candidateStores);
                         safeCreateMapCalls.add(call);
                         safeRenderLoads.add(renderLoad);
+                        safeClassicCalls.add(renderCall);
                     }
                     break;
                 }
@@ -876,7 +988,7 @@ public final class GrailsRequestExecution {
                     break;
                 }
                 final AbstractInsnNode indexInsn = nextRealInsn(cursor.getNext(), targetedLabels);
-                if (!isNonNegativeIntConstant(indexInsn)) {
+                if (nonNegativeIntConstant(indexInsn) != candidateStores.size()) {
                     break;
                 }
                 final AbstractInsnNode valueInsn = nextRealInsn(indexInsn.getNext(), targetedLabels);
@@ -914,7 +1026,9 @@ public final class GrailsRequestExecution {
         final int callSiteLocal, final int firstLocalSlot, final Map<Integer, Integer> slotWrites,
         final Map<LabelNode, Integer> jumpTargetCounts, final Set<LabelNode> handlerLabels,
         final Set<LabelNode> targetedLabels, final Set<AbstractInsnNode> safeArrayStores,
-        final Set<AbstractInsnNode> safeExceptionInvokes, final Set<AbstractInsnNode> safeSiteLoads) {
+        final Set<AbstractInsnNode> safeExceptionInvokes, final Set<AbstractInsnNode> safeSiteLoads,
+        final Set<AbstractInsnNode> safeClassicCalls, final Set<AbstractInsnNode> safeBooleanUnboxCalls,
+        final Set<AbstractInsnNode> safeCastToTypeCalls, final Set<AbstractInsnNode> safeCompareIdenticalCalls) {
         if (method.tryCatchBlocks == null || (method.access & Opcodes.ACC_STATIC) != 0) {
             return;
         }
@@ -948,17 +1062,20 @@ public final class GrailsRequestExecution {
             // 5. aload <exLocal>
             cursor = matchVarInsn(classSiteLoad.getNext(), Opcodes.ALOAD, exLocal, targetedLabels);
             // 6. invokeinterface CallSite.callGetProperty:(Ljava/lang/Object;)Ljava/lang/Object;
-            cursor = matchMethodInsn(cursor, Opcodes.INVOKEINTERFACE, true,
+            final AbstractInsnNode classGetCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(classGetCall, Opcodes.INVOKEINTERFACE, true,
                 "org/codehaus/groovy/runtime/callsite/CallSite", "callGetProperty",
                 "(Ljava/lang/Object;)Ljava/lang/Object;", targetedLabels);
             // 7. invokeinterface CallSite.callCurrent:(Lgroovy/lang/GroovyObject;Ljava/lang/Object;)Ljava/lang/Object;
-            cursor = matchMethodInsn(cursor, Opcodes.INVOKEINTERFACE, true,
+            final AbstractInsnNode handlerGetCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(handlerGetCall, Opcodes.INVOKEINTERFACE, true,
                 "org/codehaus/groovy/runtime/callsite/CallSite", "callCurrent",
                 "(Lgroovy/lang/GroovyObject;Ljava/lang/Object;)Ljava/lang/Object;", targetedLabels);
             // 8. ldc Type(Ljava/lang/reflect/Method;)
             cursor = matchTypeLdc(cursor, "Ljava/lang/reflect/Method;", targetedLabels);
             // 9. invokestatic ScriptBytecodeAdapter.castToType:(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;
-            cursor = matchMethodInsn(cursor, Opcodes.INVOKESTATIC, false,
+            final AbstractInsnNode methodCastCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(methodCastCall, Opcodes.INVOKESTATIC, false,
                 "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "castToType",
                 "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;", targetedLabels);
             // 10. checkcast java/lang/reflect/Method
@@ -973,7 +1090,8 @@ public final class GrailsRequestExecution {
             final int methodLocal = methodStoreVar.var;
             // 12-14. aload <methodLocal>; invokestatic booleanUnbox; ifeq <notFound>
             cursor = matchVarInsn(methodStore.getNext(), Opcodes.ALOAD, methodLocal, targetedLabels);
-            cursor = matchMethodInsn(cursor, Opcodes.INVOKESTATIC, false,
+            final AbstractInsnNode boolUnboxCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(boolUnboxCall, Opcodes.INVOKESTATIC, false,
                 "org/codehaus/groovy/runtime/typehandling/DefaultTypeTransformation", "booleanUnbox",
                 "(Ljava/lang/Object;)Z", targetedLabels);
             final AbstractInsnNode ifNullJump = nextRealInsn(cursor, targetedLabels);
@@ -986,7 +1104,8 @@ public final class GrailsRequestExecution {
             // 17. aconst_null; aload <exLocal>; invokestatic compareIdentical; ifne <trueLabel>
             cursor = matchSimpleOpcode(cursor, Opcodes.ACONST_NULL, targetedLabels);
             cursor = matchVarInsn(cursor, Opcodes.ALOAD, exLocal, targetedLabels);
-            cursor = matchMethodInsn(cursor, Opcodes.INVOKESTATIC, false,
+            final AbstractInsnNode compareIdenticalCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(compareIdenticalCall, Opcodes.INVOKESTATIC, false,
                 "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "compareIdentical",
                 "(Ljava/lang/Object;Ljava/lang/Object;)Z", targetedLabels);
             final AbstractInsnNode ifIdentical = nextRealInsn(cursor, targetedLabels);
@@ -1028,7 +1147,8 @@ public final class GrailsRequestExecution {
             // 22. aload <exLocal>; ldc [Ljava/lang/Object;; castToType; checkcast [Ljava/lang/Object;; goto <invokeMerge>
             cursor = matchVarInsn(ifWrapJump.getNext(), Opcodes.ALOAD, exLocal, targetedLabels);
             cursor = matchTypeLdc(cursor, "[Ljava/lang/Object;", targetedLabels);
-            cursor = matchMethodInsn(cursor, Opcodes.INVOKESTATIC, false,
+            final AbstractInsnNode arrayCastCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(arrayCastCall, Opcodes.INVOKESTATIC, false,
                 "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "castToType",
                 "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;", targetedLabels);
             cursor = matchTypeInsn(cursor, Opcodes.CHECKCAST, "[Ljava/lang/Object;", targetedLabels);
@@ -1063,7 +1183,43 @@ public final class GrailsRequestExecution {
                 safeExceptionInvokes.add(invokeInsn);
                 safeSiteLoads.add(handlerSiteLoad);
                 safeSiteLoads.add(classSiteLoad);
+                safeClassicCalls.add(classGetCall);
+                safeClassicCalls.add(handlerGetCall);
+                safeBooleanUnboxCalls.add(boolUnboxCall);
+                safeCastToTypeCalls.add(methodCastCall);
+                safeCastToTypeCalls.add(arrayCastCall);
+                safeCompareIdenticalCalls.add(compareIdenticalCall);
             }
+        }
+    }
+
+    /**
+     * Matches Grails' {@code ControllerActionTransformer} cleanup check immediately after
+     * {@code request.getAttribute("ALLOWED_METHODS_HANDLED")}:
+     * {@code astore tmp; ldc <method.name>; aload tmp; ScriptBytecodeAdapter.compareEqual; ifeq/ifne}.
+     */
+    private static void matchAllowedMethodsCompareEqual(final MethodNode method, final AbstractInsnNode afterGetAttr,
+        final int firstLocalSlot, final int callSiteLocal, final Set<LabelNode> targetedLabels,
+        final Set<AbstractInsnNode> safeCompareEqualCalls) {
+        final AbstractInsnNode storeNode = nextRealInsn(afterGetAttr, targetedLabels);
+        if (!(storeNode instanceof VarInsnNode storeVar) || storeVar.getOpcode() != Opcodes.ASTORE
+            || storeVar.var < firstLocalSlot || storeVar.var == callSiteLocal) {
+            return;
+        }
+        final AbstractInsnNode nameNode = nextRealInsn(storeNode.getNext(), targetedLabels);
+        if (!(nameNode instanceof LdcInsnNode nameLdc) || !method.name.equals(nameLdc.cst)) {
+            return;
+        }
+        final AbstractInsnNode afterLoad = matchVarInsn(nameNode.getNext(), Opcodes.ALOAD, storeVar.var,
+            targetedLabels);
+        final AbstractInsnNode compareNode = nextRealInsn(afterLoad, targetedLabels);
+        final AbstractInsnNode afterCompare = matchMethodInsn(compareNode, Opcodes.INVOKESTATIC, false,
+            "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "compareEqual",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Z", targetedLabels);
+        final AbstractInsnNode branch = nextRealInsn(afterCompare, targetedLabels);
+        if (branch instanceof JumpInsnNode
+            && (branch.getOpcode() == Opcodes.IFEQ || branch.getOpcode() == Opcodes.IFNE)) {
+            safeCompareEqualCalls.add(compareNode);
         }
     }
 
@@ -1096,12 +1252,12 @@ public final class GrailsRequestExecution {
     private static AbstractInsnNode findCallSiteLoadInsn(final AbstractInsnNode start, final int callSiteLocal,
         final String expectedSite, final Map<Integer, String> sites, final Set<LabelNode> targetedLabels) {
         final AbstractInsnNode afterLoad = matchVarInsn(start, Opcodes.ALOAD, callSiteLocal, targetedLabels);
-        final AbstractInsnNode ldcInsn = nextRealInsn(afterLoad, targetedLabels);
-        if (!(ldcInsn instanceof LdcInsnNode ldc) || !(ldc.cst instanceof Integer idx)
-            || !expectedSite.equals(sites.get(idx))) {
+        final AbstractInsnNode idxInsn = nextRealInsn(afterLoad, targetedLabels);
+        final int idx = nonNegativeIntConstant(idxInsn);
+        if (idx < 0 || !expectedSite.equals(sites.get(idx))) {
             return null;
         }
-        final AbstractInsnNode aaload = nextRealInsn(ldcInsn.getNext(), targetedLabels);
+        final AbstractInsnNode aaload = nextRealInsn(idxInsn.getNext(), targetedLabels);
         return aaload != null && aaload.getOpcode() == Opcodes.AALOAD ? aaload : null;
     }
 
@@ -1181,23 +1337,418 @@ public final class GrailsRequestExecution {
         return null;
     }
 
-    private static boolean isNonNegativeIntConstant(final AbstractInsnNode node) {
+    private static int nonNegativeIntConstant(final AbstractInsnNode node) {
         if (node instanceof InsnNode) {
             final int op = node.getOpcode();
-            return op >= Opcodes.ICONST_0 && op <= Opcodes.ICONST_5;
+            return op >= Opcodes.ICONST_0 && op <= Opcodes.ICONST_5 ? op - Opcodes.ICONST_0 : -1;
         }
         if (node instanceof IntInsnNode intInsn) {
             final int op = intInsn.getOpcode();
-            return (op == Opcodes.BIPUSH || op == Opcodes.SIPUSH) && intInsn.operand >= 0;
+            return (op == Opcodes.BIPUSH || op == Opcodes.SIPUSH) && intInsn.operand >= 0 ? intInsn.operand : -1;
         }
-        return node instanceof LdcInsnNode ldc && ldc.cst instanceof Integer value && value >= 0;
+        return node instanceof LdcInsnNode ldc && ldc.cst instanceof Integer value && value >= 0 ? value : -1;
     }
 
     private static boolean isSimpleArrayLiteralValue(final AbstractInsnNode node) {
         if (node instanceof InsnNode) {
             return node.getOpcode() == Opcodes.ACONST_NULL;
         }
-        return node instanceof LdcInsnNode ldc && !(ldc.cst instanceof Long) && !(ldc.cst instanceof Double);
+        if (!(node instanceof LdcInsnNode ldc)) {
+            return false;
+        }
+        final Object cst = ldc.cst;
+        return cst instanceof String
+            || cst instanceof Integer
+            || cst instanceof Float
+            || (cst instanceof Type type && type.getSort() != Type.METHOD);
+    }
+
+    private static boolean isAllowedMethodsHandledKey(final AbstractInsnNode node) {
+        return node instanceof LdcInsnNode ldc && "ALLOWED_METHODS_HANDLED".equals(ldc.cst);
+    }
+
+    private static boolean isGroovyIndy(final AbstractInsnNode node, final String callType, final String targetName,
+        final int requiredFlags, final int allowedFlags) {
+        if (!(node instanceof InvokeDynamicInsnNode indy)
+            || !callType.equals(indy.name)
+            || indy.bsm == null
+            || indy.bsm.getTag() != Opcodes.H_INVOKESTATIC
+            || indy.bsm.isInterface()
+            || !INDY_OWNER.equals(indy.bsm.getOwner())
+            || !INDY_METHOD.equals(indy.bsm.getName())
+            || !INDY_DESC.equals(indy.bsm.getDesc())
+            || indy.bsmArgs == null
+            || indy.bsmArgs.length != 2
+            || !targetName.equals(indy.bsmArgs[0])
+            || !(indy.bsmArgs[1] instanceof Integer flags)) {
+            return false;
+        }
+        return (flags & ~allowedFlags) == 0 && (flags & requiredFlags) == requiredFlags;
+    }
+
+    private static boolean isSafeIndyLiteralArg(final AbstractInsnNode node, final Type expectedType) {
+        if (!isSimpleArrayLiteralValue(node)) {
+            return false;
+        }
+        if (node instanceof InsnNode) {
+            return expectedType.getSort() == Type.OBJECT || expectedType.getSort() == Type.ARRAY;
+        }
+        final Object cst = ((LdcInsnNode) node).cst;
+        if (cst instanceof String) {
+            return "Ljava/lang/String;".equals(expectedType.getDescriptor())
+                || "Ljava/lang/Object;".equals(expectedType.getDescriptor())
+                || "Ljava/lang/CharSequence;".equals(expectedType.getDescriptor());
+        }
+        if (cst instanceof Integer) {
+            return expectedType.getSort() == Type.INT || "Ljava/lang/Object;".equals(expectedType.getDescriptor());
+        }
+        if (cst instanceof Float) {
+            return expectedType.getSort() == Type.FLOAT || "Ljava/lang/Object;".equals(expectedType.getDescriptor());
+        }
+        if (cst instanceof Type) {
+            return "Ljava/lang/Class;".equals(expectedType.getDescriptor())
+                || "Ljava/lang/Object;".equals(expectedType.getDescriptor());
+        }
+        return false;
+    }
+
+    /**
+     * Groovy 6 invokedynamic counterpart to {@link #collectSafeRequestAttributeCalls}: recognizes
+     * {@code this.request.getAttribute(lit)}, {@code this.request.removeAttribute(lit)}, and
+     * {@code this.request.setAttribute(lit, lit)} (plus an immediate boolean truthiness cast on a
+     * proven {@code getAttribute} result) when targeting the current {@code HttpServletRequest}
+     * via Grails' {@code ServletAttributes} trait.
+     */
+    private static void collectSafeIndyRequestAttributeCalls(final ClassNode classNode, final MethodNode method,
+        final int firstLocalSlot, final Set<LabelNode> targetedLabels, final Set<AbstractInsnNode> safeIndyInsns,
+        final Set<AbstractInsnNode> safeCompareEqualCalls) {
+        final String ownerDesc = "L" + classNode.name + ";";
+        final String reqGetDesc = "(" + ownerDesc + ")Ljava/lang/Object;";
+        final int reqAllowedFlags = INDY_GROOVY_OBJECT | INDY_THIS_CALL | INDY_IMPLICIT_THIS;
+        for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            final AbstractInsnNode afterThis = matchVarInsn(insn, Opcodes.ALOAD, 0, targetedLabels);
+            final AbstractInsnNode reqGet = nextRealInsn(afterThis, targetedLabels);
+            if (!isGroovyIndy(reqGet, "getProperty", "request", INDY_GROOVY_OBJECT, reqAllowedFlags)) {
+                continue;
+            }
+            final InvokeDynamicInsnNode reqIndy = (InvokeDynamicInsnNode) reqGet;
+            final int reqFlags = (Integer) reqIndy.bsmArgs[1];
+            if ((reqFlags & (INDY_THIS_CALL | INDY_IMPLICIT_THIS)) == 0 || !reqGetDesc.equals(reqIndy.desc)) {
+                continue;
+            }
+            final AbstractInsnNode keyArg = nextRealInsn(reqGet.getNext(), targetedLabels);
+            if (!isSimpleArrayLiteralValue(keyArg)) {
+                continue;
+            }
+            final AbstractInsnNode next = nextRealInsn(keyArg.getNext(), targetedLabels);
+            if (isGroovyIndy(next, "invoke", "getAttribute", 0, 0)
+                || isGroovyIndy(next, "invoke", "removeAttribute", 0, 0)) {
+                final InvokeDynamicInsnNode attrCall = (InvokeDynamicInsnNode) next;
+                final Type[] args = Type.getArgumentTypes(attrCall.desc);
+                if (args.length == 2
+                    && "Ljava/lang/Object;".equals(args[0].getDescriptor())
+                    && isSafeIndyLiteralArg(keyArg, args[1])
+                    && "Ljava/lang/Object;".equals(Type.getReturnType(attrCall.desc).getDescriptor())) {
+                    safeIndyInsns.add(reqGet);
+                    safeIndyInsns.add(attrCall);
+                    if ("getAttribute".equals(attrCall.bsmArgs[0]) && isAllowedMethodsHandledKey(keyArg)) {
+                        final AbstractInsnNode maybeCast = nextRealInsn(attrCall.getNext(), targetedLabels);
+                        if (isGroovyIndy(maybeCast, "cast", "()", 0, 0)
+                            && "(Ljava/lang/Object;)Z".equals(((InvokeDynamicInsnNode) maybeCast).desc)) {
+                            final AbstractInsnNode branch = nextRealInsn(maybeCast.getNext(), targetedLabels);
+                            if (branch instanceof JumpInsnNode
+                                && (branch.getOpcode() == Opcodes.IFEQ || branch.getOpcode() == Opcodes.IFNE)) {
+                                safeIndyInsns.add(maybeCast);
+                            }
+                        } else {
+                            matchAllowedMethodsCompareEqual(method, attrCall.getNext(), firstLocalSlot, -1,
+                                targetedLabels, safeCompareEqualCalls);
+                        }
+                    }
+                }
+                continue;
+            }
+            if (!isSimpleArrayLiteralValue(next)) {
+                continue;
+            }
+            final AbstractInsnNode setCallNode = nextRealInsn(next.getNext(), targetedLabels);
+            if (isGroovyIndy(setCallNode, "invoke", "setAttribute", 0, 0)) {
+                final InvokeDynamicInsnNode setCall = (InvokeDynamicInsnNode) setCallNode;
+                final Type[] args = Type.getArgumentTypes(setCall.desc);
+                if (args.length == 3
+                    && "Ljava/lang/Object;".equals(args[0].getDescriptor())
+                    && isSafeIndyLiteralArg(keyArg, args[1])
+                    && isSafeIndyLiteralArg(next, args[2])
+                    && "Ljava/lang/Object;".equals(Type.getReturnType(setCall.desc).getDescriptor())) {
+                    safeIndyInsns.add(reqGet);
+                    safeIndyInsns.add(setCall);
+                }
+            }
+        }
+    }
+
+    /**
+     * Groovy 6 invokedynamic counterpart to {@link #collectSafeRenderCalls}: recognizes controller
+     * {@code this.render("literal")} and {@code this.render(ScriptBytecodeAdapter.createMap(...))}
+     * when dispatched through {@code IndyInterface.bootstrap} with {@code THIS_CALL} on slot 0.
+     */
+    private static void collectSafeIndyRenderCalls(final ClassNode classNode, final MethodNode method,
+        final Set<LabelNode> targetedLabels, final Set<AbstractInsnNode> safeStores,
+        final Set<AbstractInsnNode> safeCreateMapCalls, final Set<AbstractInsnNode> safeIndyInsns) {
+        final String ownerDesc = "L" + classNode.name + ";";
+        final int renderAllowedFlags = INDY_THIS_CALL | INDY_IMPLICIT_THIS;
+        for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            final AbstractInsnNode afterThis = matchVarInsn(insn, Opcodes.ALOAD, 0, targetedLabels);
+            final AbstractInsnNode argStart = nextRealInsn(afterThis, targetedLabels);
+            if (argStart == null) {
+                continue;
+            }
+            // Form 1: this.render("literal")
+            if (isSimpleArrayLiteralValue(argStart)) {
+                final AbstractInsnNode renderNode = nextRealInsn(argStart.getNext(), targetedLabels);
+                if (isGroovyIndy(renderNode, "invoke", "render", INDY_THIS_CALL, renderAllowedFlags)) {
+                    final InvokeDynamicInsnNode renderCall = (InvokeDynamicInsnNode) renderNode;
+                    final Type[] args = Type.getArgumentTypes(renderCall.desc);
+                    final String retDesc = Type.getReturnType(renderCall.desc).getDescriptor();
+                    if (args.length == 2
+                        && ownerDesc.equals(args[0].getDescriptor())
+                        && isSafeIndyLiteralArg(argStart, args[1])
+                        && ("Ljava/lang/Object;".equals(retDesc) || "V".equals(retDesc))) {
+                        safeIndyInsns.add(renderCall);
+                    }
+                }
+                continue;
+            }
+            // Form 2: this.render(ScriptBytecodeAdapter.createMap(new Object[] { ... }))
+            final int expectedLen = nonNegativeIntConstant(argStart);
+            if (expectedLen < 0 || (expectedLen & 1) != 0) {
+                continue;
+            }
+            AbstractInsnNode cursor = matchTypeInsn(argStart.getNext(), Opcodes.ANEWARRAY, "java/lang/Object",
+                targetedLabels);
+            if (cursor == null) {
+                continue;
+            }
+            final List<AbstractInsnNode> candidateStores = new ArrayList<>();
+            cursor = nextRealInsn(cursor, targetedLabels);
+            while (cursor != null) {
+                if (cursor instanceof MethodInsnNode call
+                    && call.getOpcode() == Opcodes.INVOKESTATIC
+                    && !call.itf
+                    && "org/codehaus/groovy/runtime/ScriptBytecodeAdapter".equals(call.owner)
+                    && "createMap".equals(call.name)
+                    && "([Ljava/lang/Object;)Ljava/util/Map;".equals(call.desc)) {
+                    final AbstractInsnNode renderNode = nextRealInsn(call.getNext(), targetedLabels);
+                    if (candidateStores.size() == expectedLen
+                        && isGroovyIndy(renderNode, "invoke", "render", INDY_THIS_CALL, renderAllowedFlags)) {
+                        final InvokeDynamicInsnNode renderCall = (InvokeDynamicInsnNode) renderNode;
+                        final Type[] args = Type.getArgumentTypes(renderCall.desc);
+                        final String retDesc = Type.getReturnType(renderCall.desc).getDescriptor();
+                        if (args.length == 2
+                            && ownerDesc.equals(args[0].getDescriptor())
+                            && ("Ljava/util/Map;".equals(args[1].getDescriptor())
+                                || "Ljava/lang/Object;".equals(args[1].getDescriptor()))
+                            && ("Ljava/lang/Object;".equals(retDesc) || "V".equals(retDesc))) {
+                            safeStores.addAll(candidateStores);
+                            safeCreateMapCalls.add(call);
+                            safeIndyInsns.add(renderCall);
+                        }
+                    }
+                    break;
+                }
+                if (cursor.getOpcode() != Opcodes.DUP) {
+                    break;
+                }
+                final AbstractInsnNode indexInsn = nextRealInsn(cursor.getNext(), targetedLabels);
+                if (nonNegativeIntConstant(indexInsn) != candidateStores.size()) {
+                    break;
+                }
+                final AbstractInsnNode valueInsn = nextRealInsn(indexInsn.getNext(), targetedLabels);
+                if (!isSimpleArrayLiteralValue(valueInsn)) {
+                    break;
+                }
+                final AbstractInsnNode storeInsn = nextRealInsn(valueInsn.getNext(), targetedLabels);
+                if (storeInsn == null || storeInsn.getOpcode() != Opcodes.AASTORE) {
+                    break;
+                }
+                candidateStores.add(storeInsn);
+                cursor = nextRealInsn(storeInsn.getNext(), targetedLabels);
+            }
+        }
+    }
+
+    /**
+     * Groovy 6 invokedynamic counterpart to {@link #collectSafeExceptionHandlerInvokes}: verifies
+     * Grails 9's generated controller {@code catch (Exception)} dispatch block anchored at a
+     * catch-only handler label.
+     */
+    private static void collectSafeIndyExceptionHandlerInvokes(final ClassNode classNode, final MethodNode method,
+        final int firstLocalSlot, final Map<Integer, Integer> slotWrites,
+        final Map<LabelNode, Integer> jumpTargetCounts, final Set<LabelNode> handlerLabels,
+        final Set<LabelNode> targetedLabels, final Set<AbstractInsnNode> safeArrayStores,
+        final Set<AbstractInsnNode> safeExceptionInvokes, final Set<AbstractInsnNode> safeIndyInsns,
+        final Set<AbstractInsnNode> safeCompareIdenticalCalls) {
+        if (method.tryCatchBlocks == null || (method.access & Opcodes.ACC_STATIC) != 0) {
+            return;
+        }
+        final String ownerDesc = "L" + classNode.name + ";";
+        final String handlerCallDesc = "(" + ownerDesc + "Ljava/lang/Object;)Ljava/lang/Object;";
+        final int handlerAllowedFlags = INDY_THIS_CALL | INDY_IMPLICIT_THIS;
+        for (final LabelNode catchLabel : handlerLabels) {
+            if (jumpTargetCounts.getOrDefault(catchLabel, 0) != 0 || !isCatchOnlyExceptionHandler(method, catchLabel)
+                || !precededByUnconditionalTransfer(catchLabel)) {
+                continue;
+            }
+            // 1. astore <exLocal> (write-once non-parameter local)
+            final AbstractInsnNode exStore = nextRealInsn(catchLabel.getNext(), targetedLabels);
+            if (!(exStore instanceof VarInsnNode exStoreVar) || exStoreVar.getOpcode() != Opcodes.ASTORE
+                || exStoreVar.var < firstLocalSlot
+                || slotWrites.getOrDefault(exStoreVar.var, 0) != 1) {
+                continue;
+            }
+            final int exLocal = exStoreVar.var;
+            // 2-3. aload_0; aload <exLocal>
+            AbstractInsnNode cursor = matchVarInsn(exStore.getNext(), Opcodes.ALOAD, 0, targetedLabels);
+            cursor = matchVarInsn(cursor, Opcodes.ALOAD, exLocal, targetedLabels);
+            // 4. invokedynamic getProperty "class" (Ljava/lang/Exception;|Ljava/lang/Throwable;|Ljava/lang/Object;)Ljava/lang/Object;
+            final AbstractInsnNode classPropNode = nextRealInsn(cursor, targetedLabels);
+            if (!isGroovyIndy(classPropNode, "getProperty", "class", 0, 0)) {
+                continue;
+            }
+            final String classPropDesc = ((InvokeDynamicInsnNode) classPropNode).desc;
+            if (!"(Ljava/lang/Exception;)Ljava/lang/Object;".equals(classPropDesc)
+                && !"(Ljava/lang/Throwable;)Ljava/lang/Object;".equals(classPropDesc)
+                && !"(Ljava/lang/Object;)Ljava/lang/Object;".equals(classPropDesc)) {
+                continue;
+            }
+            // 5. invokedynamic invoke "getExceptionHandlerMethodFor" (L<owner>;Ljava/lang/Object;)Ljava/lang/Object;
+            final AbstractInsnNode handlerCallNode = nextRealInsn(classPropNode.getNext(), targetedLabels);
+            if (!isGroovyIndy(handlerCallNode, "invoke", "getExceptionHandlerMethodFor",
+                INDY_THIS_CALL, handlerAllowedFlags)
+                || !handlerCallDesc.equals(((InvokeDynamicInsnNode) handlerCallNode).desc)) {
+                continue;
+            }
+            // 6. invokedynamic cast "()" (Ljava/lang/Object;)Ljava/lang/reflect/Method;
+            final AbstractInsnNode methodCastNode = nextRealInsn(handlerCallNode.getNext(), targetedLabels);
+            if (!isGroovyIndy(methodCastNode, "cast", "()", 0, 0)
+                || !"(Ljava/lang/Object;)Ljava/lang/reflect/Method;".equals(((InvokeDynamicInsnNode) methodCastNode).desc)) {
+                continue;
+            }
+            // 7. astore <methodLocal> (write-once non-parameter local != exLocal)
+            final AbstractInsnNode methodStore = nextRealInsn(methodCastNode.getNext(), targetedLabels);
+            if (!(methodStore instanceof VarInsnNode methodStoreVar) || methodStoreVar.getOpcode() != Opcodes.ASTORE
+                || methodStoreVar.var < firstLocalSlot
+                || methodStoreVar.var == exLocal
+                || slotWrites.getOrDefault(methodStoreVar.var, 0) != 1) {
+                continue;
+            }
+            final int methodLocal = methodStoreVar.var;
+            // 8-10. aload <methodLocal>; invokedynamic cast (Ljava/lang/reflect/Method;)Z; ifeq <notFound>
+            cursor = matchVarInsn(methodStore.getNext(), Opcodes.ALOAD, methodLocal, targetedLabels);
+            final AbstractInsnNode boolCastNode = nextRealInsn(cursor, targetedLabels);
+            if (!isGroovyIndy(boolCastNode, "cast", "()", 0, 0)
+                || !"(Ljava/lang/reflect/Method;)Z".equals(((InvokeDynamicInsnNode) boolCastNode).desc)) {
+                continue;
+            }
+            final AbstractInsnNode ifNullJump = nextRealInsn(boolCastNode.getNext(), targetedLabels);
+            if (!(ifNullJump instanceof JumpInsnNode) || ifNullJump.getOpcode() != Opcodes.IFEQ) {
+                continue;
+            }
+            // 11-12. aload <methodLocal>; aload_0
+            cursor = matchVarInsn(ifNullJump.getNext(), Opcodes.ALOAD, methodLocal, targetedLabels);
+            cursor = matchVarInsn(cursor, Opcodes.ALOAD, 0, targetedLabels);
+            // 13. aconst_null; aload <exLocal>; invokestatic compareIdentical; ifne <trueLabel>
+            cursor = matchSimpleOpcode(cursor, Opcodes.ACONST_NULL, targetedLabels);
+            cursor = matchVarInsn(cursor, Opcodes.ALOAD, exLocal, targetedLabels);
+            final AbstractInsnNode compareIdenticalCall = nextRealInsn(cursor, targetedLabels);
+            cursor = matchMethodInsn(compareIdenticalCall, Opcodes.INVOKESTATIC, false,
+                "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "compareIdentical",
+                "(Ljava/lang/Object;Ljava/lang/Object;)Z", targetedLabels);
+            final AbstractInsnNode ifIdentical = nextRealInsn(cursor, targetedLabels);
+            if (!(ifIdentical instanceof JumpInsnNode ifIdenticalJump)
+                || ifIdenticalJump.getOpcode() != Opcodes.IFNE) {
+                continue;
+            }
+            final LabelNode trueLabel = ifIdenticalJump.label;
+            // 14. aload <exLocal>; instanceof [Ljava/lang/Object;; ifeq <falseLabel>
+            cursor = matchVarInsn(ifIdenticalJump.getNext(), Opcodes.ALOAD, exLocal, targetedLabels);
+            cursor = matchTypeInsn(cursor, Opcodes.INSTANCEOF, "[Ljava/lang/Object;", targetedLabels);
+            final AbstractInsnNode ifNotArray = nextRealInsn(cursor, targetedLabels);
+            if (!(ifNotArray instanceof JumpInsnNode ifNotArrayJump)
+                || ifNotArrayJump.getOpcode() != Opcodes.IFEQ) {
+                continue;
+            }
+            final LabelNode falseLabel = ifNotArrayJump.label;
+            // 15. <trueLabel>: iconst_1; goto <condMerge>
+            cursor = matchExpectedSingleTargetLabel(ifNotArrayJump.getNext(), trueLabel, jumpTargetCounts,
+                handlerLabels);
+            cursor = matchSimpleOpcode(cursor, Opcodes.ICONST_1, targetedLabels);
+            final AbstractInsnNode gotoCondMerge = nextRealInsn(cursor, targetedLabels);
+            if (!(gotoCondMerge instanceof JumpInsnNode gotoCondMergeJump)
+                || gotoCondMergeJump.getOpcode() != Opcodes.GOTO) {
+                continue;
+            }
+            final LabelNode condMerge = gotoCondMergeJump.label;
+            // 16. <falseLabel>: iconst_0
+            cursor = matchExpectedSingleTargetLabel(gotoCondMergeJump.getNext(), falseLabel, jumpTargetCounts,
+                handlerLabels);
+            cursor = matchSimpleOpcode(cursor, Opcodes.ICONST_0, targetedLabels);
+            // 17. <condMerge>: ifeq <wrapLabel>
+            cursor = matchExpectedSingleTargetLabel(cursor, condMerge, jumpTargetCounts, handlerLabels);
+            final AbstractInsnNode ifWrap = nextRealInsn(cursor, targetedLabels);
+            if (!(ifWrap instanceof JumpInsnNode ifWrapJump) || ifWrapJump.getOpcode() != Opcodes.IFEQ) {
+                continue;
+            }
+            final LabelNode wrapLabel = ifWrapJump.label;
+            // 18. aload <exLocal>; invokedynamic cast (Ljava/lang/Exception;)[Ljava/lang/Object;; goto <invokeMerge>
+            cursor = matchVarInsn(ifWrapJump.getNext(), Opcodes.ALOAD, exLocal, targetedLabels);
+            final AbstractInsnNode arrayCastNode = nextRealInsn(cursor, targetedLabels);
+            if (!isGroovyIndy(arrayCastNode, "cast", "()", 0, 0)) {
+                continue;
+            }
+            final String arrayCastDesc = ((InvokeDynamicInsnNode) arrayCastNode).desc;
+            if (!"(Ljava/lang/Exception;)[Ljava/lang/Object;".equals(arrayCastDesc)
+                && !"(Ljava/lang/Throwable;)[Ljava/lang/Object;".equals(arrayCastDesc)
+                && !"(Ljava/lang/Object;)[Ljava/lang/Object;".equals(arrayCastDesc)) {
+                continue;
+            }
+            final AbstractInsnNode gotoInvoke = nextRealInsn(arrayCastNode.getNext(), targetedLabels);
+            if (!(gotoInvoke instanceof JumpInsnNode gotoInvokeJump)
+                || gotoInvokeJump.getOpcode() != Opcodes.GOTO) {
+                continue;
+            }
+            final LabelNode invokeMerge = gotoInvokeJump.label;
+            // 19. <wrapLabel>: iconst_1; anewarray java/lang/Object; dup; iconst_0; aload <exLocal>; aastore
+            cursor = matchExpectedSingleTargetLabel(gotoInvokeJump.getNext(), wrapLabel, jumpTargetCounts,
+                handlerLabels);
+            cursor = matchSimpleOpcode(cursor, Opcodes.ICONST_1, targetedLabels);
+            cursor = matchTypeInsn(cursor, Opcodes.ANEWARRAY, "java/lang/Object", targetedLabels);
+            cursor = matchSimpleOpcode(cursor, Opcodes.DUP, targetedLabels);
+            cursor = matchSimpleOpcode(cursor, Opcodes.ICONST_0, targetedLabels);
+            cursor = matchVarInsn(cursor, Opcodes.ALOAD, exLocal, targetedLabels);
+            final AbstractInsnNode storeInsn = nextRealInsn(cursor, targetedLabels);
+            if (storeInsn == null || storeInsn.getOpcode() != Opcodes.AASTORE) {
+                continue;
+            }
+            // 20. <invokeMerge>: invokevirtual java/lang/reflect/Method.invoke:(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+            cursor = matchExpectedSingleTargetLabel(storeInsn.getNext(), invokeMerge, jumpTargetCounts, handlerLabels);
+            final AbstractInsnNode invokeInsn = nextRealInsn(cursor, targetedLabels);
+            if (invokeInsn instanceof MethodInsnNode call
+                && call.getOpcode() == Opcodes.INVOKEVIRTUAL
+                && !call.itf
+                && "java/lang/reflect/Method".equals(call.owner)
+                && "invoke".equals(call.name)
+                && "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;".equals(call.desc)) {
+                safeArrayStores.add(storeInsn);
+                safeExceptionInvokes.add(invokeInsn);
+                safeIndyInsns.add(classPropNode);
+                safeIndyInsns.add(handlerCallNode);
+                safeIndyInsns.add(methodCastNode);
+                safeIndyInsns.add(boolCastNode);
+                safeIndyInsns.add(arrayCastNode);
+                safeCompareIdenticalCalls.add(compareIdenticalCall);
+            }
+        }
     }
 
     private static byte[] mask(final byte[] bytes, final List<Literal> values) {

@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.Map;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
@@ -17,11 +18,13 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
+import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TypeInsnNode;
+import org.objectweb.asm.tree.VarInsnNode;
 
 /** A single literal size limit in a plain Validateable command's existing constraints closure. */
 record GrailsCommandConstraints(Class<?> closure, Class<?> root, Method clear) {
@@ -98,46 +101,30 @@ record GrailsCommandConstraints(Class<?> closure, Class<?> root, Method clear) {
 
     private record Shape(int limit, byte[] bytes) { }
 
-    // Recognize Groovy's single property(sizeKey: integer) map call. Reject any additional instruction,
-    // helper, branch or validator. Re-emit the entire class with only that integer normalized.
+    // Recognize Groovy's single property(sizeKey: integer) map call (either invokedynamic or classic
+    // call-site bytecode). Reject any additional instruction, helper, branch or validator.
+    // Re-emit the entire class with only that integer normalized.
     private static Shape shape(final Class<?> root, final Class<?> closure, final byte[] bytes)
         throws NoSuchFieldException {
         final ClassReader reader = new ClassReader(bytes);
         if (!reader.getClassName().equals(Type.getInternalName(closure))) {
             return null;
         }
-        final Map<Integer, String> sites = GrailsRequestExecution.callSiteNames(reader);
-        if (sites.size() != 1 || !sites.containsKey(0)
-            || Modifier.isStatic(root.getDeclaredField(sites.get(0)).getModifiers())) {
-            return null;
-        }
         final ClassNode node = new ClassNode();
         reader.accept(node, 0);
         final MethodNode body = node.methods.stream().filter(m -> m.name.equals("doCall")
-            && m.desc.equals("(Ljava/lang/Object;)Ljava/lang/Object;")).findFirst().orElseThrow();
+            && m.desc.equals("(Ljava/lang/Object;)Ljava/lang/Object;")).findFirst().orElse(null);
+        if (body == null || (body.access & Opcodes.ACC_STATIC) != 0 || !body.tryCatchBlocks.isEmpty()) {
+            return null;
+        }
         final var code = Arrays.stream(body.instructions.toArray()).filter(i -> i.getOpcode() >= 0).toList();
-        final int[] pattern = {Opcodes.NOP, Opcodes.INVOKESTATIC, Opcodes.ASTORE, Opcodes.ALOAD, Opcodes.LDC,
-            Opcodes.AALOAD, Opcodes.ALOAD, Opcodes.ICONST_2, Opcodes.ANEWARRAY, Opcodes.DUP, Opcodes.ICONST_0,
-            Opcodes.LDC, Opcodes.AASTORE, Opcodes.DUP, Opcodes.ICONST_1, -1, Opcodes.INVOKESTATIC,
-            Opcodes.AASTORE, Opcodes.INVOKESTATIC, Opcodes.INVOKEINTERFACE, Opcodes.ARETURN};
-        if (code.size() != pattern.length || !body.tryCatchBlocks.isEmpty()) {
+        final AbstractInsnNode value = matchIndyConstraintValue(root, node, code);
+        final AbstractInsnNode matchedValue = value != null
+            ? value : matchClassicConstraintValue(root, reader, node, code);
+        if (matchedValue == null) {
             return null;
         }
-        for (int i = 0; i < pattern.length; i++) {
-            if (pattern[i] >= 0 && code.get(i).getOpcode() != pattern[i]) {
-                return null;
-            }
-        }
-        final Object key = ((LdcInsnNode) code.get(11)).cst;
-        if (!("maxSize".equals(key) || "minSize".equals(key))
-            || !calls(code.get(1), node.name, "$getCallSiteArray")
-            || !calls(code.get(16), "java/lang/Integer", "valueOf")
-            || !calls(code.get(18), "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "createMap")
-            || !calls(code.get(19), "org/codehaus/groovy/runtime/callsite/CallSite", "callCurrent")) {
-            return null;
-        }
-        final AbstractInsnNode value = code.get(15);
-        final int limit = switch (value) {
+        final int limit = switch (matchedValue) {
             case InsnNode n when n.getOpcode() >= Opcodes.ICONST_0 && n.getOpcode() <= Opcodes.ICONST_5 ->
                 n.getOpcode() - Opcodes.ICONST_0;
             case IntInsnNode n when n.getOpcode() == Opcodes.BIPUSH || n.getOpcode() == Opcodes.SIPUSH -> n.operand;
@@ -147,10 +134,99 @@ record GrailsCommandConstraints(Class<?> closure, Class<?> root, Method clear) {
         if (limit < 0) {
             return null;
         }
-        body.instructions.set(value, new InsnNode(Opcodes.ICONST_0));
+        body.instructions.set(matchedValue, new InsnNode(Opcodes.ICONST_0));
         final ClassWriter writer = new ClassWriter(0);
         node.accept(writer);
         return new Shape(limit, writer.toByteArray());
+    }
+
+    private static AbstractInsnNode matchIndyConstraintValue(final Class<?> root, final ClassNode node,
+        final java.util.List<AbstractInsnNode> code) throws NoSuchFieldException {
+        final int[] pattern = {Opcodes.ALOAD, Opcodes.ICONST_2, Opcodes.ANEWARRAY, Opcodes.DUP, Opcodes.ICONST_0,
+            Opcodes.LDC, Opcodes.AASTORE, Opcodes.DUP, Opcodes.ICONST_1, -1, Opcodes.INVOKESTATIC,
+            Opcodes.AASTORE, Opcodes.INVOKESTATIC, Opcodes.INVOKEDYNAMIC, Opcodes.ARETURN};
+        if (code.size() != pattern.length) {
+            return null;
+        }
+        for (int i = 0; i < pattern.length; i++) {
+            if (pattern[i] >= 0 && code.get(i).getOpcode() != pattern[i]) {
+                return null;
+            }
+        }
+        if (!(code.get(0) instanceof VarInsnNode self && self.var == 0)
+            || !(code.get(2) instanceof TypeInsnNode arrayType && "java/lang/Object".equals(arrayType.desc))) {
+            return null;
+        }
+        final Object key = ((LdcInsnNode) code.get(5)).cst;
+        if (!("maxSize".equals(key) || "minSize".equals(key))
+            || !calls(code.get(10), "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false)
+            || !calls(code.get(12), "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "createMap",
+                "([Ljava/lang/Object;)Ljava/util/Map;", false)) {
+            return null;
+        }
+        if (!(code.get(13) instanceof InvokeDynamicInsnNode indy)
+            || !"invoke".equals(indy.name)
+            || !("(L" + node.name + ";Ljava/util/Map;)Ljava/lang/Object;").equals(indy.desc)) {
+            return null;
+        }
+        final Handle bsm = indy.bsm;
+        if (bsm == null || bsm.getTag() != Opcodes.H_INVOKESTATIC || bsm.isInterface()
+            || !"org/codehaus/groovy/vmplugin/v8/IndyInterface".equals(bsm.getOwner())
+            || !"bootstrap".equals(bsm.getName())
+            || !"(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;I)Ljava/lang/invoke/CallSite;"
+                .equals(bsm.getDesc())
+            || indy.bsmArgs == null || indy.bsmArgs.length != 2
+            || !(indy.bsmArgs[0] instanceof String propertyName)
+            || !(indy.bsmArgs[1] instanceof Integer flags) || flags != 2) {
+            return null;
+        }
+        if (Modifier.isStatic(root.getDeclaredField(propertyName).getModifiers())) {
+            return null;
+        }
+        return code.get(9);
+    }
+
+    private static AbstractInsnNode matchClassicConstraintValue(final Class<?> root, final ClassReader reader,
+        final ClassNode node, final java.util.List<AbstractInsnNode> code) throws NoSuchFieldException {
+        final Map<Integer, String> sites = GrailsRequestExecution.callSiteNames(reader);
+        if (sites.size() != 1 || !sites.containsKey(0)
+            || Modifier.isStatic(root.getDeclaredField(sites.get(0)).getModifiers())) {
+            return null;
+        }
+        final int[] pattern = {Opcodes.NOP, Opcodes.INVOKESTATIC, Opcodes.ASTORE, Opcodes.ALOAD, -1,
+            Opcodes.AALOAD, Opcodes.ALOAD, Opcodes.ICONST_2, Opcodes.ANEWARRAY, Opcodes.DUP, Opcodes.ICONST_0,
+            Opcodes.LDC, Opcodes.AASTORE, Opcodes.DUP, Opcodes.ICONST_1, -1, Opcodes.INVOKESTATIC,
+            Opcodes.AASTORE, Opcodes.INVOKESTATIC, Opcodes.INVOKEINTERFACE, Opcodes.ARETURN};
+        if (code.size() != pattern.length) {
+            return null;
+        }
+        for (int i = 0; i < pattern.length; i++) {
+            if (pattern[i] >= 0 && code.get(i).getOpcode() != pattern[i]) {
+                return null;
+            }
+        }
+        final AbstractInsnNode siteIdxInsn = code.get(4);
+        final boolean zeroSiteIndex = siteIdxInsn.getOpcode() == Opcodes.ICONST_0
+            || (siteIdxInsn instanceof LdcInsnNode siteIdx && Integer.valueOf(0).equals(siteIdx.cst));
+        if (!(code.get(2) instanceof VarInsnNode csStore) || csStore.var < 1
+            || !(code.get(3) instanceof VarInsnNode csLoad) || csLoad.var != csStore.var
+            || !zeroSiteIndex
+            || !(code.get(6) instanceof VarInsnNode self) || self.var != 0
+            || !(code.get(8) instanceof TypeInsnNode arrayType) || !"java/lang/Object".equals(arrayType.desc)) {
+            return null;
+        }
+        final Object key = ((LdcInsnNode) code.get(11)).cst;
+        if (!("maxSize".equals(key) || "minSize".equals(key))
+            || !calls(code.get(1), node.name, "$getCallSiteArray",
+                "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", false)
+            || !calls(code.get(16), "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false)
+            || !calls(code.get(18), "org/codehaus/groovy/runtime/ScriptBytecodeAdapter", "createMap",
+                "([Ljava/lang/Object;)Ljava/util/Map;", false)
+            || !calls(code.get(19), "org/codehaus/groovy/runtime/callsite/CallSite", "callCurrent",
+                "(Lgroovy/lang/GroovyObject;Ljava/lang/Object;)Ljava/lang/Object;", true)) {
+            return null;
+        }
+        return code.get(15);
     }
 
     private static boolean isAllowedStaticField(final Class<?> root, final Class<?> closure, final Field field) {
@@ -419,7 +495,9 @@ record GrailsCommandConstraints(Class<?> closure, Class<?> root, Method clear) {
         };
     }
 
-    private static boolean calls(final AbstractInsnNode instruction, final String owner, final String name) {
-        return instruction instanceof MethodInsnNode call && call.owner.equals(owner) && call.name.equals(name);
+    private static boolean calls(final AbstractInsnNode instruction, final String owner, final String name,
+        final String desc, final boolean itf) {
+        return instruction instanceof MethodInsnNode call && call.owner.equals(owner) && call.name.equals(name)
+            && call.desc.equals(desc) && call.itf == itf;
     }
 }

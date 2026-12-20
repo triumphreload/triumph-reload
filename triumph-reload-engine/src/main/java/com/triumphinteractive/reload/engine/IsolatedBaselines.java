@@ -49,13 +49,28 @@ final class IsolatedBaselines {
         final OutputStamp stamp,
         final Map<String, byte[]> classBytes
     ) {
+        return offer(source, sourceBytes, loader, compiledGeneration, stamp, classBytes,
+            StagedGroovyWorker.snapshotCompilerProperties());
+    }
+
+    boolean offer(
+        final Path source,
+        final byte[] sourceBytes,
+        final ClassLoader loader,
+        final long compiledGeneration,
+        final OutputStamp stamp,
+        final Map<String, byte[]> classBytes,
+        final Map<String, String> compilerProperties
+    ) {
         if (sourceBytes == null || loader == null || stamp == null || classBytes == null || classBytes.isEmpty()
-            || compiledGeneration != generation.get()) {
+            || compilerProperties == null || compiledGeneration != generation.get()
+            || !compilerProperties.equals(StagedGroovyWorker.snapshotCompilerProperties())) {
             return false;
         }
         final Map<String, byte[]> copy = new LinkedHashMap<>();
         classBytes.forEach((name, bytes) -> copy.put(name, bytes.clone()));
-        entries.put(key(source), new Entry(sourceBytes.clone(), loader, compiledGeneration, stamp, copy));
+        entries.put(key(source), new Entry(sourceBytes.clone(), loader, compiledGeneration, stamp,
+            Map.copyOf(compilerProperties), copy));
         return true;
     }
 
@@ -80,7 +95,8 @@ final class IsolatedBaselines {
             || committedSource == null
             || !Arrays.equals(entry.source(), committedSource)
             || current == null
-            || !entry.stamp().equals(current)) {
+            || !entry.stamp().equals(current)
+            || !entry.compilerProperties().equals(StagedGroovyWorker.snapshotCompilerProperties())) {
             entries.remove(key, entry);
             return Optional.empty();
         }
@@ -102,6 +118,7 @@ final class IsolatedBaselines {
         ClassLoader loader,
         long generation,
         OutputStamp stamp,
+        Map<String, String> compilerProperties,
         Map<String, byte[]> classBytes
     ) {
     }

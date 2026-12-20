@@ -209,14 +209,14 @@ public final class JacksonEnhancedRedefinitionPolicy {
         deser.jdk.NumberDeserializers$IntegerDeserializer deser.jdk.NumberDeserializers$LongDeserializer
         deser.jdk.NumberDeserializers$NumberDeserializer deser.jdk.NumberDeserializers$PrimitiveOrWrapperDeserializer
         deser.jdk.NumberDeserializers$ShortDeserializer deser.jdk.ObjectArrayDeserializer deser.jdk.ObjectArrayDeserializer$ArrayReferring
-        deser.jdk.ObjectArrayDeserializer$ObjectArrayReferringAccumulator deser.jdk.PrimitiveArrayDeserializers
+        deser.jdk.ObjectArrayDeserializer$ObjectArrayReferringAccumulator deser.jdk.PatternDeserializer deser.jdk.PrimitiveArrayDeserializers
         deser.jdk.PrimitiveArrayDeserializers$BooleanDeser deser.jdk.PrimitiveArrayDeserializers$ByteDeser
         deser.jdk.PrimitiveArrayDeserializers$CharDeser deser.jdk.PrimitiveArrayDeserializers$DoubleDeser
         deser.jdk.PrimitiveArrayDeserializers$FloatDeser deser.jdk.PrimitiveArrayDeserializers$IntDeser
         deser.jdk.PrimitiveArrayDeserializers$LongDeser deser.jdk.PrimitiveArrayDeserializers$ShortDeser
         deser.jdk.RadixDeserializerFactory deser.jdk.StackTraceElementDeserializer deser.jdk.StackTraceElementDeserializer$Adapter
         deser.jdk.StringArrayDeserializer deser.jdk.StringCollectionDeserializer deser.jdk.StringDeserializer
-        deser.jdk.ThreadGroupDeserializer deser.jdk.ThrowableDeserializer deser.jdk.UUIDDeserializer
+        deser.jdk.ThreadGroupDeserializer deser.jdk.ThrowableDeserializer deser.jdk.ThrowableDeserializer$StdPropNames deser.jdk.UUIDDeserializer
         deser.jdk.UntypedObjectDeserializer deser.jdk.UntypedObjectDeserializerNR deser.jdk.UntypedObjectDeserializerNR$Scope
         deser.std.ContainerDeserializerBase deser.std.DelegatingDeserializer deser.std.FromStringDeserializer
         deser.std.FromStringWithRadixToNumberDeserializer deser.std.FunctionalScalarDeserializer deser.std.NullifyingDeserializer
@@ -236,7 +236,7 @@ public final class JacksonEnhancedRedefinitionPolicy {
         ser.impl.PropertySerializerMap$Single ser.impl.PropertySerializerMap$TypeAndSerializer
         ser.impl.ReadOnlyClassToSerializerMap ser.impl.ReadOnlyClassToSerializerMap$Bucket ser.impl.TypeWrappedSerializer
         ser.impl.UnknownSerializer ser.impl.UnsupportedTypeSerializer ser.jackson.JacksonSerializableSerializer
-        ser.jackson.JsonValueSerializer ser.jackson.JsonValueSerializer$TypeSerializerRerouter ser.jackson.RawSerializer
+        ser.jackson.JsonValueSerializer ser.jackson.JsonValueSerializer$JsonValueProperty ser.jackson.JsonValueSerializer$TypeSerializerRerouter ser.jackson.RawSerializer
         ser.jackson.TokenBufferSerializer ser.jdk.AtomicReferenceSerializer ser.jdk.BooleanSerializer ser.jdk.BooleanSerializer$AsNumber
         ser.jdk.ByteArraySerializer ser.jdk.ByteBufferSerializer ser.jdk.CollectionSerializer ser.jdk.DateTimeSerializerBase
         ser.jdk.EnumSerializer ser.jdk.EnumSetSerializer ser.jdk.IndexedListSerializer ser.jdk.IndexedStringListSerializer
@@ -253,6 +253,7 @@ public final class JacksonEnhancedRedefinitionPolicy {
         ser.jdk.JDKMiscSerializers$ByteArrayOutputStreamSerializer ser.jdk.JDKStringLikeSerializer
         ser.jdk.JavaUtilCalendarSerializer ser.jdk.JavaUtilDateSerializer ser.jdk.MapEntryAsPOJOSerializer
         ser.jdk.MapEntrySerializer ser.jdk.MapEntrySerializer$1 ser.jdk.MapProperty ser.jdk.MapSerializer ser.jdk.MapSerializer$1
+        ser.jdk.MapSerializer$ChainedMapProperty
         ser.jdk.NumberSerializer ser.jdk.NumberSerializer$1 ser.jdk.NumberSerializer$BigDecimalAsStringSerializer
         ser.jdk.NumberSerializers ser.jdk.NumberSerializers$1 ser.jdk.NumberSerializers$Base ser.jdk.NumberSerializers$DoubleSerializer
         ser.jdk.NumberSerializers$FloatSerializer ser.jdk.NumberSerializers$IntLikeSerializer ser.jdk.NumberSerializers$IntegerSerializer
@@ -316,6 +317,7 @@ public final class JacksonEnhancedRedefinitionPolicy {
         private final Set<Object> contextFactories = Collections.newSetFromMap(new IdentityHashMap<>());
         private final Set<Object> handlerFactories = Collections.newSetFromMap(new IdentityHashMap<>());
         private final Set<Object> inspectedContexts = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Set<Object> inspectedConfigs = Collections.newSetFromMap(new IdentityHashMap<>());
         private final Set<Object> contextLoaders = Collections.newSetFromMap(new IdentityHashMap<>());
         private final Set<Object> bookkeeping = Collections.newSetFromMap(new IdentityHashMap<>());
         private final Set<Object> listenerState = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -850,8 +852,8 @@ public final class JacksonEnhancedRedefinitionPolicy {
                 }
                 if (named(type, prefix + ".core.util.BufferRecycler")) {
                     // Exact recyclers contain buffers and their pool; subclasses have opaque state.
-                    if (type != load(prefix + ".core.util.BufferRecycler", type.getClassLoader())) { safe = false; }
-                    else { recyclerPool(read(candidate, "_pool"), prefix, prefix.equals("com.fasterxml.jackson"), type.getClassLoader()); }
+                    final Object owner = bufferRecyclerPool(candidate, prefix, type.getClassLoader());
+                    if (safe) { recyclerPool(owner, prefix, prefix.equals("com.fasterxml.jackson"), type.getClassLoader()); }
                     return;
                 }
                 if (named(type, prefix + ".core.ErrorReportConfiguration")) {
@@ -1217,110 +1219,156 @@ public final class JacksonEnhancedRedefinitionPolicy {
             factory(read(jackson2 ? mapper : serialization, "_serializerFactory"), prefix, true);
             factory(read(deserialization, jackson2 ? "_factory" : "_deserializerFactory"), prefix, false);
             final Object deserializationConfig = read(mapper, "_deserializationConfig");
-            coercions(read(deserializationConfig, "_coercionConfigs"), prefix);
-            final Object nodeFactory = read(jackson2 ? deserializationConfig : read(deserializationConfig, "_base"),
-                "_nodeFactory");
-            // Node factories may retain independent writers. Never construct nodes during inspection.
-            if (nodeFactory == null || nodeFactory.getClass() != load(prefix + ".databind.node.JsonNodeFactory",
-                mapper.getClass().getClassLoader())) { safe = false; }
-            // Filter callbacks may own prebuilt codecs outside mapper caches. Never invoke filters.
             final Object serializationConfig = read(mapper, "_serializationConfig");
-            if (read(serializationConfig, "_filterProvider") != null) { safe = false; }
-            // Pretty printers can also retain independent writers. Never instantiate or execute them.
-            prettyPrinter(read(serializationConfig, "_defaultPrettyPrinter"), prefix, jackson2);
-            // These extension points can retain prefetched codecs outside every mapper cache.
-            // Jackson 3 moved abstract resolvers from the factory into DeserializationConfig.
-            // Veto configured state without executing handlers, resolvers or their retained objects.
-            if (read(deserializationConfig, "_problemHandlers") != null) { safe = false; }
-            if (!jackson2) {
-                final Object[] resolvers = (Object[]) read(deserializationConfig, "_abstractTypeResolvers");
-                if (resolvers != null && resolvers.length != 0) { safe = false; }
+            inspectMapperConfiguration(serializationConfig, prefix, jackson2, mapper.getClass().getClassLoader());
+            inspectMapperConfiguration(deserializationConfig, prefix, jackson2, mapper.getClass().getClassLoader());
+        }
+
+        void inspectMapperConfiguration(final Object configuration, final String prefix, final boolean jackson2,
+            final ClassLoader loader) throws ReflectiveOperationException {
+            if (configuration == null) {
+                safe = false;
+                return;
             }
-            for (final String config : List.of("_serializationConfig", "_deserializationConfig")) {
-                final Object configuration = read(mapper, config);
-                final Object datatypeFeatures = read(configuration, "_datatypeFeatures");
-                if (datatypeFeatures == null || datatypeFeatures.getClass() != load(prefix + ".databind.cfg.DatatypeFeatures",
-                    mapper.getClass().getClassLoader())) { safe = false; }
-                // Root-name subclasses can retain writers through simpleAsEncoded(). Never invoke them.
-                rootName(read(configuration, "_rootName"), propertyName);
-                contextAttributes(read(configuration, "_attributes"), prefix);
-                final Object base = read(configuration, "_base");
-                formatOverrides(read(configuration, "_configOverrides"), prefix, jackson2, base.getClass());
-                // Custom visibility checkers can retain writers outside every inspected cache.
-                final Object visibility = read(read(configuration, "_configOverrides"), "_visibilityChecker");
-                if (visibility == null || visibility.getClass() != load(prefix + ".databind.introspect.VisibilityChecker"
-                    + (jackson2 ? "$Std" : ""), mapper.getClass().getClassLoader())) { safe = false; }
-                typeFactory(read(jackson2 ? read(configuration, "_base") : configuration, "_typeFactory"), prefix);
-                handlerInstantiator(read(base, "_handlerInstantiator"), jackson2);
-                timeZone(read(base, "_timeZone"), base.getClass());
-                // Custom date formats can retain prefetched writers. Never execute or clone them.
-                final Object dateFormat = read(base, "_dateFormat");
-                if (dateFormat != null) {
-                    if (dateFormat.getClass() != load(prefix + ".databind.util.StdDateFormat",
-                        mapper.getClass().getClassLoader())) { safe = false; }
-                    else { timeZone(read(dateFormat, "_timezone"), dateFormat.getClass()); }
+            if (!inspectedConfigs.add(configuration)) {
+                return;
+            }
+            final Class<?> propertyName = load(prefix + ".databind.PropertyName", loader);
+            final boolean isSerialization = configuration.getClass() == load(prefix + ".databind.SerializationConfig", loader);
+            final boolean isDeserialization = configuration.getClass() == load(prefix + ".databind.DeserializationConfig", loader);
+            if (!isSerialization && !isDeserialization) {
+                safe = false;
+                return;
+            }
+            if (isDeserialization) {
+                coercions(read(configuration, "_coercionConfigs"), prefix);
+                if (jackson2) {
+                    final Object nodeFactory = read(configuration, "_nodeFactory");
+                    // Node factories may retain independent writers. Never construct nodes during inspection.
+                    if (nodeFactory == null || nodeFactory.getClass() != load(prefix + ".databind.node.JsonNodeFactory",
+                        loader)) { safe = false; }
                 }
-                // Naming callbacks can depend on changed classes absent from cached DTO signatures.
-                // No custom naming execution or opaque retained-state traversal can prove safety here.
-                if (read(base, "_propertyNamingStrategy") != null) { safe = false; }
-                enumNaming(read(base, "_enumNamingStrategy"), prefix);
-                final Object classIntrospector = read(jackson2 ? read(configuration, "_base") : configuration,
-                    "_classIntrospector");
-                // Custom introspectors can cache bean descriptions independently of every codec cache.
-                // Read the configured instance, never invoke custom introspection or clear unknown state.
-                if (classIntrospector == null || classIntrospector.getClass() != load((jackson2
-                    ? "com.fasterxml.jackson" : "tools.jackson") + ".databind.introspect.BasicClassIntrospector",
-                    mapper.getClass().getClassLoader())) {
+                // These extension points can retain prefetched codecs outside every mapper cache.
+                // Jackson 3 moved abstract resolvers from the factory into DeserializationConfig.
+                // Veto configured state without executing handlers, resolvers or their retained objects.
+                if (read(configuration, "_problemHandlers") != null) { safe = false; }
+                if (!jackson2) {
+                    final Object[] resolvers = (Object[]) read(configuration, "_abstractTypeResolvers");
+                    if (resolvers != null && resolvers.length != 0) { safe = false; }
+                }
+            }
+            if (isSerialization) {
+                // Filter callbacks may own prebuilt codecs outside mapper caches. Never invoke filters.
+                if (read(configuration, "_filterProvider") != null) { safe = false; }
+                // Pretty printers can also retain independent writers. Never instantiate or execute them.
+                prettyPrinter(read(configuration, "_defaultPrettyPrinter"), prefix, jackson2);
+                // Jackson 3.2+ generator initializers are arbitrary callbacks invoked during serialization.
+                final Field generatorInitializer = !jackson2
+                    ? field(configuration.getClass(), "_generatorInitializer") : null;
+                if (generatorInitializer != null && value(generatorInitializer, configuration) != null) {
                     safe = false;
                 }
-                annotationIntrospector(invoke(configuration, "getAnnotationIntrospector"),
-                    jackson2 ? "com.fasterxml.jackson" : "tools.jackson");
-                final Object naming = invoke(configuration, "getAccessorNaming");
-                final Class<?> defaultNaming = load((jackson2 ? "com.fasterxml.jackson" : "tools.jackson")
-                    + ".databind.introspect.DefaultAccessorNamingStrategy$Provider", mapper.getClass().getClassLoader());
-                if (naming == null || naming.getClass() != defaultNaming) {
-                    safe = false;
-                } else {
-                    // A customized Provider keeps the default class, so check its configuration too.
-                    final Object defaults = defaultNaming.getConstructor().newInstance();
-                    for (final Field setting : defaultNaming.getDeclaredFields()) {
-                        if (!Modifier.isStatic(setting.getModifiers())
-                            && !Objects.equals(value(setting, defaults), value(setting, naming))) {
-                            safe = false;
-                        }
+            }
+            final Object datatypeFeatures = read(configuration, "_datatypeFeatures");
+            if (datatypeFeatures == null || datatypeFeatures.getClass() != load(prefix + ".databind.cfg.DatatypeFeatures",
+                loader)) { safe = false; }
+            // Root-name subclasses can retain writers through simpleAsEncoded(). Never invoke them.
+            rootName(read(configuration, "_rootName"), propertyName);
+            final Object activeView = read(configuration, "_view");
+            if (activeView instanceof Class<?> viewClass) {
+                cachedClass(viewClass);
+            } else if (activeView != null) {
+                safe = false;
+            }
+            contextAttributes(read(configuration, "_attributes"), prefix);
+            final Object base = read(configuration, "_base");
+            if (!jackson2) {
+                // Jackson 3 stores _nodeFactory and _cacheProvider on BaseSettings shared by both configs.
+                final Object nodeFactory = read(base, "_nodeFactory");
+                if (nodeFactory == null || nodeFactory.getClass() != load(prefix + ".databind.node.JsonNodeFactory",
+                    loader)) { safe = false; }
+                final Object cacheProvider = read(base, "_cacheProvider");
+                if (cacheProvider != null && (cacheProvider.getClass() != load(prefix + ".databind.cfg.DefaultCacheProvider",
+                    loader) || !scalarState(cacheProvider))) { safe = false; }
+                final Object ctorDetector = read(base, "_ctorDetector");
+                if (ctorDetector != null && ctorDetector.getClass() != load(prefix + ".databind.cfg.ConstructorDetector",
+                    loader)) { safe = false; }
+            }
+            formatOverrides(read(configuration, "_configOverrides"), prefix, jackson2, base.getClass());
+            // Custom visibility checkers can retain writers outside every inspected cache.
+            final Object visibility = read(read(configuration, "_configOverrides"), "_visibilityChecker");
+            if (visibility == null || visibility.getClass() != load(prefix + ".databind.introspect.VisibilityChecker"
+                + (jackson2 ? "$Std" : ""), loader)) { safe = false; }
+            typeFactory(read(jackson2 ? read(configuration, "_base") : configuration, "_typeFactory"), prefix);
+            handlerInstantiator(read(base, "_handlerInstantiator"), jackson2);
+            timeZone(read(base, "_timeZone"), base.getClass());
+            // Custom date formats can retain prefetched writers. Never execute or clone them.
+            final Object dateFormat = read(base, "_dateFormat");
+            if (dateFormat != null) {
+                if (dateFormat.getClass() != load(prefix + ".databind.util.StdDateFormat",
+                    loader)) { safe = false; }
+                else { timeZone(read(dateFormat, "_timezone"), dateFormat.getClass()); }
+            }
+            // Naming callbacks can depend on changed classes absent from cached DTO signatures.
+            // No custom naming execution or opaque retained-state traversal can prove safety here.
+            if (read(base, "_propertyNamingStrategy") != null) { safe = false; }
+            enumNaming(read(base, "_enumNamingStrategy"), prefix);
+            final Object classIntrospector = read(jackson2 ? read(configuration, "_base") : configuration,
+                "_classIntrospector");
+            // Custom introspectors can cache bean descriptions independently of every codec cache.
+            // Read the configured instance, never invoke custom introspection or clear unknown state.
+            if (classIntrospector == null || classIntrospector.getClass() != load((jackson2
+                ? "com.fasterxml.jackson" : "tools.jackson") + ".databind.introspect.BasicClassIntrospector",
+                loader)) {
+                safe = false;
+            }
+            annotationIntrospector(invoke(configuration, "getAnnotationIntrospector"),
+                jackson2 ? "com.fasterxml.jackson" : "tools.jackson");
+            final Object naming = invoke(configuration, "getAccessorNaming");
+            final Class<?> defaultNaming = load((jackson2 ? "com.fasterxml.jackson" : "tools.jackson")
+                + ".databind.introspect.DefaultAccessorNamingStrategy$Provider", loader);
+            if (naming == null || naming.getClass() != defaultNaming) {
+                safe = false;
+            } else {
+                // A customized Provider keeps the default class, so check its configuration too.
+                final Object defaults = defaultNaming.getConstructor().newInstance();
+                for (final Field setting : defaultNaming.getDeclaredFields()) {
+                    if (!Modifier.isStatic(setting.getModifiers())
+                        && !Objects.equals(value(setting, defaults), value(setting, naming))) {
+                        safe = false;
                     }
                 }
-                // Custom subtype resolvers can retain independent writers even with empty codec caches.
-                final Object subtypeResolver = read(configuration, "_subtypeResolver");
-                if (subtypeResolver == null || subtypeResolver.getClass() != load(prefix
-                    + ".databind.jsontype.impl.StdSubtypeResolver", mapper.getClass().getClassLoader())) { safe = false; }
-                if (!jackson2) {
-                    final Object provider = read(configuration, "_typeResolverProvider");
-                    if (provider == null || provider.getClass() != load(prefix + ".databind.jsontype.TypeResolverProvider",
-                        mapper.getClass().getClassLoader())) { safe = false; }
-                }
-                // Validators also govern annotation-based typing when default typing is disabled.
-                // Only these exact stateless implementations prove no independently retained writer.
-                final Object validator = read(base, "_typeValidator");
-                if (validator == null || validator.getClass() != load(prefix
-                    + ".databind.jsontype.impl.LaissezFaireSubTypeValidator", mapper.getClass().getClassLoader())
-                    && validator.getClass() != load(prefix + ".databind.jsontype.DefaultBaseTypeLimitingValidator",
-                        mapper.getClass().getClassLoader())) { safe = false; }
-                // A default typer can select runtime subtypes absent from the declared property graph.
-                final Class<?> javaType = load((jackson2 ? "com.fasterxml.jackson" : "tools.jackson")
-                    + ".databind.JavaType", mapper.getClass().getClassLoader());
-                if (configuration.getClass().getMethod("getDefaultTyper", javaType)
-                    .invoke(configuration, new Object[] {null}) != null) {
-                    safe = false;
-                }
-                // Lookup subclasses can retain independent writers even with an empty inherited cache.
-                // Establish the exact implementation before reading its cache; never invoke lookup methods.
-                final Object rootNames = read(configuration, "_rootNames");
-                if (rootNames == null || rootNames.getClass() != load(prefix + ".databind.util.RootNameLookup",
-                    mapper.getClass().getClassLoader())) { safe = false; }
-                else { entries(read(rootNames, "_rootNames"), propertyName); }
-                mixIns(read(configuration, "_mixIns"), prefix);
             }
+            // Custom subtype resolvers can retain independent writers even with empty codec caches.
+            final Object subtypeResolver = read(configuration, "_subtypeResolver");
+            if (subtypeResolver == null || subtypeResolver.getClass() != load(prefix
+                + ".databind.jsontype.impl.StdSubtypeResolver", loader)) { safe = false; }
+            if (!jackson2) {
+                final Object provider = read(configuration, "_typeResolverProvider");
+                if (provider == null || provider.getClass() != load(prefix + ".databind.jsontype.TypeResolverProvider",
+                    loader)) { safe = false; }
+            }
+            // Validators also govern annotation-based typing when default typing is disabled.
+            // Only these exact stateless implementations prove no independently retained writer.
+            final Object validator = read(base, "_typeValidator");
+            if (validator == null || validator.getClass() != load(prefix
+                + ".databind.jsontype.impl.LaissezFaireSubTypeValidator", loader)
+                && validator.getClass() != load(prefix + ".databind.jsontype.DefaultBaseTypeLimitingValidator",
+                    loader)) { safe = false; }
+            // A default typer can select runtime subtypes absent from the declared property graph.
+            final Class<?> javaType = load((jackson2 ? "com.fasterxml.jackson" : "tools.jackson")
+                + ".databind.JavaType", loader);
+            if (configuration.getClass().getMethod("getDefaultTyper", javaType)
+                .invoke(configuration, new Object[] {null}) != null) {
+                safe = false;
+            }
+            // Lookup subclasses can retain independent writers even with an empty inherited cache.
+            // Establish the exact implementation before reading its cache; never invoke lookup methods.
+            final Object rootNames = read(configuration, "_rootNames");
+            if (rootNames == null || rootNames.getClass() != load(prefix + ".databind.util.RootNameLookup",
+                loader)) { safe = false; }
+            else { entries(read(rootNames, "_rootNames"), propertyName); }
+            mixIns(read(configuration, "_mixIns"), prefix);
         }
 
         void formatOverrides(final Object overrides, final String prefix, final boolean jackson2, final Class<?> base)
@@ -1443,17 +1491,43 @@ public final class JacksonEnhancedRedefinitionPolicy {
                         if (!nodes.add(node) || nodes.size() > 10000) { safe = false; break; }
                         final Object recycler = read(node, "item");
                         if (recycler != null) {
-                            if (recycler.getClass() != load(prefix + ".core.util.BufferRecycler", loader)) {
-                                safe = false;
-                                break;
-                            }
-                            final Object owner = read(recycler, "_pool");
-                            if (owner != null && owner != pool) { safe = false; break; }
+                            final Object owner = bufferRecyclerPool(recycler, prefix, loader);
+                            if (!safe || (owner != null && owner != pool)) { safe = false; break; }
                         }
                         node = read(node, "next");
                     }
                 }
             }
+        }
+
+        Object bufferRecyclerPool(final Object recycler, final String prefix, final ClassLoader loader)
+            throws ReflectiveOperationException {
+            final Class<?> expected = load(prefix + ".core.util.BufferRecycler", loader);
+            if (expected == null || recycler.getClass() != expected) {
+                safe = false;
+                return null;
+            }
+            // Jackson 2.x and 3.0-3.2 store the owning pool in `_pool`.
+            if (field(expected, "_pool") != null) {
+                return read(expected, recycler, "_pool");
+            }
+            // Jackson Core 3.3.1+ stores pooled state in `_slots[_poolSlot]`.
+            if (field(expected, "_slots") != null && field(expected, "_poolSlot") != null) {
+                final Object slotsObj = read(expected, recycler, "_slots");
+                final Object slotObj = read(expected, recycler, "_poolSlot");
+                if (slotsObj == null || slotsObj.getClass() != Object[].class || !(slotObj instanceof Integer slot)) {
+                    safe = false;
+                    return null;
+                }
+                final Object[] slots = (Object[]) slotsObj;
+                if (slot < 0 || slot >= slots.length) {
+                    safe = false;
+                    return null;
+                }
+                return slots[slot];
+            }
+            safe = false;
+            return null;
         }
 
         void errorReport(final Object errorReport, final String prefix, final ClassLoader loader) {
@@ -1987,6 +2061,7 @@ public final class JacksonEnhancedRedefinitionPolicy {
 
         void codec(final Object initial, final boolean registration) throws ReflectiveOperationException {
             final var pending = new ArrayDeque<Object>();
+            final Set<Object> typeStateVisited = Collections.newSetFromMap(new IdentityHashMap<>());
             if (initial != null) { pending.add(initial); }
             while (!pending.isEmpty()) {
                 final Object current = pending.removeFirst();
@@ -2035,6 +2110,24 @@ public final class JacksonEnhancedRedefinitionPolicy {
                     && (read(current, "_stringFunction") != null || read(current, "_biFunction") != null)) {
                     safe = false;
                 }
+                // MapProperty and ChainedMapProperty are mutable per-call holders carrying arbitrary live
+                // `_key`, `_value`, `_bean`, and `_beanFilter` objects; fail closed if retained.
+                if (standardJacksonType(type, ".ser.std.MapProperty")
+                    || standardJacksonType(type, ".ser.jdk.MapProperty")
+                    || standardJacksonType(type, ".ser.jdk.MapSerializer$ChainedMapProperty")) {
+                    safe = false;
+                    continue;
+                }
+                // ThrowableDeserializer$StdPropNames stores ViewMatcher instances referencing view classes.
+                if (standardJacksonType(type, ".deser.jdk.ThrowableDeserializer$StdPropNames")) {
+                    inspectViewMatcher(read(current, "messageViews"), type.getClassLoader());
+                    inspectViewMatcher(read(current, "suppressedViews"), type.getClassLoader());
+                }
+                // JsonValueProperty extends BeanProperty$Std (outside CODEC_TYPES_3) and holds `_enclosing`.
+                if (standardJacksonType(type, ".ser.jackson.JsonValueSerializer$JsonValueProperty")) {
+                    inspectBeanProperty(current, pending, typeStateVisited, 0);
+                    continue;
+                }
                 if (named(type, "com.fasterxml.jackson.databind.ser.impl.ObjectIdWriter")
                     || named(type, "tools.jackson.databind.ser.impl.ObjectIdWriter")) {
                     // Identity generators can introduce an ID type absent from every bean signature.
@@ -2070,6 +2163,24 @@ public final class JacksonEnhancedRedefinitionPolicy {
                 // are evicted. Include their represented types, not just their implementation classes.
                 // Follow Jackson-owned codec state, not application objects or accessors.
                 for (Class<?> owner = type; owner != null; owner = owner.getSuperclass()) {
+                    if (standardJacksonType(owner, ".introspect.ConcreteBeanPropertyBase")) {
+                        inspectStandardPropertyMetadata(read(owner, current, "_metadata"), typeStateVisited);
+                        final Object aliases = read(owner, current, "_aliases");
+                        if (aliases != null) {
+                            if (aliases.getClass() == java.util.ArrayList.class
+                                || aliases.getClass() == Collections.emptyList().getClass()
+                                || aliases.getClass() == Collections.singletonList(null).getClass()
+                                || aliases.getClass() == List.of().getClass()
+                                || aliases.getClass() == List.of(Object.class).getClass()) {
+                                for (final Object alias : (List<?>) aliases) {
+                                    inspectStandardPropertyName(alias);
+                                }
+                            } else {
+                                safe = false;
+                            }
+                        }
+                        continue;
+                    }
                     if (!codecImplementation(owner)) { continue; }
                     for (final Field member : owner.getDeclaredFields()) {
                         if (!Modifier.isStatic(member.getModifiers()) && !member.getType().isPrimitive()) {
@@ -2082,9 +2193,50 @@ public final class JacksonEnhancedRedefinitionPolicy {
                             if (member.getName().equals("_accessor")
                                 && (standardJacksonType(owner, ".ser.std.JsonValueSerializer")
                                     || standardJacksonType(owner, ".ser.jackson.JsonValueSerializer"))) {
-                                // Virtual/custom accessors may own independent writers. Never invoke getValue().
-                                if (nested == null || !standardJacksonType(nested.getClass(), ".introspect.AnnotatedField")
-                                    && !standardJacksonType(nested.getClass(), ".introspect.AnnotatedMethod")) { safe = false; }
+                                // Virtual/custom accessors or opaque _typeContext may own independent writers.
+                                // Never invoke getValue().
+                                if (nested == null
+                                    || !standardJacksonType(nested.getClass(), ".introspect.AnnotatedField")
+                                        && !standardJacksonType(nested.getClass(), ".introspect.AnnotatedMethod")) {
+                                    safe = false;
+                                } else {
+                                    inspectStandardAnnotatedMember(nested, typeStateVisited);
+                                }
+                            } else if (nested != null
+                                && (named(member.getType(), "com.fasterxml.jackson.databind.BeanProperty")
+                                    || named(member.getType(), "tools.jackson.databind.BeanProperty"))) {
+                                inspectBeanProperty(nested, pending, typeStateVisited, 0);
+                            } else if (nested != null
+                                && (named(member.getType(), "com.fasterxml.jackson.databind.util.ViewMatcher")
+                                    || named(member.getType(), "tools.jackson.databind.util.ViewMatcher"))) {
+                                inspectViewMatcher(nested, type.getClassLoader());
+                            } else if (nested != null
+                                && (named(member.getType(), "com.fasterxml.jackson.databind.PropertyName")
+                                    || named(member.getType(), "tools.jackson.databind.PropertyName"))) {
+                                inspectStandardPropertyName(nested);
+                            } else if (nested != null
+                                && (named(member.getType(), "com.fasterxml.jackson.databind.util.Annotations")
+                                    || named(member.getType(), "tools.jackson.databind.util.Annotations"))) {
+                                inspectAnnotations(nested);
+                            } else if (nested != null
+                                && (named(member.getType(), "com.fasterxml.jackson.databind.introspect.AnnotatedMember")
+                                    || named(member.getType(), "tools.jackson.databind.introspect.AnnotatedMember")
+                                    || named(member.getType(), "com.fasterxml.jackson.databind.introspect.AnnotatedField")
+                                    || named(member.getType(), "tools.jackson.databind.introspect.AnnotatedField")
+                                    || named(member.getType(), "com.fasterxml.jackson.databind.introspect.AnnotatedMethod")
+                                    || named(member.getType(), "tools.jackson.databind.introspect.AnnotatedMethod")
+                                    || named(member.getType(), "com.fasterxml.jackson.databind.introspect.AnnotatedParameter")
+                                    || named(member.getType(), "tools.jackson.databind.introspect.AnnotatedParameter"))) {
+                                inspectStandardAnnotatedMember(nested, typeStateVisited);
+                            }
+                            if (member.getName().equals("_internalSettings")
+                                && (owner.getName().equals("com.fasterxml.jackson.databind.ser.BeanPropertyWriter")
+                                    || owner.getName().equals("tools.jackson.databind.ser.BeanPropertyWriter"))) {
+                                // Arbitrary internal settings can hold prefetched writers or codecs.
+                                if (nested != null
+                                    && !(nested.getClass() == java.util.HashMap.class && ((Map<?, ?>) nested).isEmpty())) {
+                                    safe = false;
+                                }
                             }
                             if (member.getName().equals("_nameTransformer")) { nameTransformer(nested); }
                             if (member.getName().equals("_suppressableValue")
@@ -2093,10 +2245,13 @@ public final class JacksonEnhancedRedefinitionPolicy {
                                 // CUSTOM inclusion stores an application filter here. Never call equals().
                                 suppression(nested, owner);
                             }
-                            if (nested instanceof Class<?> || nested != null
+                            if (nested instanceof Class<?>) {
+                                cachedType(nested, 0);
+                            } else if (nested != null
                                 && (named(nested.getClass(), "com.fasterxml.jackson.databind.JavaType")
                                     || named(nested.getClass(), "tools.jackson.databind.JavaType"))) {
                                 cachedType(nested, 0);
+                                codecFreeTypeState(nested, typeStateVisited);
                             } else if (nested != null && (nested instanceof Object[] || codecState(nested.getClass()))) {
                                 pending.add(nested);
                             }
@@ -2104,6 +2259,361 @@ public final class JacksonEnhancedRedefinitionPolicy {
                     }
                 }
             }
+        }
+
+        void inspectViewMatcher(final Object matcher, final ClassLoader loader) throws ReflectiveOperationException {
+            if (matcher == null) {
+                return;
+            }
+            final Class<?> type = matcher.getClass();
+            if (standardJacksonType(type, ".util.ViewMatcher")) {
+                return;
+            }
+            if (standardJacksonType(type, ".util.ViewMatcher$Single")) {
+                final Object view = read(type, matcher, "_view");
+                if (view instanceof Class<?> viewClass) {
+                    cachedClass(viewClass);
+                } else if (view != null) {
+                    safe = false;
+                }
+                return;
+            }
+            if (standardJacksonType(type, ".util.ViewMatcher$Multi")) {
+                final Object viewsObj = read(type, matcher, "_views");
+                if (viewsObj == null) {
+                    return;
+                }
+                if (viewsObj instanceof Class<?>[] views) {
+                    for (final Class<?> view : views) {
+                        if (view != null) {
+                            cachedClass(view);
+                        }
+                    }
+                    return;
+                }
+                safe = false;
+                return;
+            }
+            safe = false;
+        }
+
+        void inspectBeanProperty(final Object property, final ArrayDeque<Object> pending,
+            final Set<Object> typeStateVisited, final int depth) throws ReflectiveOperationException {
+            if (property == null) {
+                return;
+            }
+            if (depth > 32) {
+                safe = false;
+                return;
+            }
+            final Class<?> type = property.getClass();
+            final boolean isJsonValueProperty = standardJacksonType(type, ".ser.jackson.JsonValueSerializer$JsonValueProperty");
+            final boolean isStdProperty = standardJacksonType(type, ".BeanProperty$Std");
+            if (isJsonValueProperty || isStdProperty) {
+                final Class<?> stdClass = isStdProperty ? type : type.getSuperclass();
+                if (!standardJacksonType(stdClass, ".BeanProperty$Std")) {
+                    safe = false;
+                    return;
+                }
+                final Object propType = read(stdClass, property, "_type");
+                cachedType(propType, 0);
+                if (propType != null) {
+                    codecFreeTypeState(propType, typeStateVisited);
+                }
+                inspectStandardPropertyName(read(stdClass, property, "_name"));
+                inspectStandardPropertyName(read(stdClass, property, "_wrapperName"));
+                inspectStandardAnnotatedMember(read(stdClass, property, "_member"), typeStateVisited);
+                inspectStandardPropertyMetadata(read(stdClass, property, "_metadata"), typeStateVisited);
+                if (isJsonValueProperty) {
+                    final Object enclosing = read(type, property, "_enclosing");
+                    if (enclosing != null) {
+                        inspectBeanProperty(enclosing, pending, typeStateVisited, depth + 1);
+                    }
+                }
+                return;
+            }
+            if (standardJacksonType(type, ".BeanProperty$Bogus")) {
+                return;
+            }
+            if (codecState(type)) {
+                pending.add(property);
+                return;
+            }
+            // Any custom/opaque BeanProperty implementation could retain custom writers or codecs.
+            safe = false;
+        }
+
+        void inspectStandardAnnotatedMember(final Object member, final Set<Object> typeStateVisited)
+            throws ReflectiveOperationException {
+            if (member == null) {
+                return;
+            }
+            final Class<?> memberType = member.getClass();
+            if (standardJacksonType(memberType, ".introspect.AnnotatedField")) {
+                final Object fieldObj = read(memberType, member, "_field");
+                if (fieldObj instanceof Field f) {
+                    cachedClass(f.getDeclaringClass());
+                } else if (fieldObj != null) {
+                    safe = false;
+                }
+                inspectAnnotatedMemberState(member, typeStateVisited);
+                return;
+            }
+            if (standardJacksonType(memberType, ".introspect.AnnotatedMethod")) {
+                final Object methodObj = read(memberType, member, "_method");
+                if (methodObj instanceof java.lang.reflect.Method m) {
+                    cachedClass(m.getDeclaringClass());
+                } else if (methodObj != null) {
+                    safe = false;
+                }
+                inspectAnnotatedMemberState(member, typeStateVisited);
+                return;
+            }
+            if (standardJacksonType(memberType, ".introspect.AnnotatedConstructor")) {
+                final Object ctorObj = read(memberType, member, "_constructor");
+                if (ctorObj instanceof java.lang.reflect.Constructor<?> c) {
+                    cachedClass(c.getDeclaringClass());
+                } else if (ctorObj != null) {
+                    safe = false;
+                }
+                inspectAnnotatedMemberState(member, typeStateVisited);
+                return;
+            }
+            if (standardJacksonType(memberType, ".introspect.AnnotatedParameter")) {
+                final Object paramType = read(memberType, member, "_type");
+                if (paramType != null) {
+                    cachedType(paramType, 0);
+                    codecFreeTypeState(paramType, typeStateVisited);
+                }
+                final Object owner = read(memberType, member, "_owner");
+                if (owner != null) {
+                    if (!standardJacksonType(owner.getClass(), ".introspect.AnnotatedConstructor")
+                        && !standardJacksonType(owner.getClass(), ".introspect.AnnotatedMethod")) {
+                        safe = false;
+                    } else {
+                        inspectStandardAnnotatedMember(owner, typeStateVisited);
+                    }
+                }
+                inspectAnnotatedMemberState(member, typeStateVisited);
+                return;
+            }
+            safe = false;
+        }
+
+        void inspectAnnotatedMemberState(final Object member, final Set<Object> typeStateVisited)
+            throws ReflectiveOperationException {
+            final Object typeContext = read(member, "_typeContext");
+            if (typeContext != null) {
+                final Class<?> ctxType = typeContext.getClass();
+                if (standardJacksonType(ctxType, ".introspect.TypeResolutionContext$Empty")) {
+                    inspectTypeResolutionFactory(read(ctxType, typeContext, "_typeFactory"));
+                } else if (standardJacksonType(ctxType, ".introspect.TypeResolutionContext$Basic")) {
+                    inspectTypeResolutionFactory(read(ctxType, typeContext, "_typeFactory"));
+                    final Object bindings = read(ctxType, typeContext, "_bindings");
+                    if (bindings != null) {
+                        codecFreeTypeState(bindings, typeStateVisited);
+                    }
+                } else if (standardJacksonType(ctxType, ".introspect.AnnotatedClass")) {
+                    inspectAnnotatedClass(typeContext, typeStateVisited);
+                } else {
+                    safe = false;
+                }
+            }
+            inspectAnnotations(read(member, "_annotations"));
+            if (standardJacksonType(member.getClass(), ".introspect.AnnotatedMethod")
+                || standardJacksonType(member.getClass(), ".introspect.AnnotatedConstructor")) {
+                final Object paramAnnotations = read(member, "_paramAnnotations");
+                if (paramAnnotations instanceof Object[] array) {
+                    for (final Object element : array) {
+                        inspectAnnotations(element);
+                    }
+                } else if (paramAnnotations != null) {
+                    safe = false;
+                }
+            }
+        }
+
+        void inspectAnnotations(final Object annotations) throws ReflectiveOperationException {
+            if (annotations == null) {
+                return;
+            }
+            final Class<?> type = annotations.getClass();
+            if (standardJacksonType(type, ".introspect.AnnotationCollector$NoAnnotations")) {
+                return;
+            }
+            if (standardJacksonType(type, ".introspect.AnnotationCollector$OneAnnotation")) {
+                inspectAnnotationEntry(read(type, annotations, "_type"), read(type, annotations, "_value"));
+                return;
+            }
+            if (standardJacksonType(type, ".introspect.AnnotationCollector$TwoAnnotations")) {
+                inspectAnnotationEntry(read(type, annotations, "_type1"), read(type, annotations, "_value1"));
+                inspectAnnotationEntry(read(type, annotations, "_type2"), read(type, annotations, "_value2"));
+                return;
+            }
+            if (standardJacksonType(type, ".introspect.AnnotationMap")) {
+                final Object map = read(type, annotations, "_annotations");
+                if (map == null) {
+                    return;
+                }
+                if (map.getClass() != java.util.HashMap.class
+                    && map.getClass() != Collections.singletonMap(Object.class, null).getClass()) {
+                    safe = false;
+                    return;
+                }
+                for (final var entry : ((Map<?, ?>) map).entrySet()) {
+                    inspectAnnotationEntry(entry.getKey(), entry.getValue());
+                }
+                return;
+            }
+            safe = false;
+        }
+
+        void inspectAnnotationEntry(final Object key, final Object value) {
+            if (!(key instanceof Class<?> annotationType)
+                || !java.lang.annotation.Annotation.class.isAssignableFrom(annotationType)
+                || !isJdkAnnotationProxy(value)) {
+                safe = false;
+                return;
+            }
+            cachedClass(annotationType);
+        }
+
+        private static boolean isJdkAnnotationProxy(final Object value) {
+            return value != null
+                && java.lang.reflect.Proxy.isProxyClass(value.getClass())
+                && "sun.reflect.annotation.AnnotationInvocationHandler".equals(
+                    java.lang.reflect.Proxy.getInvocationHandler(value).getClass().getName());
+        }
+
+        void inspectAnnotatedClass(final Object annotatedClass, final Set<Object> typeStateVisited)
+            throws ReflectiveOperationException {
+            final Class<?> acClass = annotatedClass.getClass();
+            final boolean jackson2 = acClass.getName().startsWith("com.fasterxml.jackson.");
+            final String prefix = jackson2 ? "com.fasterxml.jackson" : "tools.jackson";
+            final Object acType = read(acClass, annotatedClass, "_type");
+            if (acType != null) {
+                cachedType(acType, 0);
+                codecFreeTypeState(acType, typeStateVisited);
+            }
+            final Object rawClass = read(acClass, annotatedClass, "_class");
+            if (rawClass instanceof Class<?> c) {
+                cachedClass(c);
+            } else if (rawClass != null) {
+                safe = false;
+            }
+            final Object primaryMixIn = read(acClass, annotatedClass, "_primaryMixIn");
+            if (primaryMixIn instanceof Class<?> c) {
+                cachedClass(c);
+            } else if (primaryMixIn != null) {
+                safe = false;
+            }
+            final Object bindings = read(acClass, annotatedClass, "_bindings");
+            if (bindings != null) {
+                codecFreeTypeState(bindings, typeStateVisited);
+            }
+            final Object superTypes = read(acClass, annotatedClass, "_superTypes");
+            if (superTypes != null) {
+                if (superTypes.getClass() == java.util.ArrayList.class
+                    || superTypes.getClass() == Collections.emptyList().getClass()
+                    || superTypes.getClass() == Collections.singletonList(null).getClass()
+                    || superTypes.getClass() == List.of().getClass()
+                    || superTypes.getClass() == List.of(Object.class).getClass()) {
+                    for (final Object st : (List<?>) superTypes) {
+                        if (st != null) {
+                            cachedType(st, 0);
+                            codecFreeTypeState(st, typeStateVisited);
+                        }
+                    }
+                } else {
+                    safe = false;
+                }
+            }
+            inspectAnnotations(read(acClass, annotatedClass, "_classAnnotations"));
+            if (jackson2) {
+                inspectTypeResolutionFactory(read(acClass, annotatedClass, "_typeFactory"));
+                final Object introspector = read(acClass, annotatedClass, "_annotationIntrospector");
+                if (introspector != null) {
+                    annotationIntrospector(introspector, prefix);
+                }
+            } else {
+                final Object config = read(acClass, annotatedClass, "_config");
+                if (config != null) {
+                    inspectMapperConfiguration(config, prefix, false, acClass.getClassLoader());
+                }
+            }
+            final Object mixInResolver = read(acClass, annotatedClass, "_mixInResolver");
+            if (mixInResolver != null) {
+                if (standardJacksonType(mixInResolver.getClass(), ".SerializationConfig")
+                    || standardJacksonType(mixInResolver.getClass(), ".DeserializationConfig")) {
+                    inspectMapperConfiguration(mixInResolver, prefix, jackson2, acClass.getClassLoader());
+                } else {
+                    mixIns(mixInResolver, prefix);
+                }
+            }
+        }
+
+        void inspectTypeResolutionFactory(final Object factory) throws ReflectiveOperationException {
+            if (factory == null) {
+                return;
+            }
+            final String name = factory.getClass().getName();
+            if ("com.fasterxml.jackson.databind.type.TypeFactory".equals(name)) {
+                typeFactory(factory, "com.fasterxml.jackson");
+            } else if ("tools.jackson.databind.type.TypeFactory".equals(name)) {
+                typeFactory(factory, "tools.jackson");
+            } else {
+                safe = false;
+            }
+        }
+
+        void inspectStandardPropertyName(final Object name) throws ReflectiveOperationException {
+            if (name == null) {
+                return;
+            }
+            final Class<?> type = name.getClass();
+            if (!standardJacksonType(type, ".PropertyName")) {
+                safe = false;
+                return;
+            }
+            final Object encoded = read(type, name, "_encodedSimple");
+            if (encoded != null && !standardCoreType(encoded.getClass(), ".io.SerializedString")) {
+                safe = false;
+            }
+        }
+
+        void inspectStandardPropertyMetadata(final Object metadata, final Set<Object> typeStateVisited)
+            throws ReflectiveOperationException {
+            if (metadata == null) {
+                return;
+            }
+            final Class<?> type = metadata.getClass();
+            if (!standardJacksonType(type, ".PropertyMetadata")) {
+                safe = false;
+                return;
+            }
+            final Object mergeInfo = read(type, metadata, "_mergeInfo");
+            if (mergeInfo != null) {
+                if (!standardJacksonType(mergeInfo.getClass(), ".PropertyMetadata$MergeInfo")) {
+                    safe = false;
+                    return;
+                }
+                inspectStandardAnnotatedMember(read(mergeInfo.getClass(), mergeInfo, "getter"), typeStateVisited);
+            }
+        }
+
+        boolean standardCoreType(final Class<?> type, final String suffix) {
+            for (final String prefix : List.of("com.fasterxml.jackson.core", "tools.jackson.core")) {
+                final String expected = prefix + suffix;
+                if (type.getName().equals(expected)) {
+                    final Class<?> coreAnchor = load(prefix + ".JsonFactory", type.getClassLoader());
+                    if (coreAnchor == null) {
+                        final Class<?> tokenAnchor = load(prefix + ".TokenStreamFactory", type.getClassLoader());
+                        return tokenAnchor != null && type == load(expected, tokenAnchor.getClassLoader());
+                    }
+                    return type == load(expected, coreAnchor.getClassLoader());
+                }
+            }
+            return false;
         }
 
         void nameTransformer(final Object initial) throws ReflectiveOperationException {

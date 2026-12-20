@@ -3844,10 +3844,11 @@ public final class ReloadEngine implements AutoCloseable {
                 return;
             }
             try {
+                final Map<String, String> beforeProps = StagedGroovyWorker.snapshotCompilerProperties();
                 final Map<String, byte[]> compiled = compileIsolatedBaseline(
                     entry.getKey(), entry.getValue(), loader);
                 if (compiled != null && isolatedBaselines.offer(
-                    entry.getKey(), entry.getValue(), loader, generation, stamp, compiled)) {
+                    entry.getKey(), entry.getValue(), loader, generation, stamp, compiled, beforeProps)) {
                     warmed++;
                 }
             } catch (final IOException | RuntimeException failure) {
@@ -3904,17 +3905,20 @@ public final class ReloadEngine implements AutoCloseable {
         if (closing || isolatedBaselines.generation() != generation || reloadLock.isLocked()) {
             return;
         }
+        final Map<String, String> beforeProps = StagedGroovyWorker.snapshotCompilerProperties();
         final var control = compileBaseline(group, original, loader, true);
         if (control == null || !family.equals(control.keySet()) || closing
+            || !beforeProps.equals(StagedGroovyWorker.snapshotCompilerProperties())
             || !stamp.equals(IsolatedBaselines.OutputStamp.of(config.outputDirectory()))
             || !FinderBaseline.sameOutput(config.outputDirectory(), published)
             || !providers.equals(GormTransformCertificate.capture(loader)) || !reloadLock.tryLock()) {
             return;
         }
         try {
-            if (!closing && isolatedBaselines.generation() == generation) {
+            if (!closing && isolatedBaselines.generation() == generation
+                && beforeProps.equals(StagedGroovyWorker.snapshotCompilerProperties())) {
                 finderBaseline = new FinderBaseline(group, original, loader, generation, stamp,
-                    providers.fingerprint(), control);
+                    providers.fingerprint(), beforeProps, control);
                 publishSpeculativeContext();
                 LOGGER.log(System.Logger.Level.INFO, "Warmed one finder control with " + group.size() + " sources.");
             }
@@ -3985,8 +3989,9 @@ public final class ReloadEngine implements AutoCloseable {
                 return;
             }
             try {
+                final Map<String, String> beforeProps = StagedGroovyWorker.snapshotCompilerProperties();
                 final Map<String, byte[]> compiled = compileIsolatedBaseline(source, content.get(source), loader);
-                isolatedBaselines.offer(source, content.get(source), loader, generation, stamp, compiled);
+                isolatedBaselines.offer(source, content.get(source), loader, generation, stamp, compiled, beforeProps);
             } catch (final IOException | RuntimeException failure) {
                 LOGGER.log(System.Logger.Level.DEBUG, "Isolated baseline compile failed for " + source, failure);
             }
@@ -4691,6 +4696,7 @@ public final class ReloadEngine implements AutoCloseable {
 
     private record SpeculativeResult(
         IsolatedBaselines.OutputStamp outputStamp,
+        Map<String, String> compilerProperties,
         CapturedCompilation captured
     ) { }
 
@@ -4936,16 +4942,18 @@ public final class ReloadEngine implements AutoCloseable {
             return null;
         }
         final Map<Path, byte[]> before = snapshotSourceContent(sources);
+        final Map<String, String> beforeProps = StagedGroovyWorker.snapshotCompilerProperties();
         final Path stagingDirectory = Files.createTempDirectory("triumph-reload-speculative-");
         try {
             final CompilationResult result = worker.compileRemote(compiler, sources, stagingDirectory,
                 config.outputDirectory(), loader, "speculative");
             final IsolatedBaselines.OutputStamp afterStamp = IsolatedBaselines.OutputStamp.of(config.outputDirectory());
             if (afterStamp == null || !beforeDisk.outputStamp().equals(afterStamp)
+                || !beforeProps.equals(StagedGroovyWorker.snapshotCompilerProperties())
                 || !sameSnapshot(before, snapshotSourceContent(sources))) {
                 return null;
             }
-            return new SpeculativeResult(afterStamp, new CapturedCompilation(result, before));
+            return new SpeculativeResult(afterStamp, beforeProps, new CapturedCompilation(result, before));
         } finally {
             try (var paths = Files.walk(stagingDirectory)) {
                 for (final Path entry : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
@@ -4972,12 +4980,14 @@ public final class ReloadEngine implements AutoCloseable {
             if (speculative.sources().equals(normalized)) {
                 final SpeculativeResult result = speculative.awaitResult(50, TimeUnit.SECONDS);
                 if (result != null && currentStamp.equals(result.outputStamp())
+                    && result.compilerProperties().equals(StagedGroovyWorker.snapshotCompilerProperties())
                     && result.captured().result().success()
                     && diskMatches(normalized, result.captured().sourceSnapshot())) {
                     final PublishedClassBytes postWaitDisk = PublishedClassBytes.scan(
                         config.outputDirectory(), fileOperations::readAllBytes);
                     if (currentStamp.equals(postWaitDisk.outputStamp())
                         && FinderBaseline.sameOutput(postWaitDisk, committedPublishedBytes)
+                        && result.compilerProperties().equals(StagedGroovyWorker.snapshotCompilerProperties())
                         && worker.enabledFor(targetClassLoader, config.outputDirectory())) {
                         phases.speculativeHit = true;
                         return result.captured();
@@ -5095,6 +5105,7 @@ public final class ReloadEngine implements AutoCloseable {
                 && parallelSlot.sources().equals(predicted.sources())) {
                 final SpeculativeResult spec = parallelSlot.awaitResult(50, TimeUnit.SECONDS);
                 if (spec != null && pairDisk.outputStamp().equals(spec.outputStamp())
+                    && spec.compilerProperties().equals(StagedGroovyWorker.snapshotCompilerProperties())
                     && spec.captured().result().success()
                     && sameSnapshot(snapshotFor(predicted.sources(), predicted.snapshot()),
                         spec.captured().sourceSnapshot())
@@ -5103,6 +5114,7 @@ public final class ReloadEngine implements AutoCloseable {
                         config.outputDirectory(), fileOperations::readAllBytes);
                     if (pairDisk.outputStamp().equals(postWaitDisk.outputStamp())
                         && FinderBaseline.sameOutput(postWaitDisk, committedPublishedBytes)
+                        && spec.compilerProperties().equals(StagedGroovyWorker.snapshotCompilerProperties())
                         && worker.enabledFor(loader, config.outputDirectory())) {
                         edited = spec.captured();
                         phases.speculativeHit = true;

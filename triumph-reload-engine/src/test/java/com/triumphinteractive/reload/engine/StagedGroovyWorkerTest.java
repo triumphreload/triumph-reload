@@ -2,6 +2,7 @@ package com.triumphinteractive.reload.engine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -534,6 +535,247 @@ final class StagedGroovyWorkerTest {
             // Unrecoverable worker error (missing published root) fails closed instead of local fallback.
             assertThrows(IOException.class, () -> autoWorker.compile(
                 local, List.of(source), root.resolve("auto4"), root.resolve("missing-published"), app, "edit"));
+        }
+    }
+
+    @Test
+    void compilerPropertyChangesRetireAndRespawnWorkerWithUpdatedValue(@TempDir final Path root) throws Exception {
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final Path source = root.resolve("PropProbe.groovy");
+        Files.writeString(source, "class PropProbe { static String read() { 'ok' } }");
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final String key = "grails.compile.artefacts.closures.convert";
+        final String previous = System.getProperty(key);
+        System.clearProperty(key);
+        try (var local = new IncrementalCompiler();
+             var worker = new StagedGroovyWorker("enabled")) {
+            assertTrue(worker.compile(local, List.of(source), root.resolve("out1"), published, app, "base").success());
+            final long pid1 = worker.handle().pid();
+            // Same properties reuse the warm worker.
+            assertTrue(worker.compile(local, List.of(source), root.resolve("out2"), published, app, "same").success());
+            assertEquals(pid1, worker.handle().pid());
+
+            // Adding a forwarded compiler property retires the worker and launches a fresh one.
+            System.setProperty(key, "true");
+            assertTrue(worker.compile(local, List.of(source), root.resolve("out3"), published, app, "added").success());
+            final long pid2 = worker.handle().pid();
+            assertNotEquals(pid1, pid2);
+            assertEquals("true", StagedGroovyWorker.snapshotCompilerProperties().get(key));
+
+            // Mutating the property retires and respawns again.
+            System.setProperty(key, "false");
+            assertTrue(worker.compile(local, List.of(source), root.resolve("out4"), published, app, "mutated").success());
+            final long pid3 = worker.handle().pid();
+            assertNotEquals(pid2, pid3);
+            assertEquals("false", StagedGroovyWorker.snapshotCompilerProperties().get(key));
+
+            // Removing the property retires and respawns again.
+            System.clearProperty(key);
+            assertTrue(worker.compile(local, List.of(source), root.resolve("out5"), published, app, "removed").success());
+            final long pid4 = worker.handle().pid();
+            assertNotEquals(pid3, pid4);
+            assertFalse(StagedGroovyWorker.snapshotCompilerProperties().containsKey(key));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
+    }
+
+    @Test
+    void groovyPreviewFeaturesPropertyMatchesInProcessCompilerByteForByte(@TempDir final Path root) throws Exception {
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final Path source = root.resolve("PreviewProbe.groovy");
+        Files.writeString(source, """
+            class PreviewProbe {
+                static String value() { 'ok' }
+            }
+            """);
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final String key = "groovy.preview.features";
+        final String previous = System.getProperty(key);
+        try (var local = new IncrementalCompiler();
+             var worker = new StagedGroovyWorker("verify")) {
+            System.setProperty(key, "false");
+            final var falseResult = worker.compile(local, List.of(source), root.resolve("outFalse"), published, app, "f");
+            assertTrue(falseResult.success());
+            final long pidFalse = worker.handle().pid();
+
+            System.setProperty(key, "true");
+            final var trueResult = worker.compile(local, List.of(source), root.resolve("outTrue"), published, app, "t");
+            assertTrue(trueResult.success());
+            assertNotEquals(pidFalse, worker.handle().pid());
+            assertFalse(java.util.Arrays.equals(
+                falseResult.classBytes().get("PreviewProbe"),
+                trueResult.classBytes().get("PreviewProbe")),
+                "groovy.preview.features must change compiled bytecode and remain identical to local");
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
+    }
+
+    @Test
+    void astTestEnablePropertyIsForwardedInVerifyMode(@TempDir final Path root) throws Exception {
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final Path source = root.resolve("AstTestProbe.groovy");
+        Files.writeString(source, """
+            import groovy.transform.ASTTest
+            @ASTTest(value = { assert false : 'ASTTest should be disabled' })
+            class AstTestProbe {
+                static String value() { 'ok' }
+            }
+            """);
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final String key = "groovy.asttest.enable";
+        final String previous = System.getProperty(key);
+        try (var local = new IncrementalCompiler();
+             var worker = new StagedGroovyWorker("verify")) {
+            System.setProperty(key, "false");
+            final var result = worker.compile(local, List.of(source), root.resolve("outDisabled"), published, app, "ast");
+            assertTrue(result.success(), "Disabled @ASTTest must succeed and match in-process compiler byte-for-byte");
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
+    }
+
+    @Test
+    void isolatedBaselinesInvalidateWhenCompilerPropertiesChange(@TempDir final Path root) throws Exception {
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final Path source = root.resolve("BaselinePropProbe.groovy");
+        final byte[] content = "class BaselinePropProbe { static String v() { 'ok' } }".getBytes();
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final String key = "groovy.forin.per.iteration.capture";
+        final String previous = System.getProperty(key);
+        final var baselines = new IsolatedBaselines();
+        final var stamp = IsolatedBaselines.OutputStamp.of(published);
+        try {
+            System.setProperty(key, "false");
+            final var propsFalse = StagedGroovyWorker.snapshotCompilerProperties();
+            assertTrue(baselines.offer(source, content, app, baselines.generation(), stamp,
+                java.util.Map.of("BaselinePropProbe", new byte[] { 1, 2, 3 }), propsFalse));
+            assertTrue(baselines.lookup(source, content, app, () -> stamp).isPresent());
+
+            // Changing a forwarded compiler property must invalidate the cached baseline entry.
+            System.setProperty(key, "true");
+            assertTrue(baselines.lookup(source, content, app, () -> stamp).isEmpty());
+            // Offering an entry captured under stale properties must also be refused.
+            assertFalse(baselines.offer(source, content, app, baselines.generation(), stamp,
+                java.util.Map.of("BaselinePropProbe", new byte[] { 1, 2, 3 }), propsFalse));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
+    }
+
+    @Test
+    void staticInitializedGroovyPropertyChangeFallsBackToInProcessCompiler(@TempDir final Path root) throws Exception {
+        // Run in an isolated child JVM so latching static compiler divergence permanently for the
+        // JVM lifetime cannot affect sibling tests in the main JUnit runner JVM.
+        final String javaBin = Path.of(System.getProperty("java.home"), "bin",
+            File.separatorChar == '\\' ? "java.exe" : "java").toString();
+        for (final String mode : new String[] { "indy", "extension" }) {
+            final Process process = new ProcessBuilder(
+                javaBin,
+                "-cp", System.getProperty("triumph.testClasspath", System.getProperty("java.class.path")),
+                StaticPropertyDivergenceProbe.class.getName(),
+                root.resolve(mode).toAbsolutePath().toString(),
+                mode)
+                .redirectErrorStream(true)
+                .start();
+            final String output = new String(process.getInputStream().readAllBytes());
+            assertTrue(process.waitFor(60, TimeUnit.SECONDS), mode + " probe timed out: " + output);
+            assertEquals(0, process.exitValue(), mode + " probe failed:\n" + output);
+        }
+    }
+
+    public static final class StaticPropertyDivergenceProbe {
+        public static void main(final String[] args) throws Exception {
+            final Path root = Path.of(args[0]);
+            final String mode = args[1];
+            final Path published = Files.createDirectories(root.resolve("published"));
+            final ClassLoader app = ClassLoader.getSystemClassLoader();
+            if ("extension".equals(mode)) {
+                final Path source = root.resolve("ExtProbe.groovy");
+                Files.writeString(source, """
+                    @groovy.transform.CompileStatic
+                    class ExtProbe {
+                        static String cap(String s) { s.capitalize() }
+                    }
+                    """);
+                System.setProperty("groovy.extension.disable", "capitalize");
+                try (var local = new IncrementalCompiler();
+                     var worker = new StagedGroovyWorker("verify")) {
+                    // Compiling under groovy.extension.disable=capitalize initializes ExtensionMethodCache
+                    // without String.capitalize(), and divergence must latch permanently even after clearing.
+                    final var disabledCompile = worker.compile(local, List.of(source), root.resolve("out1"),
+                        published, app, "ext-disabled");
+                    if (disabledCompile.success() || worker.handle() != null) {
+                        throw new AssertionError("expected compile failure and local fallback when capitalize disabled");
+                    }
+                    System.clearProperty("groovy.extension.disable");
+                    if (!StagedGroovyWorker.staticCompilerPropertiesDiverged()) {
+                        throw new AssertionError("extension divergence must remain latched after clearing property");
+                    }
+                    final var afterClear = worker.compile(local, List.of(source), root.resolve("out2"),
+                        published, app, "ext-restored");
+                    if (afterClear.success() || worker.handle() != null) {
+                        throw new AssertionError("worker must stay bypassed after clearing groovy.extension.disable");
+                    }
+                }
+                return;
+            }
+            final Path source = root.resolve("DynamicPropAssign.groovy");
+            Files.writeString(source, """
+                class DynamicPropAssign {
+                    static void assign(def target) {
+                        target.value = 42
+                    }
+                }
+                """);
+            try (var local = new IncrementalCompiler();
+                 var worker = new StagedGroovyWorker("verify")) {
+                final var initial = worker.compile(local, List.of(source), root.resolve("out1"), published, app, "init");
+                if (!initial.success() || worker.handle() == null || !worker.handle().isAlive()) {
+                    throw new AssertionError("expected live worker on initial compile");
+                }
+                // Mutating groovy.indy.setproperty after compiler initialization must fall back to local
+                // and permanently latch divergence even after the property is cleared/restored.
+                System.setProperty("groovy.indy.setproperty", "true");
+                if (!StagedGroovyWorker.staticCompilerPropertiesDiverged()) {
+                    throw new AssertionError("expected divergence after mutating groovy.indy.setproperty");
+                }
+                final var afterToggle = worker.compile(local, List.of(source), root.resolve("out2"), published, app, "mut");
+                if (!afterToggle.success() || worker.handle() != null) {
+                    throw new AssertionError("expected retired worker and local fallback on static property change");
+                }
+                final var localRef = local.compile(List.of(source), root.resolve("outLocal"), published, app);
+                if (!java.util.Arrays.equals(localRef.classBytes().get("DynamicPropAssign"),
+                    afterToggle.classBytes().get("DynamicPropAssign"))) {
+                    throw new AssertionError("local fallback bytes mismatch");
+                }
+                // Restoring the property to its launch value must NOT re-enable the worker.
+                System.clearProperty("groovy.indy.setproperty");
+                if (!StagedGroovyWorker.staticCompilerPropertiesDiverged()) {
+                    throw new AssertionError("static divergence must remain latched after clearing property");
+                }
+                final var afterRestore = worker.compile(local, List.of(source), root.resolve("out3"), published, app, "restored");
+                if (!afterRestore.success() || worker.handle() != null) {
+                    throw new AssertionError("worker must remain bypassed after static property restoration");
+                }
+            }
         }
     }
 }

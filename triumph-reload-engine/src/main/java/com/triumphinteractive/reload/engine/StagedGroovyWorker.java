@@ -82,8 +82,91 @@ final class StagedGroovyWorker implements AutoCloseable {
     private volatile boolean disabled;
     private Connection connection;
 
+    private static final List<String> DYNAMIC_PROPERTIES = List.of(
+        "grails.env",
+        "base.dir",
+        "file.encoding",
+        "user.language",
+        "user.country",
+        "protectSqlInjectionAttacks",
+        "grails.compile.artefacts.closures.convert",
+        "grails.compile.artefacts.controllers.static",
+        "grails.compile.artefacts.services.static",
+        "grails.compile.artefacts.taglibs.static",
+        "grails.taglib.warnDeprecatedClosures",
+        "grails.gorm.defaultIdType",
+        "grails.autoconfigure.exclude.liquibase",
+        "grails.isolated.build",
+        "grails.version",
+        "grails.beans.dsl.dumpdir",
+        "groovy.target.indy",
+        "groovy.target.bytecode",
+        "groovy.source.encoding",
+        "groovy.default.scriptExtension",
+        "groovy.forin.per.iteration.capture",
+        "groovy.target.closure.pack",
+        "groovy.target.closure.pack.report",
+        "groovy.target.lambda.hoist",
+        "groovy.parameters",
+        "groovy.preview.features",
+        "groovy.attach.groovydoc",
+        "groovy.attach.runtime.groovydoc",
+        "groovy.compiler.strictNames",
+        "groovy.classtag.preemption.disable",
+        "groovy.disabled.global.ast.transformations",
+        "groovy.resolve.default.package.first",
+        "groovy.resolve.default.package.sources",
+        "groovy.runtime.package.check",
+        "groovy.parser.error.recovery",
+        "groovy.parallel.parse",
+        "groovy.mem.stub",
+        "groovy.frame.computation.max.bytes",
+        "groovy.frame.computation.max.operations",
+        "groovy.log.classgen",
+        "groovy.log.classgen.stacktrace.max.depth",
+        "groovy.asttest.enable"
+    );
+
+    // Properties read once in Groovy compiler class static initializers (<clinit>) or singleton
+    // caches (such as ExtensionMethodCache). If mutated from the JVM's launch-time -D values,
+    // a freshly spawned worker would observe different values than already-initialized in-process
+    // compiler classes; fall back to in-process compilation instead.
+    private static final List<String> STATIC_INIT_PROPERTIES = List.of(
+        "groovy.extension.disable",
+        "groovy.indy.setproperty",
+        "groovy.val.enabled",
+        "groovy.enable.parameterized.type.cache",
+        "groovy.antlr4.sll.threshold",
+        "groovy.antlr4.profile",
+        "groovy.antlr4.clear.lexer.dfa.cache",
+        "groovy.stc.debug"
+    );
+
+    private static final List<String> FORWARDED_PROPERTIES = java.util.stream.Stream
+        .concat(DYNAMIC_PROPERTIES.stream(), STATIC_INIT_PROPERTIES.stream())
+        .toList();
+
+    private static final Map<String, String> LAUNCH_STATIC_PROPERTIES = parseLaunchStaticProperties();
+    private static volatile boolean staticCompilerPropertyDivergedObserved;
+
+    private static Map<String, String> parseLaunchStaticProperties() {
+        final Set<String> tracked = Set.copyOf(STATIC_INIT_PROPERTIES);
+        final Map<String, String> parsed = new LinkedHashMap<>();
+        for (final String arg : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+            if (!arg.startsWith("-D")) {
+                continue;
+            }
+            final int eq = arg.indexOf('=');
+            final String key = eq >= 0 ? arg.substring(2, eq) : arg.substring(2);
+            if (tracked.contains(key)) {
+                parsed.put(key, eq >= 0 ? arg.substring(eq + 1) : "");
+            }
+        }
+        return Collections.unmodifiableMap(parsed);
+    }
+
     private record Connection(Process process, DataInputStream responses, DataOutputStream requests, Path root,
-                              Path arguments) { }
+                              Path arguments, Map<String, String> properties) { }
 
     record ClasspathEntry(Path original, Path baseUrlPath, Path real) {
         ClasspathEntry(final Path baseUrlPath, final Path real) {
@@ -226,6 +309,10 @@ final class StagedGroovyWorker implements AutoCloseable {
         if (closed) {
             throw new IOException("Compiler worker closed");
         }
+        if (staticCompilerPropertiesDiverged()) {
+            retire();
+            return local.compile(sources, output, published, loader);
+        }
         if (disabled || !eligibleForThis(sources, published, output, loader)) {
             return local.compile(sources, output, published, loader);
         }
@@ -242,6 +329,10 @@ final class StagedGroovyWorker implements AutoCloseable {
                                                     final Path output, final Path published, final ClassLoader loader,
                                                     final String purpose, final boolean allowRespawnRetry)
         throws IOException {
+        if (staticCompilerPropertiesDiverged()) {
+            retire();
+            throw new IOException("Groovy static-initialized compiler property changed for " + purpose);
+        }
         if (closed || disabled || !eligibleForThis(sources, published, output, loader)) {
             throw new IOException("Groovy worker unavailable for " + purpose);
         }
@@ -303,7 +394,8 @@ final class StagedGroovyWorker implements AutoCloseable {
     }
 
     boolean enabledFor(final ClassLoader loader, final Path published) {
-        return !closed && !disabled && workerLoader(mode, loader, published, autoCertificate);
+        return !closed && !disabled && !staticCompilerPropertiesDiverged()
+            && workerLoader(mode, loader, published, autoCertificate);
     }
 
     private boolean eligibleForThis(final List<Path> sources, final Path published, final Path output,
@@ -894,13 +986,54 @@ final class StagedGroovyWorker implements AutoCloseable {
         }
     }
 
+    static Map<String, String> snapshotCompilerProperties() {
+        final Map<String, String> snapshot = new LinkedHashMap<>();
+        for (final String key : FORWARDED_PROPERTIES) {
+            final String value = System.getProperty(key);
+            if (value != null) {
+                snapshot.put(key, value);
+            }
+        }
+        return Collections.unmodifiableMap(snapshot);
+    }
+
+    static Map<String, String> snapshotStaticCompilerProperties() {
+        final Map<String, String> snapshot = new LinkedHashMap<>();
+        for (final String key : STATIC_INIT_PROPERTIES) {
+            final String value = System.getProperty(key);
+            if (value != null) {
+                snapshot.put(key, value);
+            }
+        }
+        return Collections.unmodifiableMap(snapshot);
+    }
+
+    static boolean staticCompilerPropertiesDiverged() {
+        if (staticCompilerPropertyDivergedObserved) {
+            return true;
+        }
+        if (!LAUNCH_STATIC_PROPERTIES.equals(snapshotStaticCompilerProperties())) {
+            staticCompilerPropertyDivergedObserved = true;
+            return true;
+        }
+        return false;
+    }
+
     private Connection connect(final Path published) throws IOException {
         synchronized (lifecycle) {
             if (closed || disabled) {
                 throw new IOException("Compiler worker closed or disabled");
             }
+            if (staticCompilerPropertiesDiverged()) {
+                retire();
+                throw new IOException("Static-initialized Groovy compiler property changed");
+            }
+            final Map<String, String> currentProperties = snapshotCompilerProperties();
+            if (connection != null && !connection.properties().equals(currentProperties)) {
+                retire();
+            }
             if (connection == null) {
-                connection = launch(published);
+                connection = launch(published, currentProperties);
             } else if (!published.equals(connection.root())) {
                 throw new IOException("Compiler worker classpath changed");
             }
@@ -908,7 +1041,7 @@ final class StagedGroovyWorker implements AutoCloseable {
         }
     }
 
-    private static Connection launch(final Path published) throws IOException {
+    private static Connection launch(final Path published, final Map<String, String> properties) throws IOException {
         // Never let the persistent system loader cache application classes. IncrementalCompiler
         // adds published as a sibling of the disposable per-compilation loader on every request.
         final String rawClasspath = System.getProperty("java.class.path", "");
@@ -927,11 +1060,8 @@ final class StagedGroovyWorker implements AutoCloseable {
         final List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", File.separatorChar == '\\' ? "java.exe" : "java").toString());
         command.add("-Xmx768m");
-        for (final String key : List.of("grails.env", "base.dir", "file.encoding", "user.language", "user.country")) {
-            final String value = System.getProperty(key);
-            if (value != null) {
-                command.add("-D" + key + "=" + value);
-            }
+        for (final var entry : properties.entrySet()) {
+            command.add("-D" + entry.getKey() + "=" + entry.getValue());
         }
         // The Windows launcher has a command-line limit that a Grails classpath approaches.
         final String classpath = String.join(File.pathSeparator, dependencies);
@@ -942,7 +1072,7 @@ final class StagedGroovyWorker implements AutoCloseable {
                 published.toString()));
             final Process process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             return new Connection(process, new DataInputStream(new BufferedInputStream(process.getInputStream())),
-                new DataOutputStream(new BufferedOutputStream(process.getOutputStream())), published, arguments);
+                new DataOutputStream(new BufferedOutputStream(process.getOutputStream())), published, arguments, properties);
         } catch (IOException | RuntimeException failure) {
             deleteArguments(arguments);
             throw failure;
@@ -1077,7 +1207,7 @@ final class StagedGroovyWorker implements AutoCloseable {
         }
     }
 
-    // Groovy 4 and 5 cache decompiled stubs by URI even when the underlying class file changes.
+    // Groovy 4, 5, and 6 cache decompiled stubs by URI even when the underlying class file changes.
     // This runs only inside our single-threaded worker, never against the serving application's
     // Groovy caches. Keep immutable dependency JARs warm and reject unknown cache layouts.
     private static void clearDirectoryStubs() throws IOException {
