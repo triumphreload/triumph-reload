@@ -8,10 +8,10 @@ Root `gradle.properties` controls build and test dependency versions (not consum
 
 | Dependency | Default |
 | --- | --- |
-| Spring Boot | `4.1.1` |
-| Grails | `8.0.0` |
-| Groovy | `5.1.3` |
-| ASM | `9.9` |
+| Spring Boot | `4.1.3` |
+| Grails | `8.0.2` (CI also verifies `8.1.1`) |
+| Groovy | `5.1.4` |
+| ASM | `9.11.1` |
 | JNA (verification) | `5.19.1` |
 | JUnit and JUnit Platform | `6.0.3` |
 | Gradle wrapper | `9.9.4` |

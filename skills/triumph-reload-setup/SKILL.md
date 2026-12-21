@@ -12,8 +12,8 @@ Use this skill when adding or migrating a Grails 8+ or Spring Boot 4.1+ Gradle a
 
 - **Development-only:** Triumph Reload is strictly for local `bootRun` development. Never wire it into production `bootJar`, `bootWar`, or production container images.
 - **Supported frameworks:**
-  - `1.0.x` (`1.0.0-RC3`): Grails `8.0.1` / `8.1.0` (Groovy 5.1) or Spring Boot `4.1` (Java apps do not require Groovy).
-  - `2.0.x` (`2.0.0-M1`): Grails `9.0.0-M1` (Groovy 6.0) or Spring Boot `4.2` (Java apps do not require Groovy).
+  - `1.0.x` (`1.0.0-RC4`): Grails `8.0.2` / `8.1.1` (Groovy 5.1) or Spring Boot `4.1` (Java apps do not require Groovy).
+  - `2.0.x` (`2.0.0-M2`): Grails `9.0.0-M1` (Groovy 6.0) or Spring Boot `4.2` (Java apps do not require Groovy).
   - Earlier Grails versions are not supported.
 - **Runtime:** JetBrains Runtime (JBR) 21 (default) or 25. JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`). No IntelliJ IDEA license is required, and compilation/production toolchains stay unchanged.
 
@@ -27,7 +27,7 @@ Grails 8 or Grails 9 application (keep existing Grails plugins; do not add a sep
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-RC3' // use '2.0.0-M1' for Grails 9
+    id 'com.triumphinteractive.reload' version '1.0.0-RC4' // use '2.0.0-M2' for Grails 9
 }
 ```
 
@@ -35,8 +35,8 @@ Spring Boot 4.1 or 4.2 application:
 
 ```groovy
 plugins {
-    id 'org.springframework.boot' version '4.1.3' // or '4.2.0' with Triumph '2.0.0-M1'
-    id 'com.triumphinteractive.reload' version '1.0.0-RC3'
+    id 'org.springframework.boot' version '4.1.3' // or '4.2.0' with Triumph '2.0.0-M2'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC4'
 }
 ```
 
@@ -44,7 +44,7 @@ plugins {
 
 ```kotlin
 plugins {
-    id("com.triumphinteractive.reload") version "1.0.0-RC3" // use "2.0.0-M1" for Grails 9 / Boot 4.2
+    id("com.triumphinteractive.reload") version "1.0.0-RC4" // use "2.0.0-M2" for Grails 9 / Boot 4.2
 }
 ```
 

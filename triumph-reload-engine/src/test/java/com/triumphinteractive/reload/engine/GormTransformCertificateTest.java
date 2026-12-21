@@ -22,8 +22,8 @@ final class GormTransformCertificateTest {
     @Test
     void bundledManifestLoadsAllCertifiedDistributionsAndGrailsCoreHash() {
         final var manifest = GormTransformCertificate.bundledManifest();
-        assertEquals(137, manifest.distributions().size());
-        assertEquals(3, manifest.grailsCoreHashes().size());
+        assertEquals(189, manifest.distributions().size());
+        assertEquals(5, manifest.grailsCoreHashes().size());
         // Grails 8.0.0 + Groovy 5.1.3
         assertTrue(manifest.grailsCoreHashes().contains("b8a5a51b6799e0a6a85988392502a9986e25efdd"));
         assertTrue(manifest.distributions().contains("b8a5a51b6799e0a6a85988392502a9986e25efdd"));
@@ -31,10 +31,16 @@ final class GormTransformCertificateTest {
         // Grails 8.0.1 + Groovy 5.1.4
         assertTrue(manifest.grailsCoreHashes().contains("ae00cd26cff97c38fbac51b84a34514794c3d0e7"));
         assertTrue(manifest.distributions().contains("ae00cd26cff97c38fbac51b84a34514794c3d0e7"));
+        // Grails 8.0.2 + Groovy 5.1.4
+        assertTrue(manifest.grailsCoreHashes().contains("9b17d65ea8ea073878969fbbdaf2a2a255075cfc"));
+        assertTrue(manifest.distributions().contains("9b17d65ea8ea073878969fbbdaf2a2a255075cfc"));
         // Grails 8.1.0 + Groovy 5.1.4
         assertTrue(manifest.grailsCoreHashes().contains("e05e0921885fa22071fcd878128cca5cb1217abd"));
         assertTrue(manifest.distributions().contains("e05e0921885fa22071fcd878128cca5cb1217abd"));
         assertTrue(manifest.distributions().contains("50cdd2f53814602fe7ce4ddf2584ce290a3467d0"));
+        // Grails 8.1.1 + Groovy 5.1.4
+        assertTrue(manifest.grailsCoreHashes().contains("d14a50b4c533dfb7efc2c3c7c1f805ca7f656e2"));
+        assertTrue(manifest.distributions().contains("d14a50b4c533dfb7efc2c3c7c1f805ca7f656e2"));
     }
 
     @Test

@@ -87,7 +87,7 @@ jobs:
         run: ./gradlew :verification-runner:run --args=privacy --no-daemon --console=plain
 
   grails-8-1:
-    name: Grails 8.1.0 / Boot 4.1.3 / Groovy 5.1.4 (ubuntu-24.04, x64)
+    name: Grails 8.1.1 / Boot 4.1.3 / Groovy 5.1.4 (ubuntu-24.04, x64)
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -102,7 +102,7 @@ jobs:
           java-version: '21'
       - name: Make the Gradle wrapper executable
         run: chmod +x gradlew
-      - name: Verify Grails 8.1.0 compatibility and JBR tests
+      - name: Verify Grails 8.1.1 compatibility and JBR tests
         run: >-
           ./gradlew compatibilityReport verifyCompatibility
           :triumph-reload-core:check
@@ -112,7 +112,7 @@ jobs:
           :triumph-reload-grails:jbrTest
           :samples:grails-sample:test
           :samples:spring-sample:test
-          -PgrailsVersion=8.1.0
+          -PgrailsVersion=8.1.1
           -PspringBootVersion=4.1.3
           -PgroovyVersion=5.1.4
           -PasmVersion=9.11.1

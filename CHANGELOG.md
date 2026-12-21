@@ -1,6 +1,14 @@
 # Changelog
 
-> For Grails 9 / Spring Boot 4.2 / Groovy 6, see the `2.0.x` branch (`2.0.0-M1` published to Maven Central).
+> For Grails 9 / Spring Boot 4.2 / Groovy 6, see the `2.0.x` branch.
+
+## 1.0.0-RC4 (2026-12-21)
+
+- Bumped the `1.0.x` baseline to **Grails 8.0.2** and updated the `8.1.x` CI lane to **Grails 8.1.1** (aligned on Spring Boot `4.1.3`, Groovy `5.1.4`, ASM `9.11.1`, Jackson `3.2.4` / `2.22.4`), certifying 52 core Grails `8.0.2` and `8.1.1` AST transform provider JAR digests in `certified-distributions.txt` (189 total distinct distributions, 5 `grails-core` hashes).
+- Hardened plain-Java Grails enhanced reload (`IN_PLACE_ENHANCED`):
+  - Uses `presentedSources` on `IN_PLACE_ENHANCED` notifications so unchanged joint-compile sibling classes are not reported as changed artefacts.
+  - Adds fail-closed post-redefinition verification for plain-Java Grails `@Service` and `@RestController` singletons (closing constructor, setter, static-state, SpEL/placeholder, factory, `FactoryBean`, nested-definition, and consumer capture paths).
+- Stabilized `DefinitionLoadingTest` (`10k` vs `20k` definitions) and fixed Tomcat 11 deprecation warnings in `BrowserFeedbackTest` on Spring Boot `4.1.3`.
 
 ## 1.0.0-RC3 (2026-12-20)
 

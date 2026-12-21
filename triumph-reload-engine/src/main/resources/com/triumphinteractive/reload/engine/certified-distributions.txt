@@ -107,6 +107,34 @@ fc4c74551d0e78297b3b4e1590a7e05fdc151bd4 # grails-codecs 8.0.1
 273aa0cd05dc7e57158ef4bee9415b1b44f20748 # grails-codecs-core 8.0.1
 1b901c6805ccbe99d0e00be66a090e5b70856fdb # grails-mimetypes 8.0.1
 
+# Grails 8.0.2 & certified provider JARs
+grails-core:9b17d65ea8ea073878969fbbdaf2a2a255075cfc # grails-core 8.0.2
+c532a55fb278701704685ae1d3382e85f1c37b1f # grails-core-cli 8.0.2
+7da1bf260a3af1b9533f7e3aaf5728fec989663f # grails-datamapping-core 8.0.2
+591a65d3b93cb86d966bc7ffd0439e06334c9476 # grails-datamapping-support 8.0.2
+5a73d4d5fdc327099af64839d9a00c3961d221c2 # grails-datastore-core 8.0.2
+2404fa7957c4f143d657f7bc2e4be2f04106595c # grails-data-hibernate5-core 8.0.2
+4fcaffdf999f77cfac3fe1d552673ac222afae7d # grails-data-hibernate5 8.0.2
+d1ab180d7cb6319f01f3e8990e091a5e68e56f41 # grails-data-hibernate7-core 8.0.2
+5b7e18ee396b40c1639137ddc195e05326e0a5c # grails-controllers 8.0.2
+f20871450039adb958a7c4780ab7bc76b731319e # grails-converters 8.0.2
+ae81b990dee73c6935767a14cfb1f9a463f5b62d # grails-databinding 8.0.2
+b3ff2042a6941313f1920f94022dc50ad1591f7d # grails-web-databinding 8.0.2
+7a62868e838e71a42706f128ab2da80acf3ba4de # grails-web-core 8.0.2
+85ef4d4e333f93c8b43fdc1f4a3a16d5afb896d0 # grails-web-common 8.0.2
+a98e1a917013beb06c1284c20731139f707a92a6 # grails-web-mvc 8.0.2
+87a66f7f4679f46b11787e0f49e9eb491866ef38 # grails-services 8.0.2
+9d90469193831f969b79432ac8aa878a04d2facc # grails-domain-class 8.0.2
+6198581b5e7357ac4b77d2fbddd73bf61dcc61ee # grails-rest-transforms 8.0.2
+eb66632426654ae44095201a2401352240aadaf0 # grails-gsp 8.0.2
+63f2f18f8ca147e68c8121b6353d8ce4b461f8aa # grails-taglib 8.0.2
+30034d5ad58fb25c09400eb041dcd8c1dbe59b6e # grails-web-taglib 8.0.2
+865409d66e70a32f12e8cdc72ce28542453e3187 # grails-interceptors 8.0.2
+69e8c1cd723cf51f664f99e3c529da89602a0554 # grails-validation 8.0.2
+b6b6c9ad844a197cee9fb6f413d18c37ce177303 # grails-codecs 8.0.2
+8d08dbec859b54e7c4c7ddb7f2fac36371cf4e61 # grails-codecs-core 8.0.2
+89af018175e0e605420dcd05c9ed9883cb94445e # grails-mimetypes 8.0.2
+
 # Grails 8.1.0 & certified provider JARs
 grails-core:e05e0921885fa22071fcd878128cca5cb1217abd # grails-core 8.1.0
 8eb6b52f92f2eb01eaf03887354f815e43a7b55b # grails-core-cli 8.1.0
@@ -134,6 +162,34 @@ b2780450b658ee44a8f23f6b37ad799d89e22086 # grails-validation 8.1.0
 2910425a740644601728fb20f1089ef49096ca61 # grails-codecs 8.1.0
 4c38beb8517221f3c00ef49339b1dfdb57952981 # grails-codecs-core 8.1.0
 d312de3726397ebf2f89edfa25bb0d85102be095 # grails-mimetypes 8.1.0
+
+# Grails 8.1.1 & certified provider JARs
+grails-core:d14a50b4c533dfb7efc2c3c7c1f805ca7f656e2 # grails-core 8.1.1
+9f4e6a235d42405158c4871e6be8e51d95aff41e # grails-core-cli 8.1.1
+bf17e5e7c28516c0f3674d49e2cd272a6681cecd # grails-datamapping-core 8.1.1
+d4688a4d50be5bd4ff66946231d6737a8963348b # grails-datamapping-support 8.1.1
+d4249607aa293b4fc373c6561d3ee6627f1e5993 # grails-datastore-core 8.1.1
+dd7a1162f9d32e93c29fdb50e2353a0b76864eed # grails-data-hibernate5-core 8.1.1
+f6b54f9e17de8a62680d44bd805114094d3b907b # grails-data-hibernate5 8.1.1
+6b219c1b205a8d3b31501660bb75c8c973baa825 # grails-data-hibernate7-core 8.1.1
+75c3eb8257fd3508052d789f141ce2727bb5f942 # grails-controllers 8.1.1
+e7a5ca37319e9a67e52f21f878f6337be62b6cc5 # grails-converters 8.1.1
+d3d134fb5c3368dd19272adb9e9d1b53e4209506 # grails-databinding 8.1.1
+f5e2655371b0e88dad8f1d514de0b69e6186b9a5 # grails-web-databinding 8.1.1
+2445734478133dbbe8b6fbf21f0905cab247292e # grails-web-core 8.1.1
+6fbc7f123b275190db0f05b417e0f7482b84088b # grails-web-common 8.1.1
+e795414c1e3aa5490dbba148608338ae9b809c10 # grails-web-mvc 8.1.1
+56f4f6d2509e625bdd05928fde6a8204a039452f # grails-services 8.1.1
+5590e7133deb45645acf6152612aed57d982f9b9 # grails-domain-class 8.1.1
+7fe28135f94e0a87dbfb2ab309e7d4f7f65a7177 # grails-rest-transforms 8.1.1
+ead099b5484f1fe15ab1852c7e8099c8b38f4bae # grails-gsp 8.1.1
+8d91547c043b407638754f67a8fe434e1f45f85b # grails-taglib 8.1.1
+91662c4340602c06a6c357f4a11fb7132dbae740 # grails-web-taglib 8.1.1
+ef45fbac01305f1d074f8c55d5defdadb9713e8c # grails-interceptors 8.1.1
+71a52938dae4815591db23f2588f3848afffaaed # grails-validation 8.1.1
+3bed0dd27b6faca20ff576cabb4a7086976e06df # grails-codecs 8.1.1
+26ec1f1884e783e9162d1b43718f6d3900bb9c31 # grails-codecs-core 8.1.1
+14a16ad21e7802254ee57c65f9a6ae66fcdcf778 # grails-mimetypes 8.1.1
 
 # Groovy 5.1.4
 50cdd2f53814602fe7ce4ddf2584ce290a3467d0 # Groovy 5.1.4
