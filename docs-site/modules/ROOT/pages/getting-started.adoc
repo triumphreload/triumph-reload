@@ -3,7 +3,7 @@
 [#agent-prompt]
 == Prompt for Your Coding Agent
 
-Paste this prompt into Claude Code, Codex, Cursor, Copilot, or any coding agent to wire up Triumph Reload, remove conflicting reloaders like Spring Boot DevTools, and verify `bootRun` (the `2.0.0-M2` and `1.0.0-RC4` coordinates in the examples below are release targets pending Maven Central and Gradle Plugin Portal publication; until published, use `2.0.0-M1` or `1.0.0-RC3`):
+Paste this prompt into Claude Code, Codex, Cursor, Copilot, or any coding agent to wire up Triumph Reload, remove conflicting reloaders like Spring Boot DevTools, and verify `bootRun`:
 
 [source,text]
 ----
@@ -31,9 +31,9 @@ Usage, configuration, and reload behavior are the same across both lines; pick t
 
 [cols="1,2,2",options="header"]
 |===
-|Triumph Reload line |Target frameworks |Release target
-|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+) or Spring Boot 4.2+ |`2.0.0-M2` (pending publication)
-|`1.0.x` |Grails 8.0.2 / 8.1.1 (Groovy 5.1) or Spring Boot 4.1 |`1.0.0-RC4` (pending publication)
+|Triumph Reload line |Target frameworks |Current version
+|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+) or Spring Boot 4.2+ |`2.0.0-M2`
+|`1.0.x` |Grails 8.0.2 / 8.1.1 (Groovy 5.1) or Spring Boot 4.1 |`1.0.0-RC4`
 |===
 
 == Grails 9 Application

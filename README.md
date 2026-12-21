@@ -10,8 +10,6 @@ JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundl
 
 ## Get started
 
-> Note: `2.0.0-M2` and `1.0.0-RC4` in the examples below are release targets pending publication to Maven Central and the Gradle Plugin Portal (until published, use `2.0.0-M1` or `1.0.0-RC3`).
-
 ### Coding agent prompt
 
 Paste this into Claude Code, Codex, Cursor, Copilot, or any coding agent (also available as an Agent Skill at [skills/triumph-reload-setup/SKILL.md](skills/triumph-reload-setup/SKILL.md)):
