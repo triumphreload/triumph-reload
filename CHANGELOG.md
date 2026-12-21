@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-M2 (2026-12-21)
+
+- Hardened plain-Java Grails enhanced reload (`IN_PLACE_ENHANCED`):
+  - Uses `presentedSources` on `IN_PLACE_ENHANCED` notifications so unchanged joint-compile sibling classes are not reported as changed artefacts.
+  - Adds fail-closed post-redefinition verification for plain-Java Grails `@Service` and `@RestController` singletons (closing constructor, setter, static-state, SpEL/placeholder, factory, `FactoryBean`, nested-definition, and consumer capture paths).
+- Stabilized `DefinitionLoadingTest.recorderScalesLinearlyForDirectoryBackedDefinitions` (`10k` vs `20k` definitions) on hosted CI runners.
+
 ## 2.0.0-M1 (2026-12-20)
 
 - First milestone on the `2.0.x` line supporting **Grails 9.0.0-M1**, **Spring Boot 4.2.0** (Spring Framework 7.1), **Groovy 6.0.1**, and **Jackson 3.3.1** on JetBrains Runtime (JBR) 21 or 25 (for Grails 8 / Spring Boot 4.1 / Groovy 5 applications, continue using the `1.0.x` line):

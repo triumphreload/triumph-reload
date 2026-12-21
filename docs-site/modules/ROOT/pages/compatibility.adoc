@@ -8,27 +8,30 @@ The records below aren't a platform-wide guarantee. Historical milestone executi
 
 [cols="1,2,2,1",options="header"]
 |===
-|Line |Frameworks |Jackson 3 coverage |Latest release
-|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+), Spring Boot 4.2+ |Boot manages `3.1.8`; Grails manages `3.2.4`; explicit test lane verifies `3.3.1` |`2.0.0-M1`
-|`1.0.x` |Grails 8.0 / 8.1 (Groovy 5.x), Spring Boot 4.1 |Framework-managed Jackson 3.0 / 3.1 |`1.0.0-RC2`
+|Line |Frameworks |Jackson 3 coverage |Release target
+|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+), Spring Boot 4.2+ |Boot manages `3.1.8`; Grails manages `3.2.4`; explicit test lane verifies `3.3.1` |`2.0.0-M2`
+|`1.0.x` |Grails `8.0.2` / `8.1.1` (Groovy `5.1.4`), Spring Boot `4.1.3` |Framework-managed Jackson `3.1.8` / `3.2.4` |`1.0.0-RC4`
 |===
+
+`2.0.0-M2` and `1.0.0-RC4` are release targets pending Maven Central and Gradle Plugin Portal publication (latest published coordinates before publication are `2.0.0-M1` and `1.0.0-RC3`).
 
 == Recorded Local Executions
 
 [cols="1,1,2,2,3",options="header"]
 |===
 |Date |Wrapper |Runtime on Windows 11 amd64 |Frameworks |Evidence
+|2026-12-21 |9.9.4 |Corretto 21 host; JBR 21.0.11 applications (`2.0.0-M2` local prep) |Boot 4.2.0, Grails 9.0.0-M1, Groovy 6.0.1, Jackson 3.1.8 / 3.2.4 / 3.3.1 |`verifyCompatibility`, `:triumph-reload-core:check`, `:triumph-reload-engine:check` + `jackson331Test`, `:triumph-reload-spring:check`, `:triumph-reload-grails:check` + `jbrTest`, publication privacy check, and hosted CI `Documentation` + `JBR runtime contract verification` green on `3dffc40`.
 |2026-12-20 |9.9.4 |Corretto 21 host; JBR 21.0.11 applications (`6cf71c5`) |Boot 4.2.0, Grails 9.0.0-M1, Groovy 6.0.1, Jackson 3.1.8 / 3.2.4 / 3.3.1 |`verifyCompatibility`, `:triumph-reload-engine:jackson331Test` (1,107/1,107), `:triumph-reload-grails:check` (463/463) + `jbrTest` (8/8), `:triumph-reload-gradle:check`, `proveScaleReloads` (11/11), 11 CPU-gated scale comparison edits, fresh `grails-web` consumer smoke test, and hosted CI `Documentation` + `JBR runtime contract verification` green on `2.0.x`.
 |2026-10-21 |9.8.0 |Corretto 21.0.11 host; JBR 21.0.11+1-b1163.116 applications |Boot 4.1.1, Grails 8.0.0 |Scoped Grails, engine, Spring, Gradle plugin, and verification-runner tests passed. Public proofs passed 28/28; scale proofs 8/8; sample application unit tests 8/8. Not a new root build execution.
 |===
 
-This records the listed local configuration, with direct ASM `9.9` and JUnit `6.0.3`, not a platform-wide guarantee.
+These rows record the listed local configurations (the 2026-10-21 row used direct ASM `9.9` and JUnit `6.0.3`; the `2.0.x` rows use direct ASM `9.11.1` and JUnit `6.1.3`), not a platform-wide guarantee.
 
 On 2026-09-24, JBR 21.0.11 on Windows passed only 21/28 public proofs. Six Grails Java service/controller enhanced rows took context rebuild instead of enhanced in-place, and the DevTools measurement proof timed out on HTTP. All seven failures also reproduced in a separate unchanged checkout; no root cause was established. Scale proofs passed 8/8. The later October successes don't erase that history.
 
 == Consumers and Candidate Lanes
 
-Current Maven Local and composite TestKit consumer tests passed all 10 tests on 2026-09-05 using Windows 11 amd64, Corretto 21.0.11, and wrapper 9.6.0. That redirected Maven repository was inside the checkout, not `~/.m2`. Tests covered matching coordinates, agent attachment, Spring auto-attachment, and configuration inspection. Plugin Portal consumption remains unexecuted.
+Maven Local and composite TestKit consumer tests passed all 10 tests on 2026-09-05 using Windows 11 amd64, Corretto 21.0.11, and wrapper 9.6.0 (redirected Maven repository inside the checkout, not `~/.m2`). Following Gradle Plugin Portal approval on 2026-12-21, `2.0.0-M1` was published to the Gradle Plugin Portal and a fresh Spring Boot `4.1.3` consumer using default `gradlePluginPortal()` resolution verified live JBR 21 reloading on `1.0.0-RC2`. Published `2.0.0-M2` consumer verification runs after publication.
 
 The existing runtime CI workflow uses Temurin 21 as the Gradle host and Foojay-provisioned JBR 21 and 25 for enabled plugin functional lanes. Listed ARM and macOS Intel exclusions don't silently substitute stock Java. Other operating systems, runtime/version candidates, and configured hosted images need retained execution evidence before promotion; a workflow file alone isn't evidence.
 

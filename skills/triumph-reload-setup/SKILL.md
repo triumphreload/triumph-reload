@@ -11,9 +11,9 @@ Use this skill when adding or migrating a Grails 9+ / Spring Boot 4.2+ (Triumph 
 ## Scope and Requirements
 
 - **Development-only:** Triumph Reload is strictly for local `bootRun` development. Never wire it into production `bootJar`, `bootWar`, or production container images.
-- **Supported frameworks:**
-  - `2.0.x` (`2.0.0-M1`): Grails 9.0.0-M1+ (Groovy 6.0.1+; Jackson 3.2.4+, verified through 3.3.1) or Spring Boot 4.2+ (Java applications do not require Groovy; Jackson 3.1.8+, verified through 3.3.1).
-  - `1.0.x` (`1.0.0-RC2`): Grails 8.0.0+ / 8.1.x (Groovy 5.1.x) or Spring Boot 4.1.x (Java applications do not require Groovy).
+- **Supported frameworks** (`2.0.0-M2` and `1.0.0-RC4` are release targets pending Maven Central and Gradle Plugin Portal publication; until published, use `2.0.0-M1` or `1.0.0-RC3`):
+  - `2.0.x` (`2.0.0-M2`): Grails 9.0.0-M1+ (Groovy 6.0.1+; Jackson 3.2.4+, verified through 3.3.1) or Spring Boot 4.2+ (Java applications do not require Groovy; Jackson 3.1.8+, verified through 3.3.1).
+  - `1.0.x` (`1.0.0-RC4`): Grails 8.0.2 / 8.1.1 (Groovy 5.1.4) or Spring Boot 4.1.x (Java applications do not require Groovy).
   - Earlier Grails versions are not supported.
 - **Runtime:** JetBrains Runtime (JBR) 21 (default) or 25. JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`). No IntelliJ IDEA license is required, and compilation/production toolchains stay unchanged.
 
@@ -23,20 +23,20 @@ Apply `com.triumphinteractive.reload` only to the runnable Grails 9 / Spring Boo
 
 ### Groovy DSL (`build.gradle`)
 
-Grails 9 application (keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin; use `1.0.0-RC2` for Grails 8):
+Grails 9 application (keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin; use `1.0.0-RC4` for Grails 8):
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '2.0.0-M1'
+    id 'com.triumphinteractive.reload' version '2.0.0-M2'
 }
 ```
 
-Spring Boot 4.2 application (use `1.0.0-RC2` for Spring Boot 4.1):
+Spring Boot 4.2 application (use `1.0.0-RC4` for Spring Boot 4.1):
 
 ```groovy
 plugins {
     id 'org.springframework.boot' version '4.2.0'
-    id 'com.triumphinteractive.reload' version '2.0.0-M1'
+    id 'com.triumphinteractive.reload' version '2.0.0-M2'
 }
 ```
 
@@ -44,7 +44,7 @@ plugins {
 
 ```kotlin
 plugins {
-    id("com.triumphinteractive.reload") version "2.0.0-M1"
+    id("com.triumphinteractive.reload") version "2.0.0-M2"
 }
 ```
 

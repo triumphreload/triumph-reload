@@ -10,6 +10,8 @@ JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundl
 
 ## Get started
 
+> Note: `2.0.0-M2` and `1.0.0-RC4` in the examples below are release targets pending publication to Maven Central and the Gradle Plugin Portal (until published, use `2.0.0-M1` or `1.0.0-RC3`).
+
 ### Coding agent prompt
 
 Paste this into Claude Code, Codex, Cursor, Copilot, or any coding agent (also available as an Agent Skill at [skills/triumph-reload-setup/SKILL.md](skills/triumph-reload-setup/SKILL.md)):
@@ -17,7 +19,7 @@ Paste this into Claude Code, Codex, Cursor, Copilot, or any coding agent (also a
 ```text
 Configure Triumph Reload (development-only code reloading for Grails 9+ or Spring Boot 4.2+ on JetBrains Runtime 21/25) in this project:
 
-1. Apply plugin `id 'com.triumphinteractive.reload' version '2.0.0-M1'` to the runnable Grails 9 or Spring Boot 4.2 application module's build.gradle (or build.gradle.kts).
+1. Apply plugin `id 'com.triumphinteractive.reload' version '2.0.0-M2'` to the runnable Grails 9 or Spring Boot 4.2 application module's build.gradle (or build.gradle.kts).
    - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails 9 apps.
    - Do not add manual `com.triumphinteractive.reload:*` dependencies (the plugin supplies aligned agent, engine, and framework adapters automatically).
    - Ensure `repositories { mavenCentral() }` is present in the app build, and include both `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement { repositories { ... } }` in `settings.gradle` (or `settings.gradle.kts`).
@@ -37,7 +39,7 @@ Add the plugin to your `build.gradle` (keeping your existing Grails plugins and 
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '2.0.0-M1'
+    id 'com.triumphinteractive.reload' version '2.0.0-M2'
 }
 ```
 
@@ -46,7 +48,7 @@ plugins {
 ```groovy
 plugins {
     id 'org.springframework.boot' version '4.2.0'
-    id 'com.triumphinteractive.reload' version '2.0.0-M1'
+    id 'com.triumphinteractive.reload' version '2.0.0-M2'
 }
 ```
 
@@ -59,7 +61,7 @@ plugins {
 **Requirements:**
 - **Grails:** Grails 9.0.0-M1+ with Groovy 6.0.1+ (Jackson 3.2.4 managed by Grails 9.0.0-M1; verified through 3.3.1).
 - **Spring Boot:** Spring Boot 4.2+ (Java applications do not require Groovy; Jackson 3.1.8 managed by Spring Boot 4.2.0; verified through 3.3.1).
-- **Runtime:** Java 21-compatible classes and JetBrains Runtime 21 (default) or 25 discoverable by Gradle. For Grails 8 and Spring Boot 4.1, use the `1.0.x` release line (`1.0.0-RC2`).
+- **Runtime:** Java 21-compatible classes and JetBrains Runtime 21 (default) or 25 discoverable by Gradle. For Grails 8 and Spring Boot 4.1, use the `1.0.x` release line (`1.0.0-RC4`).
 
 If Gradle cannot find JBR locally (or if your `settings.gradle` does not include `mavenCentral()` in `pluginManagement`), configure `settings.gradle`:
 
