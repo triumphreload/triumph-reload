@@ -80,6 +80,69 @@ A context rebuild runs the application's own `main` method again in the same JVM
 
 Every configured source root is watched, including one that doesn't exist yet, such as `src/main/resources` in a new project. If a root disappears, for example during a branch switch, Triumph logs a warning, keeps watching the other roots, and picks the root up again when it returns, even when it is replaced so quickly that it never seems to be missing. Symbolic links and Windows directory junctions aren't followed.
 
+[#multi-project-builds]
+== Multi-Project Builds
+
+By default, Triumph watches only the source roots of the project that applies the plugin: its `main` source set and, for Grails, its `grails-app` directories. Projects that it depends on, through `project(':shared')` or an included build, aren't watched. A change there doesn't reload anything, and Triumph doesn't report it.
+
+This is deliberate. Triumph has one class output directory and one compile classpath, those of the application. If you add a sibling's directories to `triumphReload.sourceRoots`, these problems follow:
+
+* The sibling's classes and resources are written into the application's output. They come before the sibling's own jar on the classpath and shadow it. Leftovers can still shadow it after a restart, until you run `./gradlew :app:clean`.
+* The sibling's own dependencies, compiler options, and annotation processors aren't used.
+* Setting the property replaces the default roots, so the application's own sources are no longer watched unless you list them again.
+
+Apply the plugin to the runnable module and leave `sourceRoots` alone:
+
+[source,groovy]
+----
+// settings.gradle
+pluginManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+include 'app', 'shared'
+----
+
+[source,groovy]
+----
+// app/build.gradle
+plugins {
+    id 'org.springframework.boot' version '4.1.3'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC4'
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation project(':shared')
+}
+----
+
+[source,groovy]
+----
+// shared/build.gradle: an ordinary library, without the Triumph plugin
+plugins {
+    id 'java-library'
+}
+----
+
+The Foojay resolver lets Gradle download the JetBrains Runtime that `bootRun` needs. See xref:getting-started.adoc#install-jbr[If JBR Isn't Installed].
+
+Then work like this:
+
+. Start the application with `./gradlew :app:bootRun`. Edits in `app` reload.
+. After an edit in `shared`, stop the application and run `./gradlew :app:bootRun` again. Gradle rebuilds `shared` first. Don't rebuild it while the application runs, because the JVM still uses its jar.
+. Keep code that you change often, such as controllers, services, and views, in the application project.
+
+To see which directories are watched, run `./gradlew :app:triumphReloadInfo`. Additional directories that the application itself compiles belong in its `main` source set, where Triumph finds them without further configuration.
+
 == Browser Live Reload and Error Overlay
 
 When Triumph is active in Grails 8 or Spring Boot 4.1, loopback-only browser feedback is enabled automatically under `/__triumph`:

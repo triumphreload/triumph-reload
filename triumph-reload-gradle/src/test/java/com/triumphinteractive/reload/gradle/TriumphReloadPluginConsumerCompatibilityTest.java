@@ -36,11 +36,11 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
     void includedBuildConsumerResolvesAgentAndEngineArtifacts() throws IOException {
         writeConsumer("consumer-compatible");
 
-        final String runtime = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
+        final String runtime = ConsumerBuild.runner(projectDirectory,
+            "dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
             .forwardOutput().build().getOutput();
-        final String agent = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("dependencies", "--configuration", "triumphReloadAgentClasspath", "--stacktrace")
+        final String agent = ConsumerBuild.runner(projectDirectory,
+            "dependencies", "--configuration", "triumphReloadAgentClasspath", "--stacktrace")
             .forwardOutput().build().getOutput();
 
         assertTrue(runtime.contains("triumph-reload-engine"), runtime);
@@ -50,11 +50,31 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
     }
 
     @Test
+    void includedTriumphBuildResolvesTheFrameworkVersionsOfThisBuild() throws IOException {
+        writeConsumer("consumer-framework-versions");
+
+        assertIncludedBuildResolves("triumph-reload-spring", "runtimeClasspath",
+            "org.springframework.boot", "springBootVersion");
+        assertIncludedBuildResolves("triumph-reload-grails", "runtimeClasspath", "org.apache.grails", "grailsVersion");
+        assertIncludedBuildResolves("triumph-reload-engine", "testRuntimeClasspath",
+            "org.apache.groovy", "groovyVersion");
+    }
+
+    private void assertIncludedBuildResolves(final String module, final String configuration, final String group,
+                                             final String property) {
+        // Gradle names an included build after its directory, which can differ from the root project name.
+        final String includedBuild = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize().getParent()
+            .getFileName().toString();
+        ConsumerBuild.assertResolves(ConsumerBuild.runner(projectDirectory,
+            ":" + includedBuild + ":" + module + ":dependencies", "--configuration", configuration, "--stacktrace")
+            .build().getOutput(), group, property);
+    }
+
+    @Test
     void includedBuildConsumerPrintsInfoWithoutLaunchingTheApplication() throws IOException {
         writeConsumer("consumer-info");
 
-        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--stacktrace")
+        final String output = ConsumerBuild.runner(projectDirectory, "triumphReloadInfo", "--stacktrace")
             .forwardOutput().build().getOutput();
 
         assertTrue(output.contains("Triumph Reload configuration:"));
@@ -130,6 +150,7 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
             "dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
             .build().getOutput();
         assertTrue(runtime.contains("triumph-reload-spring"), runtime);
+        ConsumerBuild.assertResolves(runtime, "org.springframework.boot", "springBootVersion");
         assertFalse(runtime.toLowerCase().contains("unresolved"), runtime);
 
         final String info = mavenLocalRunner("triumphReloadInfo", "--stacktrace").build().getOutput();
@@ -167,20 +188,19 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
     void includedBuildSpringConsumerResolvesAdapterAndAutoAttaches() throws IOException {
         writeSpringConsumer("consumer-spring-auto-attach");
 
-        final String runtime = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
+        final String runtime = ConsumerBuild.runner(projectDirectory,
+            "dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(runtime.contains("triumph-reload-spring"), runtime);
+        ConsumerBuild.assertResolves(runtime, "org.springframework.boot", "springBootVersion");
         assertFalse(runtime.toLowerCase().contains("unresolved"), runtime);
 
-        final String info = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--stacktrace")
+        final String info = ConsumerBuild.runner(projectDirectory, "triumphReloadInfo", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(info.contains("framework: spring"), info);
         assertTrue(info.contains("attach: auto"), info);
 
-        final String launched = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadRun", "--stacktrace")
+        final String launched = ConsumerBuild.runner(projectDirectory, "triumphReloadRun", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(launched.contains("[triumph] deferring engine start until the application context is ready"), launched);
         assertTrue(launched.contains("[triumph] attached Spring reload engine"), launched);
@@ -195,14 +215,14 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
     void includedBuildGrailsConsumerResolvesAdapterAndConfiguresAutoAttach() throws IOException {
         writeGrailsConsumer("consumer-grails-auto-attach", "org.apache.grails.gradle.grails-app");
 
-        final String runtime = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
+        final String runtime = ConsumerBuild.runner(projectDirectory,
+            "dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(runtime.contains("triumph-reload-grails"), runtime);
+        ConsumerBuild.assertResolves(runtime, "org.apache.grails", "grailsVersion");
         assertFalse(runtime.toLowerCase().contains("unresolved"), runtime);
 
-        final String info = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--stacktrace")
+        final String info = ConsumerBuild.runner(projectDirectory, "triumphReloadInfo", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(info.contains("framework: grails"), info);
         assertTrue(info.contains("attach: auto"), info);
@@ -214,14 +234,14 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
     void includedBuildGrailsWebConsumerResolvesAdapterAndConfiguresAutoAttach() throws IOException {
         writeGrailsConsumer("consumer-grails-web-auto-attach", "org.apache.grails.gradle.grails-web");
 
-        final String runtime = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
+        final String runtime = ConsumerBuild.runner(projectDirectory,
+            "dependencies", "--configuration", "triumphReloadRuntimeClasspath", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(runtime.contains("triumph-reload-grails"), runtime);
+        ConsumerBuild.assertResolves(runtime, "org.apache.grails", "grailsVersion");
         assertFalse(runtime.toLowerCase().contains("unresolved"), runtime);
 
-        final String info = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--stacktrace")
+        final String info = ConsumerBuild.runner(projectDirectory, "triumphReloadInfo", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(info.contains("framework: grails"), info);
         assertTrue(info.contains("attach: auto"), info);
@@ -255,7 +275,7 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
     private void writeGrailsConsumer(final String name, final String grailsPluginId) throws IOException {
         final String buildRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize().getParent()
             .toString().replace("\\", "\\\\");
-        final String grails = grailsVersion().replace("'", "\\'");
+        final String grails = ConsumerBuild.frameworkVersion("grailsVersion").replace("'", "\\'");
         Files.writeString(projectDirectory.resolve("settings.gradle"), """
             pluginManagement {
                 includeBuild('%s')
@@ -286,7 +306,7 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
     private void writeSpringConsumer(final String name) throws IOException {
         final String buildRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize().getParent()
             .toString().replace("\\", "\\\\");
-        final String springBoot = springBootVersion().replace("'", "\\'");
+        final String springBoot = ConsumerBuild.frameworkVersion("springBootVersion").replace("'", "\\'");
         Files.writeString(projectDirectory.resolve("settings.gradle"), """
             pluginManagement {
                 includeBuild('%s')
@@ -346,7 +366,7 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
 
     private void writeMavenLocalSpringConsumer(final String name) throws IOException {
         final String version = publishedVersion().replace("\\", "\\\\").replace("'", "\\'");
-        final String springBoot = springBootVersion().replace("'", "\\'");
+        final String springBoot = ConsumerBuild.frameworkVersion("springBootVersion").replace("'", "\\'");
         isolatedMavenRepo();
         Files.writeString(projectDirectory.resolve("settings.gradle"), """
             pluginManagement {
@@ -546,10 +566,7 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
         final java.util.List<String> command = new java.util.ArrayList<>();
         command.add("-Dmaven.repo.local=" + isolatedMavenRepo());
         command.addAll(java.util.List.of(arguments));
-        return GradleRunner.create()
-            .withProjectDir(projectDirectory.toFile())
-            .withArguments(command)
-            .forwardOutput();
+        return ConsumerBuild.runner(projectDirectory, command.toArray(String[]::new)).forwardOutput();
     }
 
     private static String publishedVersion() throws IOException {
@@ -561,28 +578,6 @@ final class TriumphReloadPluginConsumerCompatibilityTest {
             }
         }
         throw new IOException("gradle.properties does not declare version.");
-    }
-
-    private static String springBootVersion() throws IOException {
-        final Path properties = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
-            .getParent().resolve("gradle.properties");
-        for (final String line : Files.readAllLines(properties)) {
-            if (line.startsWith("springBootVersion=")) {
-                return line.substring("springBootVersion=".length()).trim();
-            }
-        }
-        throw new IOException("gradle.properties does not declare springBootVersion.");
-    }
-
-    private static String grailsVersion() throws IOException {
-        final Path properties = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
-            .getParent().resolve("gradle.properties");
-        for (final String line : Files.readAllLines(properties)) {
-            if (line.startsWith("grailsVersion=")) {
-                return line.substring("grailsVersion=".length()).trim();
-            }
-        }
-        throw new IOException("gradle.properties does not declare grailsVersion.");
     }
 
     private static Path publishedJar(final Path repo, final String artifact, final String version) throws IOException {

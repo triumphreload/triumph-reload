@@ -404,7 +404,8 @@ final class SpringApplicationRestartTest {
         gate.main.join(Duration.ofSeconds(30));
         assertFalse(gate.main.isAlive());
         assertFalse(gate.context.get().isActive(), "nobody else closes a context that comes too late");
-        assertThrows(IllegalStateException.class, () -> loader.loadClass("java.lang.String"), "the loader is closed");
+        // The thread that waited for the end of the refresh holds the loader until it is done, possibly after main.
+        awaitClosed(loader);
         assertNull(published.get());
     }
 

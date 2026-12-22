@@ -74,6 +74,7 @@ Requirements: Grails 8.0.2 / 8.1.1 or Spring Boot 4.1 (`1.0.x`), or Grails 9.0.0
 
 The plugin selects the JBR application launcher, adds `-XX:+AllowEnhancedClassRedefinition` and one plugin-owned Triumph `-javaagent`, and configures `bootRun` for framework auto-attach. It supplies the engine, adapter, source roots, class/resource output paths, automatic Groovy compiler worker (`auto`), asynchronous baseline warmup, loopback browser live reload (`/__triumph`), and watch timing defaults. You don't need to configure these yourself. Gradle itself may run on another compatible JDK; the plugin selects the application runtime, not the compilation toolchain.
 
+[#install-jbr]
 == If JBR Isn't Installed
 
 For automatic JBR provisioning, add the Foojay resolver to the existing `plugins` block in `settings.gradle`:

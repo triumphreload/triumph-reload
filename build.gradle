@@ -24,6 +24,7 @@ def directRequestVersions = [
     'org.springframework.boot': frameworkVersions.springBoot,
     'org.apache.grails'       : frameworkVersions.grails,
     'org.apache.grails.views' : frameworkVersions.grails,
+    'org.apache.groovy'       : frameworkVersions.groovy,
     'org.ow2.asm'             : frameworkVersions.asm,
     'org.junit'               : frameworkVersions.junit,
     'org.junit.jupiter'       : frameworkVersions.junit,
@@ -32,11 +33,14 @@ def directRequestVersions = [
 
 def requiredGroupsByProject = [
     ':triumph-reload-core'          : ['org.ow2.asm'],
+    ':triumph-reload-agent'         : ['org.apache.groovy'],
+    ':triumph-reload-engine'        : ['org.apache.groovy'],
     ':triumph-reload-spring'        : ['org.springframework.boot', 'org.ow2.asm'],
-    ':triumph-reload-grails'        : ['org.apache.grails', 'org.apache.grails.views'],
+    ':triumph-reload-grails'        : ['org.apache.grails', 'org.apache.grails.views', 'org.apache.groovy'],
+    ':verification-runner'          : ['org.apache.groovy'],
     ':samples:spring-sample'        : ['org.springframework.boot'],
-    ':samples:grails-sample'        : ['org.apache.grails'],
-    ':samples:grails-scale'         : ['org.apache.grails'],
+    ':samples:grails-sample'        : ['org.apache.grails', 'org.apache.groovy'],
+    ':samples:grails-scale'         : ['org.apache.grails', 'org.apache.groovy'],
     ':samples:devtools-baseline'    : ['org.springframework.boot']
 ].asImmutable()
 
@@ -96,14 +100,16 @@ def trackedResolution = { project ->
     configurations.addAll(project.buildscript.configurations.findAll { it.canBeResolved }.collect { [it, ' buildscript'] })
 
     configurations.each { configuration, label ->
+        // Plugins on a build script class path run on the Groovy version that is embedded in Gradle, not on ours.
+        def isTracked = { group -> directRequestVersions.containsKey(group) && !(label && group == 'org.apache.groovy') }
         configuration.allDependencies.withType(ExternalModuleDependency).each { dependency ->
-            if (directRequestVersions.containsKey(dependency.group)) {
+            if (isTracked(dependency.group)) {
                 requested << [configuration.name + label, dependency.group, dependency.name, dependency.version]
             }
         }
         def result = configuration.incoming.resolutionResult
         result.allComponents.each { component ->
-            if (component.id instanceof ModuleComponentIdentifier && directRequestVersions.containsKey(component.id.group)) {
+            if (component.id instanceof ModuleComponentIdentifier && isTracked(component.id.group)) {
                 selected << [configuration.name + label, component.id]
             }
         }

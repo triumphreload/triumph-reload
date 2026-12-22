@@ -50,6 +50,10 @@ rootProject.allprojects { candidate ->
 }
 tasks.named('test') {
     systemProperty 'triumph.testMavenRepo', testMavenRepoDir.absolutePath
+    // ConsumerBuild passes these on with -P, so that nested builds don't fall back to the defaults in gradle.properties.
+    systemProperty 'triumph.test.springBootVersion', rootProject.frameworkVersions.springBoot
+    systemProperty 'triumph.test.grailsVersion', rootProject.frameworkVersions.grails
+    systemProperty 'triumph.test.groovyVersion', rootProject.frameworkVersions.groovy
     dependsOn(
         ':triumph-reload-core:publishAllPublicationsToTestLocalRepository',
         ':triumph-reload-browser:publishAllPublicationsToTestLocalRepository',

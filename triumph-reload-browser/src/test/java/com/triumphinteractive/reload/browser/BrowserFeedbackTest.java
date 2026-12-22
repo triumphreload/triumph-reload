@@ -17,7 +17,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.opentest4j.AssertionFailedError;
+import org.opentest4j.TestAbortedException;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -438,7 +441,7 @@ class BrowserFeedbackTest {
     }
 
     private static void runNode(final Path script) throws Exception {
-        Assumptions.assumeTrue(nodeAvailable(), "node is not available on PATH");
+        requireNode(System.getenv("CI"), nodeAvailable());
         final ProcessResult result = run(Duration.ofSeconds(15), "node", script.toString());
         assertTrue(result.exited(), () -> "client test timed out: " + result.output());
         assertEquals(0, result.exitCode(), result::output);
@@ -472,7 +475,7 @@ class BrowserFeedbackTest {
 
     @Test
     void childProcessTimeoutHoldsForHangingAndTalkativeProcesses(@TempDir final Path temp) throws Exception {
-        Assumptions.assumeTrue(nodeAvailable(), "node is not available on PATH");
+        requireNode(System.getenv("CI"), nodeAvailable());
         final Path hanging = Files.writeString(temp.resolve("hang.cjs"),
             "console.log('started'); setInterval(() => {}, 1000);");
         final long started = System.nanoTime();
@@ -1205,6 +1208,30 @@ class BrowserFeedbackTest {
         } catch (final java.io.UnsupportedEncodingException failure) {
             throw new IllegalStateException(failure);
         }
+    }
+
+    /** Skips the calling test without Node.js on a developer machine, but fails it in CI so coverage can't vanish. */
+    private static void requireNode(final String ci, final boolean available) {
+        final boolean runningInCi = ci != null && !ci.isBlank() && !"false".equalsIgnoreCase(ci.trim());
+        if (runningInCi) {
+            assertTrue(available, "node is not available on PATH, but CI must run the browser client tests");
+        }
+        Assumptions.assumeTrue(available, "node is not available on PATH");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "TRUE", "1", "github"})
+    void missingNodeFailsInCi(final String ci) {
+        assertThrows(AssertionFailedError.class, () -> requireNode(ci, false));
+        assertDoesNotThrow(() -> requireNode(ci, true));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " ", "false"})
+    void missingNodeSkipsOutsideCi(final String ci) {
+        assertThrows(TestAbortedException.class, () -> requireNode(ci, false));
+        assertDoesNotThrow(() -> requireNode(ci, true));
     }
 
     private static boolean nodeAvailable() {

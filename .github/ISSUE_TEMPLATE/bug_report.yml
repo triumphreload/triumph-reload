@@ -9,7 +9,7 @@ body:
     id: triumph-version
     attributes:
       label: Triumph Reload version
-      placeholder: "1.0.0-RC1 or 1.0.0-SNAPSHOT with revision"
+      placeholder: "<version>, or <version>-SNAPSHOT with revision"
     validations:
       required: true
   - type: input
@@ -30,7 +30,7 @@ body:
     id: framework-version
     attributes:
       label: Grails and Spring Boot versions
-      placeholder: "Grails 8.0.0, Spring Boot 4.1.1"
+      placeholder: "Grails <version>, Spring Boot <version>"
     validations:
       required: true
   - type: input

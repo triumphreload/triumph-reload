@@ -19,6 +19,11 @@
 - Groovy sources are recognized in any case, for example `Example.GROOVY`, also by the strict modes of the compiler worker.
 - Class and Grails resource publication wait for short Windows file locks. A backup file that can't be deleted after a successful reload is a warning, not a fatal state.
 - The Grails port holder keeps accepting connections after a transient `accept` failure.
+- The documentation explains multi-project builds: Triumph watches only the project that applies the plugin, so a change in a sibling project needs a `bootRun` restart.
+- CI also verifies Spring Boot `4.1.4` and Groovy `5.1.5` for all modules except Grails, and runs all module tests on Grails `8.1.1`.
+- The 14 transform and extension JARs of Groovy `5.1.5` are certified, so Grails applications that select it keep the compiler worker in `auto` mode (203 distinct distributions).
+- `verifyCompatibility` rejects a Groovy version other than the configured one.
+- The Maven Central check before a plugin release covers all eight published modules, including `triumph-reload-browser`.
 
 ## 1.0.0-RC4 (2026-12-21)
 

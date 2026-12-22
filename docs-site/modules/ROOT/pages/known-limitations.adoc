@@ -10,6 +10,10 @@ Multiple top-level classes in one Groovy source prevent reuse of the published b
 
 Reload compilation detects compiler settings from published classes separately for javac and groovyc. Processors supplied only through Gradle's `annotationProcessor` configuration, such as Lombok, don't run during reload compilation.
 
+== Multi-Project Builds
+
+Triumph watches only the source roots of the project that applies the plugin. Edits in projects that it depends on don't reload and aren't reported. Restart `bootRun` to apply them. Adding their directories to `triumphReload.sourceRoots` isn't a workaround, because their classes would be compiled into the application's output and shadow the originals. See xref:configuration.adoc#multi-project-builds[Multi-Project Builds] for the recommended setup.
+
 == Startup Effects
 
 A `grails-app/init` `BootStrap` edit replaces the Grails context. The previous context closes first, so `BootStrap.destroy` runs once, then the replacement runs `BootStrap.init` once. `dbCreate` `create` and `create-drop` recreate the schema, so seeds are not duplicated. `update` and `none` keep the schema, so a second init can insert again, the same as a process restart. Constructors and class initializers still aren't rerun for existing instances during in-place redefinition.

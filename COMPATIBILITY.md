@@ -8,19 +8,39 @@ Root `gradle.properties` controls build and test dependency versions (not consum
 
 | Dependency | Default |
 | --- | --- |
-| Spring Boot | `4.1.3` |
+| Spring Boot | `4.1.3` (CI also verifies `4.1.4` without Grails) |
 | Grails | `8.0.2` (CI also verifies `8.1.1`) |
-| Groovy | `5.1.4` |
+| Groovy | `5.1.4` (CI also verifies `5.1.5` without Grails) |
 | ASM | `9.11.1` |
 | JNA (verification) | `5.19.1` |
 | JUnit and JUnit Platform | `6.0.3` |
 | Gradle wrapper | `9.9.4` |
 
+The Spring Boot and Groovy defaults are the versions that `grails-bom` `8.0.2` and `8.1.1` pin, not the latest patches. A separate CI lane runs every module except the Grails ones with the latest patches, Spring Boot `4.1.4` and Groovy `5.1.5`. Grails modules can't join that lane, because `grails-bom` keeps them on its own versions. `verifyCompatibility` rejects any other Groovy version in the application and test configurations. It ignores build script class paths, because Gradle plugins run on the Groovy version that is embedded in Gradle.
+
+The transform JARs of Groovy `5.1.5` are certified for the compiler worker, like those of `5.1.3` and `5.1.4`. A Grails application that selects `5.1.5` ahead of `grails-bom` therefore keeps the worker in `auto` mode. Certification always requires the Grails transforms too, so `auto` mode compiles in-process in Groovy applications without Grails, whatever their Groovy version. Spring Boot `4.1.4` manages Jackson `3.1.9` and `2.21.9`, whose serializer and deserializer classes are the same set as in `3.1.8` and `2.21.8`.
+
 Use `-Ptriumph.reload.jbr-version=25` to select JBR 25 for `bootRun`. Application reload options are documented on the [configuration page](docs-site/modules/ROOT/pages/configuration.adoc).
 
 ## Verified Hosted CI Matrix (`verification.yml`)
 
-`.github/workflows/verification.yml` runs Gradle on Temurin 21 and uses the Foojay toolchain resolver to provision enhanced JBR 21 and JBR 25 across Linux (`ubuntu-24.04` x64/arm64, `ubuntu-22.04` x64/arm64), Windows (`windows-2022` x64, `windows-2025` x64, `windows-11-arm` arm64), and macOS (`macos-15` arm64/Intel, `macos-26` arm64/Intel). Stock Java is retained only for the negative control.
+`.github/workflows/verification.yml` runs Gradle on Temurin 21 on every image. Only the lanes with JBR coverage provision enhanced JBR 21 and 25 through the Foojay toolchain resolver and run the JBR tests:
+
+| Runner image | Architecture | JBR 21 and 25 coverage |
+| --- | --- | --- |
+| `ubuntu-24.04`, `ubuntu-22.04` | x64 | Yes |
+| `windows-2025`, `windows-2022` | x64 | Yes |
+| `macos-26`, `macos-15` | arm64 | Yes |
+| `ubuntu-24.04-arm`, `ubuntu-22.04-arm` | arm64 | No, Temurin 21 only |
+| `windows-11-arm` | arm64 | No, Temurin 21 only |
+| `macos-26-intel`, `macos-15-intel` | x64 | No, Temurin 21 only |
+
+The lanes without JBR build all modules and run the portable tests, but exclude the Gradle plugin tests and the agent and engine JBR tests, because JBR provisioning isn't verified on those images. They are no evidence that reloading works there. Every image in this table also runs the negative control on a stock JDK.
+
+Two more lanes run on `ubuntu-24.04` x64 with JBR coverage:
+
+- **Grails `8.1.1`:** all published modules plus the Grails and Spring samples, with Spring Boot `4.1.3` and Groovy `5.1.4`.
+- **Latest patches:** all published modules except Grails, with Spring Boot `4.1.4` and Groovy `5.1.5`.
 
 ## Grails Development Reload Ownership
 

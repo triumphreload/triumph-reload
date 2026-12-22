@@ -206,3 +206,19 @@ afd60ae4cab16074eff7ded98c15b5aff49643e8 # Groovy swing 5.1.4
 46e7a91676935250c25beb041d9419d7410f8316 # Groovy XML 5.1.4
 e86168720b5d5c8fbb7deefedb33972eaacc71af # Groovy ant 5.1.4
 724d13af62416a3b1e66f4c5da4cfda0bdf073a0 # Groovy groovydoc 5.1.4
+
+# Groovy 5.1.5
+b8947c4ba940aa80c930d3abf3375aef91c54a9d # Groovy 5.1.5
+55963c133497dafdbb942ca0ba422a3164ea1d96 # Groovy astbuilder 5.1.5
+ba6e8c6ce004fd3186d953dc7bcbcd046266bbb0 # Groovy dateutil 5.1.5
+fdee4a0debb6917eea696527a92c7a36bb4fdd8f # Groovy datetime 5.1.5
+ff6278d83ad2d4a013bd0cba82025c090f82ac1d # Groovy JSON 5.1.5
+4da0511e4a881a6a91b97cb3ac42cfb1701ec48d # Groovy jsr223 5.1.5
+b7d13ed8ecfb071e3231e1efc79274d464e16247 # Groovy macro 5.1.5
+89d6993b04b591c7601048927102323489489483 # Groovy nio 5.1.5
+83509729bdf2d4feb335aee96b60c8e08a1faf0b # Groovy sql 5.1.5
+7339c02f7b718351beba39c148e3d15668e91c9c # Groovy swing 5.1.5
+11241458a884e094ac27b763eb227f53d1416580 # Groovy templates 5.1.5
+c14119112d334749417e54aaa47e32e386ea925a # Groovy XML 5.1.5
+a1df66881fc56fa5d2c4cc5f9e25df984b5bf6c3 # Groovy ant 5.1.5
+f154c34e49285dd86c104168e5dae490e5d0de47 # Groovy groovydoc 5.1.5

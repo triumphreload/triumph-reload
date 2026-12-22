@@ -1,5 +1,7 @@
+# Dependabot reads this file only from the default branch (1.0.x), so it configures both maintained lines.
 version: 2
 updates:
+  # 1.0.x: Grails 8, Spring Boot 4.1, Groovy 5
   - package-ecosystem: "github-actions"
     directory: "/"
     target-branch: "1.0.x"
@@ -16,7 +18,38 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     ignore:
-      - dependency-name: "org.apache.groovy:groovy"
+      - dependency-name: "org.apache.groovy*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "org.springframework.boot*"
+        versions: ["[4.2.0-M1,)"]
+      - dependency-name: "org.apache.grails*"
+        versions: ["[9.0.0-M1,)"]
+    labels:
+      - "dependencies"
+      - "gradle"
+
+  # 2.0.x: Grails 9, Spring Boot 4.2, Groovy 6
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "2.0.x"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "ci"
+
+  - package-ecosystem: "gradle"
+    directory: "/"
+    target-branch: "2.0.x"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "org.apache.groovy*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "org.springframework.boot*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "org.apache.grails*"
         update-types: ["version-update:semver-major"]
     labels:
       - "dependencies"

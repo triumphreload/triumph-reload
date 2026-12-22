@@ -1,6 +1,5 @@
 package com.triumphinteractive.reload.gradle;
 
-import org.gradle.testkit.runner.GradleRunner;
 import org.gradle.testkit.runner.TaskOutcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -65,12 +64,10 @@ final class TriumphReloadPluginFunctionalTest {
         final Path generatedRoot = projectDirectory.resolve("build/generated/sources/main/java");
         final Path output = projectDirectory.resolve("build/classes/java/main");
 
-        GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("classes", "--stacktrace").build();
+        ConsumerBuild.runner(projectDirectory, "classes", "--stacktrace").build();
         assertTrue(CompilationProvenance.matches(List.of(generatedRoot), output));
 
-        GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("classes", "-PgeneratedValue=two", "--stacktrace").build();
+        ConsumerBuild.runner(projectDirectory, "classes", "-PgeneratedValue=two", "--stacktrace").build();
         assertTrue(CompilationProvenance.matches(List.of(generatedRoot), output));
     }
 
@@ -98,12 +95,11 @@ final class TriumphReloadPluginFunctionalTest {
         Files.writeString(groovyRoot.resolve("example/GroovyType.groovy"),
             "package example\nclass GroovyType {}\n");
 
-        GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("classes", "--build-cache", "--stacktrace").build();
+        ConsumerBuild.runner(projectDirectory, "classes", "--build-cache", "--stacktrace").build();
         deleteTree(projectDirectory.resolve("build"));
 
-        final var cachedBuild = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("classes", "--build-cache", "--stacktrace").build();
+        final var cachedBuild = ConsumerBuild.runner(projectDirectory,
+            "classes", "--build-cache", "--stacktrace").build();
 
         assertEquals(TaskOutcome.FROM_CACHE, cachedBuild.task(":compileJava").getOutcome());
         assertEquals(TaskOutcome.FROM_CACHE, cachedBuild.task(":compileGroovy").getOutcome());
@@ -134,28 +130,24 @@ final class TriumphReloadPluginFunctionalTest {
         Files.writeString(groovyRoot.resolve("example/GroovyType.groovy"),
             "package example\nclass GroovyType {}\n");
 
-        GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("compileJava", "--configuration-cache", "--stacktrace").build();
+        ConsumerBuild.runner(projectDirectory, "compileJava", "--configuration-cache", "--stacktrace").build();
 
         final Path output = projectDirectory.resolve("build/classes/java/main");
         assertFalse(Files.exists(output.resolve(CompilationProvenance.FILE_NAME)));
         Files.writeString(groovyRoot.resolve("example/GroovyType.groovy"),
             "package example\nclass GroovyType { int afterDirectJavaCompile }\n");
 
-        GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("classes", "--configuration-cache", "--stacktrace").build();
+        ConsumerBuild.runner(projectDirectory, "classes", "--configuration-cache", "--stacktrace").build();
 
         assertTrue(CompilationProvenance.matches(List.of(javaRoot, groovyRoot), output));
 
         Files.writeString(groovyRoot.resolve("example/GroovyType.groovy"),
             "package example\nclass GroovyType {\n");
-        GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("classes", "--configuration-cache", "--stacktrace").buildAndFail();
+        ConsumerBuild.runner(projectDirectory, "classes", "--configuration-cache", "--stacktrace").buildAndFail();
         Files.writeString(groovyRoot.resolve("example/GroovyType.groovy"),
             "package example\nclass GroovyType { int fixedAfterFailedCompile }\n");
 
-        GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("classes", "--configuration-cache", "--stacktrace").build();
+        ConsumerBuild.runner(projectDirectory, "classes", "--configuration-cache", "--stacktrace").build();
 
         assertTrue(CompilationProvenance.matches(List.of(javaRoot, groovyRoot), output));
     }
@@ -217,8 +209,8 @@ final class TriumphReloadPluginFunctionalTest {
             }
             """);
 
-        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("verifySingleAgentArtifact", "triumphReloadInfo", "--stacktrace")
+        final String output = ConsumerBuild.runner(projectDirectory,
+            "verifySingleAgentArtifact", "triumphReloadInfo", "--stacktrace")
             .forwardOutput().build().getOutput();
 
         assertTrue(output.contains("Triumph Reload configuration:"));
@@ -231,8 +223,8 @@ final class TriumphReloadPluginFunctionalTest {
         assertTrue(output.contains("Gradle daemon JVM (runs the build, not the application): "), output);
         assertFalse(output.contains("application main invoked"), "the informational task must not launch the application");
 
-        final String runOutput = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadRun", "--stacktrace").forwardOutput().build().getOutput();
+        final String runOutput = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadRun", "--stacktrace").forwardOutput().build().getOutput();
         assertTrue(runOutput.contains("[triumph] watching source roots with the Gradle development launcher"));
         assertTrue(runOutput.contains("application main invoked"));
         assertTrue(Path.of(reported(output, "bootRun JVM: ")).startsWith(reported(runOutput, "TESTKIT_JAVA_HOME=")),
@@ -243,8 +235,8 @@ final class TriumphReloadPluginFunctionalTest {
         assertTrue(runOutput.contains("TESTKIT_AGENT_COUNT=1"), runOutput);
         assertFalse(runOutput.contains("-XX:HotswapAgent"), runOutput);
 
-        final String jbr25RunOutput = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadRun", "-Ptriumph.reload.jbr-version=25", "--stacktrace")
+        final String jbr25RunOutput = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadRun", "-Ptriumph.reload.jbr-version=25", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(jbr25RunOutput.contains("TESTKIT_JAVA_VENDOR=JetBrains"), jbr25RunOutput);
         assertTrue(jbr25RunOutput.contains("TESTKIT_JAVA_VERSION=25"), jbr25RunOutput);
@@ -256,7 +248,7 @@ final class TriumphReloadPluginFunctionalTest {
     void bootRunUsesProvisionedJbrAndPreservesSpringBootMainWhenTriumphIsAppliedFirst() throws IOException {
         final String buildRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize().getParent()
             .toString().replace("\\", "\\\\");
-        final String springBoot = property("springBootVersion");
+        final String springBoot = ConsumerBuild.frameworkVersion("springBootVersion");
         Files.writeString(projectDirectory.resolve("settings.gradle"), """
             pluginManagement {
                 includeBuild('%s')
@@ -317,8 +309,8 @@ final class TriumphReloadPluginFunctionalTest {
             }
             """);
 
-        final String bootOutput = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("bootRun", "--stacktrace").forwardOutput().build().getOutput();
+        final String bootOutput = ConsumerBuild.runner(projectDirectory,
+            "bootRun", "--stacktrace").forwardOutput().build().getOutput();
         assertTrue(bootOutput.contains("TESTKIT_BOOT_MAIN_INVOKED=example.Application"), bootOutput);
         assertTrue(bootOutput.contains("TESTKIT_BOOT_JAVA_VENDOR=JetBrains"), bootOutput);
         assertTrue(bootOutput.contains("TESTKIT_BOOT_JAVA_VERSION=21"), bootOutput);
@@ -329,8 +321,8 @@ final class TriumphReloadPluginFunctionalTest {
         assertTrue(Files.isDirectory(projectDirectory.resolve("build/resources/main")),
             "a resource that is added while the application runs needs an output directory on the class path");
 
-        final String jbr25 = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("bootRun", "-Ptriumph.reload.jbr-version=25", "--stacktrace")
+        final String jbr25 = ConsumerBuild.runner(projectDirectory,
+            "bootRun", "-Ptriumph.reload.jbr-version=25", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(jbr25.contains("TESTKIT_BOOT_MAIN_INVOKED=example.Application"), jbr25);
         assertTrue(jbr25.contains("TESTKIT_BOOT_JAVA_VENDOR=JetBrains"), jbr25);
@@ -339,16 +331,16 @@ final class TriumphReloadPluginFunctionalTest {
         assertTrue(jbr25.contains("TESTKIT_BOOT_AGENT_COUNT=1"), jbr25);
         assertTrue(jbr25.contains("[triumph] attached Spring reload engine"), jbr25);
 
-        final String disabled = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("bootRun", "-PdisableReload=true", "-Ptriumph.reload.jbr-version=99", "--stacktrace")
+        final String disabled = ConsumerBuild.runner(projectDirectory,
+            "bootRun", "-PdisableReload=true", "-Ptriumph.reload.jbr-version=99", "--stacktrace")
             .forwardOutput().build().getOutput();
         assertTrue(disabled.contains("TESTKIT_BOOT_MAIN_INVOKED=example.Application"), disabled);
         assertTrue(disabled.contains("TESTKIT_BOOT_ENHANCED_FLAG_COUNT=0"), disabled);
         assertTrue(disabled.contains("TESTKIT_BOOT_AGENT_COUNT=0"), disabled);
         assertFalse(disabled.contains("[triumph] attached Spring reload engine"), disabled);
 
-        final String guardFailure = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("bootRun", "-PstripReloadArguments=true", "--stacktrace")
+        final String guardFailure = ConsumerBuild.runner(projectDirectory,
+            "bootRun", "-PstripReloadArguments=true", "--stacktrace")
             .forwardOutput().buildAndFail().getOutput();
         assertTrue(guardFailure.contains("requires -XX:+AllowEnhancedClassRedefinition"), guardFailure);
         assertFalse(guardFailure.contains("TESTKIT_BOOT_MAIN_INVOKED"), guardFailure);
@@ -374,10 +366,10 @@ final class TriumphReloadPluginFunctionalTest {
             }
             """);
 
-        final String firstOutput = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--configuration-cache", "--stacktrace").build().getOutput();
-        final String secondOutput = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--configuration-cache", "--stacktrace").build().getOutput();
+        final String firstOutput = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "--configuration-cache", "--stacktrace").build().getOutput();
+        final String secondOutput = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "--configuration-cache", "--stacktrace").build().getOutput();
 
         assertTrue(firstOutput.contains("Configuration cache entry stored."));
         assertTrue(secondOutput.contains("Reusing configuration cache."));
@@ -392,8 +384,8 @@ final class TriumphReloadPluginFunctionalTest {
         throws IOException {
         writeSettingsRepositoryConsumer("mavenCentral()", enabled);
 
-        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("resolveTriumphRuntime", "triumphReloadInfo", "--stacktrace").build().getOutput();
+        final String output = ConsumerBuild.runner(projectDirectory,
+            "resolveTriumphRuntime", "triumphReloadInfo", "--stacktrace").build().getOutput();
 
         assertTrue(output.contains("triumph-reload-spring") || output.contains("triumph-reload-engine"), output);
         assertEquals(enabled, output.contains("Triumph Reload configuration"), output);
@@ -403,8 +395,8 @@ final class TriumphReloadPluginFunctionalTest {
     void missingRepositoriesReportTheRealResolutionFailure() throws IOException {
         writeSettingsRepositoryConsumer("", true);
 
-        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("resolveTriumphRuntime").buildAndFail().getOutput();
+        final String output = ConsumerBuild.runner(projectDirectory,
+            "resolveTriumphRuntime").buildAndFail().getOutput();
 
         assertTrue(output.contains("because no repositories are defined"), output);
         assertFalse(output.contains("Add `repositories"), output);
@@ -422,8 +414,8 @@ final class TriumphReloadPluginFunctionalTest {
             triumphReload.jbrVersion = JavaLanguageVersion.of(25)
             """, java.nio.file.StandardOpenOption.APPEND);
 
-        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--stacktrace").build().getOutput();
+        final String output = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "--stacktrace").build().getOutput();
 
         assertTrue(output.contains("bootRun JVM: not resolved: "), output);
         assertTrue(output.contains("enhanced class redefinition: unknown"), output);
@@ -472,7 +464,7 @@ final class TriumphReloadPluginFunctionalTest {
                     }
                 }
             }
-            """.formatted(property("springBootVersion"), realizeTasksEarly));
+            """.formatted(ConsumerBuild.frameworkVersion("springBootVersion"), realizeTasksEarly));
         final Path sourceDirectory = Files.createDirectories(projectDirectory.resolve("src/main/java/example"));
         Files.writeString(sourceDirectory.resolve("Application.java"), """
             package example;
@@ -483,15 +475,15 @@ final class TriumphReloadPluginFunctionalTest {
             }
             """);
 
-        final String pluginLauncher = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "--stacktrace").build().getOutput();
+        final String pluginLauncher = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "--stacktrace").build().getOutput();
         assertTrue(pluginLauncher.contains("bootRun JVM version: 21"), pluginLauncher);
 
-        final String stored = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "-PoverrideLauncher=true", "--configuration-cache", "--stacktrace")
+        final String stored = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "-PoverrideLauncher=true", "--configuration-cache", "--stacktrace")
             .build().getOutput();
-        final String reused = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("triumphReloadInfo", "-PoverrideLauncher=true", "--configuration-cache", "--stacktrace")
+        final String reused = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "-PoverrideLauncher=true", "--configuration-cache", "--stacktrace")
             .build().getOutput();
         assertTrue(reused.contains("Reusing configuration cache."), reused);
         for (final String output : List.of(stored, reused)) {
@@ -499,8 +491,8 @@ final class TriumphReloadPluginFunctionalTest {
             assertTrue(output.contains("enhanced class redefinition: true"), output);
         }
 
-        final String run = GradleRunner.create().withProjectDir(projectDirectory.toFile())
-            .withArguments("bootRun", "-PoverrideLauncher=true", "--stacktrace").build().getOutput();
+        final String run = ConsumerBuild.runner(projectDirectory,
+            "bootRun", "-PoverrideLauncher=true", "--stacktrace").build().getOutput();
         assertTrue(Path.of(reported(stored, "bootRun JVM: ")).startsWith(reported(run, "TESTKIT_BOOT_JAVA_HOME=")),
             "the info task must report the runtime that actually runs bootRun");
     }
@@ -589,17 +581,6 @@ final class TriumphReloadPluginFunctionalTest {
         System.out.printf("[triumph-test] maven-local pid=%d watcher=true behavior=before->after "
             + "tier=IN_PLACE applied=true source-restored=true process-cleanup=true%n", observation.pid());
 
-    }
-
-    private static String property(final String name) throws IOException {
-        final Path properties = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
-            .getParent().resolve("gradle.properties");
-        for (final String line : Files.readAllLines(properties)) {
-            if (line.startsWith(name + "=")) {
-                return line.substring(name.length() + 1).trim();
-            }
-        }
-        throw new IOException("gradle.properties does not declare " + name + ".");
     }
 
     private static void deleteTree(final Path root) throws IOException {
