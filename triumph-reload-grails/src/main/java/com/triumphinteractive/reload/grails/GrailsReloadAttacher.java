@@ -352,17 +352,18 @@ public final class GrailsReloadAttacher {
         return mappings;
     }
 
+    /** Returns every output of the application, including one that no build has created yet. */
     private static List<Path> outputDirectories(final Path groovyOutput, final Path resourceOutput) {
         final List<Path> directories = new ArrayList<>();
         directories.add(groovyOutput);
         final Path classes = groovyOutput.getParent() == null ? null : groovyOutput.getParent().getParent();
         if (classes != null) {
             final Path javaOutput = classes.resolve("java").resolve("main");
-            if (Files.isDirectory(javaOutput) && !javaOutput.equals(groovyOutput)) {
+            if (!javaOutput.equals(groovyOutput)) {
                 directories.add(javaOutput);
             }
         }
-        if (Files.isDirectory(resourceOutput) && !directories.contains(resourceOutput)) {
+        if (!directories.contains(resourceOutput)) {
             directories.add(resourceOutput);
         }
         return List.copyOf(directories);
@@ -381,14 +382,14 @@ public final class GrailsReloadAttacher {
         return prefix.isEmpty() ? Set.of() : Set.of(prefix);
     }
 
+    /** Returns every configured root. The watcher picks up a root that does not exist yet once it is created. */
     private static List<Path> sourceRoots() {
         final List<Path> roots = Arrays.stream(requiredProperty(SOURCE_ROOTS).split(";"))
             .map(Path::of)
             .map(Path::toAbsolutePath)
             .map(Path::normalize)
-            .filter(Files::isDirectory)
             .toList();
-        if (roots.isEmpty()) {
+        if (roots.stream().noneMatch(Files::isDirectory)) {
             throw new IllegalStateException("Triumph Reload source roots are missing or not directories");
         }
         return roots;

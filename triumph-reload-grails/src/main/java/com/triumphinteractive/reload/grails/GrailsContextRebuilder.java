@@ -63,7 +63,6 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
     private final AtomicBoolean lifecycleThreadStarted = new AtomicBoolean();
     private final String applicationClassName;
     private final List<Path> outputDirectories;
-    private final List<URL> applicationUrls;
     private final ClassLoader baseClassLoader;
     private final ClassLoader initialClassLoader;
     private final Set<String> applicationPackagePrefixes;
@@ -140,9 +139,7 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
         this.initialClassLoader = Objects.requireNonNull(context.get(), "active context").getClassLoader();
         this.applicationClassName = Objects.requireNonNull(applicationClassName, "applicationClassName");
         this.outputDirectories = List.copyOf(Objects.requireNonNull(outputDirectories, "outputDirectories"));
-        this.applicationUrls = this.outputDirectories.stream()
-            .map(GrailsContextRebuilder::toUrl)
-            .toList();
+
         this.baseClassLoader = Objects.requireNonNull(baseClassLoader, "baseClassLoader");
         this.applicationPackagePrefixes = Set.copyOf(
             Objects.requireNonNull(applicationPackagePrefixes, "applicationPackagePrefixes"));
@@ -216,12 +213,15 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
             if (portHolder != null) {
                 servingPort = portHolder.backendPort();
             }
+            // An output can appear after the start, for example when the first resource is added.
+            final List<Path> existingOutputs = existingOutputs();
             replacementLoader = GrailsReloadClassLoader.forReplacement(
-                applicationUrls, baseClassLoader, applicationPackagePrefixes);
+                existingOutputs.stream().map(GrailsContextRebuilder::toUrl).toList(),
+                baseClassLoader, applicationPackagePrefixes, outputDirectories);
             final GrailsReloadClassLoader activeLoader = replacementLoader;
             startingApplication = true;
             final PreparedApplication prepared = applicationPreparer.prepare(
-                applicationClassName, activeLoader, outputDirectories, sources);
+                applicationClassName, activeLoader, existingOutputs, sources);
             startingApplication = false;
             final boolean exclusiveUrlMappingsHandoff = requiresExclusiveUrlMappingsHandoff(sources);
             final boolean exclusiveBootstrapHandoff = requiresExclusiveBootstrapHandoff(sources);
@@ -397,7 +397,7 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
         ConfigurableApplicationContext restored = null;
         try {
             final PreparedApplication rollback = applicationPreparer.prepare(
-                applicationClassName, previousApplicationLoader, outputDirectories, List.of());
+                applicationClassName, previousApplicationLoader, existingOutputs(), List.of());
             final String[] restoreArguments = portHolder != null && recoverPort != null
                 ? withInternalBind(arguments, 0) : arguments.clone();
             restored = start(rollback, previousApplicationLoader, restoreArguments);
@@ -612,6 +612,10 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
             }
         }
         return false;
+    }
+
+    private List<Path> existingOutputs() {
+        return outputDirectories.stream().filter(Files::isDirectory).toList();
     }
 
     private static URL toUrl(final Path path) {

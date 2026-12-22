@@ -5,10 +5,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.function.Consumer;
 
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.NestedExceptionUtils;
 import com.triumphinteractive.reload.browser.BrowserEndpoint;
 import com.triumphinteractive.reload.core.FatalErrors;
 
@@ -16,7 +18,9 @@ import com.triumphinteractive.reload.core.FatalErrors;
  * Replaces a Spring application context rather than attempting an unsupported second refresh.
  *
  * <p>This rebuilder deliberately closes the old context, creates a new one through the supplied
- * factory, and refreshes that replacement exactly once.</p>
+ * factory, and refreshes that replacement exactly once. An attached Spring Boot application is started
+ * again through its own {@code SpringApplication} instead, so nothing that Spring Boot does at startup
+ * is missing after a rebuild.</p>
  *
  * <p>When explicitly enabled, a {@code cachedDefinitionSnapshotHit} result means a matching cached definition
  * snapshot was found using {@link ComponentSetHasher}. It is observational: the hit does not alter how the
@@ -94,6 +98,8 @@ public final class ContextRebuilder {
         final long startedAt = System.nanoTime();
         boolean cachedDefinitionSnapshotHit = false;
         boolean startingApplication = false;
+        Throwable startCleanupFailure = null;
+        final AtomicBoolean closingCurrent = new AtomicBoolean();
         ConfigurableApplicationContext candidate = null;
         try {
             if (request == null) {
@@ -106,17 +112,34 @@ public final class ContextRebuilder {
                         request.outputDirectories(), request.resourceDirectories(), request.dependencyInputs());
                 cachedDefinitionSnapshotHit = definitionCache.get(componentSetHash).isPresent();
             }
-            startingApplication = true;
-            candidate = Objects.requireNonNull(
-                    request.contextFactory().get(), "contextFactory returned null");
-            startingApplication = false;
-            if (request.lazyInitialization()) {
-                candidate.addBeanFactoryPostProcessor(new LazyInitializationPostProcessor());
+            // A context without a class loader of its own answers with the one of the thread that asks. That must
+            // not be a thread of the replacement.
+            final ClassLoader currentClassLoader = request.currentClassLoader() == null
+                    ? request.currentContext().getClassLoader() : request.currentClassLoader();
+            if (request.contextFactory() instanceof SpringApplicationRestart restart) {
+                final SpringApplicationRestart.Attempt attempt = restart.start(prepared -> {
+                    addLazyInitialization(request, prepared);
+                    closingCurrent.set(true);
+                    closeWithContextClassLoader(request.currentContext(), currentClassLoader);
+                    closingCurrent.set(false);
+                });
+                candidate = attempt.context();
+                if (attempt.failure() != null) {
+                    startCleanupFailure = attempt.cleanupFailure();
+                    startingApplication = !closingCurrent.get();
+                    throw attempt.failure();
+                }
+            } else {
+                startingApplication = true;
+                candidate = Objects.requireNonNull(
+                        request.contextFactory().get(), "contextFactory returned null");
+                startingApplication = false;
+                addLazyInitialization(request, candidate);
+                closeWithContextClassLoader(request.currentContext(), currentClassLoader);
+                startingApplication = true;
+                refreshWithContextClassLoader(candidate);
+                startingApplication = false;
             }
-            request.currentContext().close();
-            startingApplication = true;
-            refreshWithContextClassLoader(candidate);
-            startingApplication = false;
             if (measureSnapshotCache) {
                 definitionCache.put(new BeanDefinitionSnapshot(
                         componentSetHash, List.of(candidate.getBeanDefinitionNames()), Instant.now()));
@@ -126,7 +149,8 @@ public final class ContextRebuilder {
                     elapsedSince(startedAt), candidate.getBeanDefinitionCount(),
                     cachedDefinitionSnapshotHit, measureSnapshotCache));
         } catch (final Throwable failure) {
-            final Throwable cleanupFailure = closeUnusedReloadClassLoader(candidate, closeQuietly(candidate, null));
+            final Throwable cleanupFailure = closeUnusedReloadClassLoader(
+                    candidate, closeQuietly(candidate, startCleanupFailure));
             final Throwable primary = FatalErrors.unwrap(failure);
             // Endless recursion in a new bean is a mistake in the edit, not a failing JVM.
             if (!startingApplication || cleanupFailure != null || !FatalErrors.isOnlyStackOverflow(failure)) {
@@ -135,7 +159,9 @@ public final class ContextRebuilder {
             final RebuildResult result = RebuildResult.failure(
                 elapsedSince(startedAt), cachedDefinitionSnapshotHit,
                 describe(failure), measureSnapshotCache);
+            // A context stays active until it is closed completely, but it is of no use from the first step on.
             return !request.currentContext().isActive()
+                    || failure instanceof RestartCancelledException && closingCurrent.get()
                     ? ReplacementAttempt.recoveryRequired(
                             result, primary instanceof StackOverflowError overflow ? overflow : null)
                     : ReplacementAttempt.completed(result);
@@ -151,12 +177,19 @@ public final class ContextRebuilder {
         }
         ConfigurableApplicationContext recovery = null;
         try {
-            recovery = Objects.requireNonNull(
-                    request.recoveryContextFactory().get(), "recoveryContextFactory returned null");
-            if (request.lazyInitialization()) {
-                recovery.addBeanFactoryPostProcessor(new LazyInitializationPostProcessor());
+            if (request.recoveryContextFactory() instanceof SpringApplicationRestart restart) {
+                final SpringApplicationRestart.Attempt attempt = restart.start(
+                        prepared -> addLazyInitialization(request, prepared));
+                recovery = attempt.context();
+                if (attempt.failure() != null) {
+                    throw FatalErrors.combine(FatalErrors.unwrap(attempt.failure()), attempt.cleanupFailure());
+                }
+            } else {
+                recovery = Objects.requireNonNull(
+                        request.recoveryContextFactory().get(), "recoveryContextFactory returned null");
+                addLazyInitialization(request, recovery);
+                refreshWithContextClassLoader(recovery);
             }
-            refreshWithContextClassLoader(recovery);
             request.contextPublisher().accept(recovery);
             return RebuildResult.success(
                     elapsedSince(startedAt), recovery.getBeanDefinitionCount(), false, false);
@@ -233,6 +266,27 @@ public final class ContextRebuilder {
         }
     }
 
+    private static void addLazyInitialization(
+            final RebuildRequest request, final ConfigurableApplicationContext context) {
+        if (request.lazyInitialization()) {
+            context.addBeanFactoryPostProcessor(new LazyInitializationPostProcessor());
+        }
+    }
+
+    private static void closeWithContextClassLoader(
+            final ConfigurableApplicationContext context, final ClassLoader classLoader) {
+        final Thread thread = Thread.currentThread();
+        final ClassLoader previousClassLoader = thread.getContextClassLoader();
+        thread.setContextClassLoader(classLoader);
+        try {
+            context.close();
+            // The context announces its end to them too, but an application can handle its events asynchronously.
+            RestartState.closeOthersOf(context);
+        } finally {
+            thread.setContextClassLoader(previousClassLoader);
+        }
+    }
+
     private static void refreshWithContextClassLoader(final ConfigurableApplicationContext context) {
         final Thread thread = Thread.currentThread();
         final ClassLoader previousClassLoader = thread.getContextClassLoader();
@@ -255,7 +309,15 @@ public final class ContextRebuilder {
         return Duration.ofNanos(elapsed < 0L ? 0L : elapsed);
     }
 
+    /** Names the failure and its root cause, because Spring only names the bean that could not be created. */
     private static String describe(final Throwable failure) {
+        final Throwable root = NestedExceptionUtils.getMostSpecificCause(failure);
+        final String description = describeOne(failure);
+        return root == failure || description.contains(describeOne(root))
+                ? description : description + "; caused by " + describeOne(root);
+    }
+
+    private static String describeOne(final Throwable failure) {
         final String message = failure.getMessage();
         return failure.getClass().getSimpleName() + (message == null || message.isBlank() ? "" : ": " + message);
     }
@@ -269,8 +331,10 @@ public final class ContextRebuilder {
      * @param outputDirectories application output directories inspected for the metadata cache key
      * @param resourceDirectories application resource output directories inspected in precedence order
      * @param dependencyInputs dependency files inspected in runtime classpath order
-     * @param lazyInitialization whether to defer non-infrastructure singleton creation
+     * @param lazyInitialization whether to defer singletons whose definition does not ask for either mode
      * @param contextPublisher publishes the replacement only after refresh succeeds
+     * @param currentClassLoader class loader of the classes in the current context, which its beans see as the
+     *     thread context class loader while they are destroyed, or {@code null} to ask the context itself
      */
     public record RebuildRequest(
             ConfigurableApplicationContext currentContext,
@@ -280,7 +344,22 @@ public final class ContextRebuilder {
             List<java.nio.file.Path> resourceDirectories,
             List<java.nio.file.Path> dependencyInputs,
             boolean lazyInitialization,
-            Consumer<ConfigurableApplicationContext> contextPublisher) {
+            Consumer<ConfigurableApplicationContext> contextPublisher,
+            ClassLoader currentClassLoader) {
+        /** Creates a request whose current context knows its class loader. */
+        public RebuildRequest(
+                final ConfigurableApplicationContext currentContext,
+                final Supplier<ConfigurableApplicationContext> contextFactory,
+                final Supplier<ConfigurableApplicationContext> recoveryContextFactory,
+                final List<java.nio.file.Path> outputDirectories,
+                final List<java.nio.file.Path> resourceDirectories,
+                final List<java.nio.file.Path> dependencyInputs,
+                final boolean lazyInitialization,
+                final Consumer<ConfigurableApplicationContext> contextPublisher) {
+            this(currentContext, contextFactory, recoveryContextFactory, outputDirectories, resourceDirectories,
+                    dependencyInputs, lazyInitialization, contextPublisher, null);
+        }
+
         /** Creates a request for callers that manage the successful replacement separately. */
         public RebuildRequest(
                 final ConfigurableApplicationContext currentContext,

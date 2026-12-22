@@ -32,11 +32,14 @@ import org.springframework.context.support.ResourceBundleMessageSource;
 import org.springframework.context.support.StaticMessageSource;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
 import com.triumphinteractive.reload.engine.EngineConfig;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.ReloadEngine;
 import com.triumphinteractive.reload.engine.RebuildOutcome;
 import com.triumphinteractive.reload.core.ReloadListener;
 
 final class SpringResourceEvictionHandlerTest {
+    private static final String REFUSED = "refused.properties";
+
     @Test
     void rejectsResolverPutFromBeforePublication(@TempDir final Path directory) throws Exception {
         assertResourceChainRace(directory, false, false);
@@ -433,6 +436,121 @@ final class SpringResourceEvictionHandlerTest {
             assertTrue(outcome.success(), outcome::detail);
             assertArrayEquals(changed, Files.readAllBytes(output));
         }
+    }
+
+    @Test
+    void reportsThePublishedBytesOfASourceThatIsDeletedDuringTheEviction(@TempDir final Path directory)
+        throws IOException {
+        final Path root = Files.createDirectories(directory.resolve("source"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        final Path source = root.resolve("messages.properties");
+        final Path removed = root.resolve("messages_fr.properties");
+        Files.writeString(output.resolve("messages_fr.properties"), "greeting=Bonjour");
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean("messageSource", ReloadableResourceBundleMessageSource.class,
+                () -> new ReloadableResourceBundleMessageSource() {
+                    @Override
+                    public void clearCache() {
+                        super.clearCache();
+                        try {
+                            Files.deleteIfExists(source);
+                        } catch (final IOException failure) {
+                            throw new java.io.UncheckedIOException(failure);
+                        }
+                    }
+                });
+            context.refresh();
+            Files.writeString(source, "greeting=Hi");
+            final AtomicReference<PublishedContent> published = new AtomicReference<>();
+            final EvictionOutcome outcome = new SpringResourceEvictionHandler(
+                () -> context, List.of(root), output).evict(List.of(source, removed), published::set);
+
+            assertTrue(outcome.success(), outcome::detail);
+            assertFalse(Files.exists(source));
+            assertEquals("Hi", Files.readString(output.resolve("messages.properties")).substring(9));
+            assertEquals(PublishedContent.builder().written(source, "greeting=Hi".getBytes(StandardCharsets.UTF_8))
+                .deleted(removed).build(), published.get());
+        }
+    }
+
+    @Test
+    void aBatchWithAnUnmappedResourceIsRejectedBeforeAnythingIsPublished(@TempDir final Path directory)
+        throws IOException {
+        final Path root = Files.createDirectories(directory.resolve("source"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        final Path source = Files.writeString(root.resolve("messages.properties"), "greeting=Hi");
+        final Path unmapped = Files.writeString(directory.resolve("unmapped.properties"), "greeting=unmapped");
+        final EvictionOutcome outcome = new SpringResourceEvictionHandler(
+            SpringResourceEvictionHandlerTest::messageSourceContext, rollbackFailingPublisher(root, output))
+            .evict(List.of(source, unmapped));
+        assertFalse(outcome.success());
+        assertFalse(outcome.terminal(), "there was nothing to roll back");
+        assertTrue(outcome.detail().contains("No runtime resource output mapping exists"), outcome::detail);
+        assertFalse(Files.exists(output.resolve("messages.properties")));
+    }
+
+    /** Another handle locks the outside file, so on Windows an attempt to read it would fail differently. */
+    @Test
+    void neverReadsAResourceBehindALink(@TempDir final Path directory) throws Exception {
+        final Path root = Files.createDirectories(directory.resolve("source"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        final Path outside = Files.createDirectories(directory.resolve("outside"));
+        final Path secret = Files.writeString(outside.resolve("messages.properties"), "greeting=secret");
+        Files.writeString(outside.resolve("application.properties"), "logging.level.secret=DEBUG");
+        final Path linked = root.resolve("linked");
+        final Path linkedOutput = output.resolve("published");
+        link(linked, outside);
+        link(linkedOutput, outside);
+        final Path source = linked.resolve("messages.properties");
+        final SpringResourceOutputPublisher publisher = new SpringResourceOutputPublisher(List.of(root), output);
+        try (AnnotationConfigApplicationContext context = messageSourceContext();
+             var channel = java.nio.channels.FileChannel.open(secret, java.nio.file.StandardOpenOption.WRITE);
+             var lock = channel.lock()) {
+            assertTrue(lock.isValid());
+            for (final Path path : List.of(source, linkedOutput.resolve("messages.properties"))) {
+                final IOException refused = assertThrows(IOException.class, () -> publisher.newInputs().read(path));
+                assertTrue(refused.getMessage().startsWith("Symbolic links are not allowed"), refused::getMessage);
+            }
+            final IOException unmapped = assertThrows(IOException.class, () -> publisher.newInputs().read(secret));
+            assertTrue(unmapped.getMessage().startsWith("No runtime resource output mapping"), unmapped::getMessage);
+            final Path folder = Files.createDirectories(root.resolve("folder.properties"));
+            final IOException irregular = assertThrows(IOException.class, () -> publisher.newInputs().read(folder));
+            assertTrue(irregular.getMessage().startsWith("Resource is not a regular file"), irregular::getMessage);
+
+            final SpringResourceEvictionHandler handler = new SpringResourceEvictionHandler(() -> context, publisher);
+            assertEquals(List.of(), handler.resourcesThatDoNotRequireContextRebuild(
+                List.of(linked.resolve("application.properties"))));
+            final EvictionOutcome outcome = handler.evict(List.of(source));
+            assertFalse(outcome.success());
+            assertTrue(outcome.detail().startsWith("Symbolic links are not allowed"), outcome::detail);
+
+            // A directory that turns into a link after the snapshot is not read again either.
+            final Path nested = Files.createDirectories(root.resolve("nested")).resolve("messages.properties");
+            Files.writeString(nested, "greeting=mine");
+            final SpringResourceOutputPublisher.InputSnapshot inputs = publisher.newInputs();
+            inputs.read(nested);
+            Files.delete(nested);
+            Files.delete(nested.getParent());
+            link(nested.getParent(), outside);
+            final IOException replaced = assertThrows(IOException.class, inputs::verifyUnchanged);
+            assertTrue(replaced.getMessage().startsWith("Symbolic links are not allowed"), replaced::getMessage);
+        } finally {
+            for (final Path link : List.of(linked, linkedOutput, root.resolve("nested"))) {
+                Files.deleteIfExists(link);
+            }
+        }
+    }
+
+    /** Creates a junction on Windows, which needs no privilege, and a symbolic link elsewhere. */
+    private static void link(final Path link, final Path target) throws Exception {
+        if (!System.getProperty("os.name").startsWith("Windows")) {
+            Files.createSymbolicLink(link, target);
+            return;
+        }
+        final Process process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", link.toString(), target.toString())
+            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        assertTrue(process.waitFor(20, TimeUnit.SECONDS), "mklink did not finish");
+        assertEquals(0, process.exitValue(), "mklink failed");
     }
 
     @Test
@@ -1394,16 +1512,15 @@ final class SpringResourceEvictionHandlerTest {
         }
         Files.writeString(output, "message=old");
         Files.writeString(secondOutput, "label=old");
-        final Path unmapped = directory.resolve("unmapped.properties");
-        Files.writeString(unmapped, "message=unmapped");
+        final Path refused = Files.writeString(sourceRoot.resolve(REFUSED), "message=refused");
         final SpringResourceOutputPublisher publisher = uncheckedRollbackFailingPublisher(sourceRoot, outputDirectory);
-        final List<Path> resources = List.of(source, secondSource, unmapped);
+        final List<Path> resources = List.of(source, secondSource, refused);
 
         final EvictionOutcome outcome = new SpringResourceEvictionHandler(
             SpringResourceEvictionHandlerTest::messageSourceContext, publisher).evict(resources);
 
         assertUncheckedRollbackTerminal(sourceRoot, outputDirectory, outcome, resources);
-        assertTrue(outcome.detail().contains("No runtime resource output mapping exists"), outcome::detail);
+        assertTrue(outcome.detail().contains("injected publication failure"), outcome::detail);
         assertTrue(outcome.detail().contains("additional rollback failure"), outcome::detail);
     }
 
@@ -1457,19 +1574,18 @@ final class SpringResourceEvictionHandlerTest {
             Files.writeString(source, "message=new");
         }
         Files.writeString(output, "message=old");
-        final Path unmapped = directory.resolve("unmapped.properties");
-        Files.writeString(unmapped, "message=unmapped");
+        final Path refused = Files.writeString(sourceRoot.resolve(REFUSED), "message=refused");
         final SpringResourceOutputPublisher publisher = rollbackFailingPublisher(sourceRoot, outputDirectory);
 
         final SpringResourceEvictionHandler handler = new SpringResourceEvictionHandler(
             SpringResourceEvictionHandlerTest::messageSourceContext, publisher);
-        final List<Path> resources = List.of(source, unmapped);
+        final List<Path> resources = List.of(source, refused);
         final EvictionOutcome outcome = handler.evict(resources);
 
         assertFalse(outcome.success());
         assertTrue(outcome.terminal(), outcome::detail);
         assertTrue(outcome.detail().contains("injected rollback failure"), outcome::detail);
-        assertTrue(outcome.detail().contains("No runtime resource output mapping exists"), outcome::detail);
+        assertTrue(outcome.detail().contains("injected publication failure"), outcome::detail);
         assertEngineBecomesUnrecoverable(sourceRoot, outputDirectory, outcome, resources);
     }
 
@@ -1526,7 +1642,8 @@ final class SpringResourceEvictionHandlerTest {
         final Path outputDirectory
     ) {
         return new SpringResourceOutputPublisher(
-            List.of(sourceRoot), outputDirectory, target -> { throw new IOException("injected rollback failure"); });
+            List.of(sourceRoot), outputDirectory, target -> { throw new IOException("injected rollback failure"); },
+            SpringResourceEvictionHandlerTest::refuse);
     }
 
     private static SpringResourceOutputPublisher uncheckedRollbackFailingPublisher(
@@ -1535,7 +1652,14 @@ final class SpringResourceEvictionHandlerTest {
     ) {
         return new SpringResourceOutputPublisher(List.of(sourceRoot), outputDirectory, target -> {
             throw new SecurityException("injected unchecked rollback failure");
-        });
+        }, SpringResourceEvictionHandlerTest::refuse);
+    }
+
+    /** Fails after the resources before this one were already published. */
+    private static void refuse(final Path source, final Path target) throws IOException {
+        if (source.endsWith(REFUSED)) {
+            throw new IOException("injected publication failure");
+        }
     }
 
     private static void assertPartialClearRollback(final Path directory, final boolean deletion) throws Exception {

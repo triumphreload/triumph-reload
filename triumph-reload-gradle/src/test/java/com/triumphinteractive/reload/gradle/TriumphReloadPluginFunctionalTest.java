@@ -326,6 +326,8 @@ final class TriumphReloadPluginFunctionalTest {
         assertTrue(bootOutput.contains("TESTKIT_BOOT_AGENT_COUNT=1"), bootOutput);
         assertTrue(bootOutput.contains("[triumph] attached Spring reload engine"), bootOutput);
         assertFalse(bootOutput.contains("-XX:HotswapAgent"), bootOutput);
+        assertTrue(Files.isDirectory(projectDirectory.resolve("build/resources/main")),
+            "a resource that is added while the application runs needs an output directory on the class path");
 
         final String jbr25 = GradleRunner.create().withProjectDir(projectDirectory.toFile())
             .withArguments("bootRun", "-Ptriumph.reload.jbr-version=25", "--stacktrace")

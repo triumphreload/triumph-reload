@@ -13,10 +13,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
+import com.triumphinteractive.reload.engine.PublishedContent;
 
 class GrailsResourceEvictionHandlerTest {
     @Test
@@ -429,6 +431,28 @@ class GrailsResourceEvictionHandlerTest {
                 rollbacks.incrementAndGet();
             }
         };
+    }
+
+    @Test
+    void reportsTheBytesThatWerePublishedWhenTheSourceDisappearsMeanwhile(
+        @TempDir final Path directory
+    ) throws IOException {
+        final Path root = Files.createDirectories(directory.resolve("grails-app/conf"));
+        final Path output = directory.resolve("output");
+        final Path source = Files.writeString(root.resolve("page.txt"), "short-lived");
+        final ResourceOutputPublisher publisher = new ResourceOutputPublisher(
+            List.of(new ResourceOutputPublisher.Mapping(root, output)));
+        final AtomicReference<PublishedContent> published = new AtomicReference<>();
+        final EvictionOutcome outcome = new GrailsResourceEvictionHandler(runtime(() -> GrailsOperationResult.completed(0)), paths -> {
+            final ResourcePublisher.PublishedResources publication = publisher.publish(paths);
+            Files.delete(source);
+            return publication;
+        }).evict(List.of(source), published::set);
+
+        assertTrue(outcome.success(), outcome::detail);
+        assertEquals("short-lived", Files.readString(output.resolve("page.txt")));
+        assertEquals(PublishedContent.builder().written(source,
+            "short-lived".getBytes(java.nio.charset.StandardCharsets.UTF_8)).build(), published.get());
     }
 
     private static GrailsResourceEvictionHandler handler(final GrailsRuntime runtime) {

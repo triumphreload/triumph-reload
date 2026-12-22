@@ -46,13 +46,22 @@ import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.triumphinteractive.reload.core.FatalErrors;
 
 /**
  * Persistent full-tiering Groovy compiler worker for staged Groovy compiles on the launch
  * classpath and proven Triumph replacement classloaders. In {@code auto} mode, activates only
  * when every AST transform, annotation processor, extension module, and Grails factory on the
  * target loader is certified by {@link GormTransformCertificate}.
+ *
+ * <p>In {@code auto} mode the worker is only an accelerator. When it cannot start, does not answer in time or
+ * sends an invalid response, it is switched off for the rest of the session and Groovy compiles in the
+ * application process. The {@code enabled} and {@code verify} modes never compile in process instead: when the
+ * worker cannot compile a save that consists of Groovy sources, the reload is rejected with the cause. A save
+ * that also contains other sources is not for the worker, because only the application process compiles Java
+ * and Groovy together.</p>
  */
 final class StagedGroovyWorker implements AutoCloseable {
     private static final int MAGIC = 0x54525731;
@@ -81,12 +90,22 @@ final class StagedGroovyWorker implements AutoCloseable {
                 return size() > MAX_LAUNCH_AUDIT_CACHE_ENTRIES;
             }
         };
+    static final String TIMEOUT_PROPERTY = "triumph.reload.groovyWorker.timeoutSeconds";
+    static final String MAX_HEAP_PROPERTY = "triumph.reload.groovyWorker.maxHeap";
+    private static final int MAX_TIMEOUT_SECONDS = 3600;
+    private static final long MIN_HEAP_BYTES = 64L * 1024 * 1024;
+    private static final Pattern HEAP_SIZE = Pattern.compile("([1-9][0-9]{0,11})([kmg])", Pattern.CASE_INSENSITIVE);
+
     private final String mode;
     private final Predicate<ClassLoader> autoCertificate;
+    private final Settings settings;
+    private final ProcessStarter processes;
     private final Object lifecycle = new Object();
     private volatile boolean closed;
     private volatile boolean disabled;
     private Connection connection;
+    /** The attempt that is under way, or null. Guarded by {@code lifecycle}. */
+    private Attempt current;
 
     private static final List<String> DYNAMIC_PROPERTIES = List.of(
         "grails.env",
@@ -174,6 +193,18 @@ final class StagedGroovyWorker implements AutoCloseable {
 
     private record Connection(Process process, DataInputStream responses, DataOutputStream requests, Path root,
                               Path arguments, Map<String, String> properties) { }
+
+    /**
+     * One remote compilation, from the start of the process to its answer. All fields are guarded by
+     * {@code lifecycle}, except the call, which is set before the attempt is shared.
+     */
+    private static final class Attempt {
+        private FutureTask<CompilationResult> call;
+        private Connection connection;
+        private boolean launching;
+        /** Nobody waits any more. A process that starts later must not live on. */
+        private boolean abandoned;
+    }
 
     record ClasspathEntry(Path original, Path baseUrlPath, Path real) {
         ClasspathEntry(final Path baseUrlPath, final Path real) {
@@ -271,8 +302,119 @@ final class StagedGroovyWorker implements AutoCloseable {
     }
 
     StagedGroovyWorker(final String mode, final Predicate<ClassLoader> autoCertificate) {
+        this(mode, autoCertificate, null, StagedGroovyWorker::startProcess);
+    }
+
+    /**
+     * Creates a worker with explicit limits and process creation.
+     *
+     * @param settings limits of the worker, or null to read the system properties
+     */
+    StagedGroovyWorker(
+        final String mode,
+        final Predicate<ClassLoader> autoCertificate,
+        final Settings settings,
+        final ProcessStarter processes
+    ) {
         this.mode = normalizeMode(mode);
         this.autoCertificate = autoCertificate;
+        this.processes = processes;
+        if (settings != null) {
+            this.settings = settings;
+        } else {
+            // A setting of a worker that never runs must not stop the engine.
+            this.settings = isActiveMode(this.mode) ? Settings.fromSystemProperties() : Settings.DEFAULTS;
+        }
+    }
+
+    /**
+     * Limits of the worker process.
+     *
+     * @param timeout longest time one compilation may take, including the start of the worker process
+     * @param maxHeap value of the {@code -Xmx} option, for example {@code 768m}
+     */
+    record Settings(Duration timeout, String maxHeap) {
+        static final Settings DEFAULTS = new Settings(Duration.ofSeconds(45), "768m");
+
+        static Settings fromSystemProperties() {
+            final String timeout = System.getProperty(TIMEOUT_PROPERTY);
+            final String heap = System.getProperty(MAX_HEAP_PROPERTY);
+            return new Settings(
+                timeout == null ? DEFAULTS.timeout() : parseTimeout(timeout),
+                heap == null ? DEFAULTS.maxHeap() : parseHeap(heap));
+        }
+
+        private static Duration parseTimeout(final String value) {
+            try {
+                final int seconds = Integer.parseInt(value.trim());
+                if (seconds >= 1 && seconds <= MAX_TIMEOUT_SECONDS) {
+                    return Duration.ofSeconds(seconds);
+                }
+            } catch (final NumberFormatException invalid) {
+                // Reported below together with a number outside the range.
+            }
+            throw new IllegalArgumentException(TIMEOUT_PROPERTY + " must be a whole number of seconds from 1 to "
+                + MAX_TIMEOUT_SECONDS + ", but was '" + value + "'");
+        }
+
+        private static String parseHeap(final String value) {
+            final Matcher size = HEAP_SIZE.matcher(value.trim());
+            if (size.matches()) {
+                final int shift = switch (size.group(2).toLowerCase(Locale.ROOT)) {
+                    case "k" -> 10;
+                    case "m" -> 20;
+                    default -> 30;
+                };
+                final long amount = Long.parseLong(size.group(1));
+                if (amount <= Long.MAX_VALUE >> shift && amount << shift >= MIN_HEAP_BYTES) {
+                    return value.trim();
+                }
+            }
+            throw new IllegalArgumentException(MAX_HEAP_PROPERTY + " must be a size of at least 64m such as 768m or "
+                + "2g, but was '" + value + "'");
+        }
+    }
+
+    /** Starts the worker process. */
+    @FunctionalInterface
+    interface ProcessStarter {
+        Process start(List<String> command) throws IOException;
+    }
+
+    private static Process startProcess(final List<String> command) throws IOException {
+        return new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+    }
+
+    /** The worker answered with something other than a valid response, so it must not be used again. */
+    private static final class ProtocolException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private ProtocolException(final String message) {
+            super(message);
+        }
+    }
+
+    /** A failed remote compilation. The message always names the cause. */
+    private static final class WorkerFailure extends IOException {
+        private static final long serialVersionUID = 1L;
+        private final boolean disconnected;
+        private final boolean processEnded;
+
+        private WorkerFailure(
+            final String message,
+            final Throwable cause,
+            final boolean disconnected,
+            final boolean processEnded
+        ) {
+            super(message, cause);
+            this.disconnected = disconnected;
+            this.processEnded = processEnded;
+        }
+    }
+
+    /** Returns the longest time one remote compilation may take, including the end of a failed worker. */
+    Duration longestCompilation() {
+        return settings.timeout().plusSeconds(5);
     }
 
     static String resolveConfiguredMode() {
@@ -318,12 +460,31 @@ final class StagedGroovyWorker implements AutoCloseable {
         }
         if (staticCompilerPropertiesDiverged()) {
             retire();
+        }
+        if (!isActiveMode(mode) || !applicable(sources, published, output)) {
             return local.compile(sources, output, published, loader);
         }
-        if (disabled || !eligibleForThis(sources, published, output, loader)) {
+        final boolean auto = "auto".equals(mode);
+        final String obstacle = obstacle(published, loader);
+        if (obstacle != null) {
+            if (auto) {
+                return local.compile(sources, output, published, loader);
+            }
+            throw new IOException("Groovy worker failed: " + obstacle + ". The '" + mode
+                + "' mode never compiles Groovy in the application process instead.");
+        }
+        try {
+            return compileRemoteInternal(local, sources, output, published, loader, purpose, auto);
+        } catch (final IOException failure) {
+            // A worker that is still running could write into the same output as a local compilation. A failure
+            // that did not switch the worker off, such as a missing class output, would break that one too.
+            if (!auto || closed || Thread.currentThread().isInterrupted()
+                || !disabled && !staticCompilerPropertiesDiverged()
+                || failure instanceof WorkerFailure worker && !worker.processEnded) {
+                throw failure;
+            }
             return local.compile(sources, output, published, loader);
         }
-        return compileRemoteInternal(local, sources, output, published, loader, purpose, "auto".equals(mode));
     }
 
     CompilationResult compileRemote(final IncrementalCompiler local, final List<Path> sources, final Path output,
@@ -340,8 +501,12 @@ final class StagedGroovyWorker implements AutoCloseable {
             retire();
             throw new IOException("Groovy static-initialized compiler property changed for " + purpose);
         }
-        if (closed || disabled || !eligibleForThis(sources, published, output, loader)) {
+        if (closed || !isActiveMode(mode) || !applicable(sources, published, output)) {
             throw new IOException("Groovy worker unavailable for " + purpose);
+        }
+        final String obstacle = obstacle(published, loader);
+        if (obstacle != null) {
+            throw new IOException("Groovy worker unavailable for " + purpose + ": " + obstacle);
         }
         final List<Path> normalized = sources.stream().map(path -> path.toAbsolutePath().normalize()).toList();
         synchronized (this) {
@@ -349,50 +514,140 @@ final class StagedGroovyWorker implements AutoCloseable {
                 throw new IOException("Groovy worker unavailable for " + purpose);
             }
             final boolean hadConnection = handle() != null;
+            // One limit for everything, also for the second process.
+            final long deadline = System.nanoTime() + settings.timeout().toNanos();
             try {
-                return executeRemoteLocked(local, normalized, output, published, loader, purpose);
-            } catch (final IOException firstFailure) {
-                if (!allowRespawnRetry || !hadConnection || closed || disabled
-                    || Thread.currentThread().isInterrupted()) {
+                return executeRemoteLocked(local, normalized, output, published, loader, purpose, deadline);
+            } catch (final WorkerFailure firstFailure) {
+                if (closed || disabled || Thread.currentThread().isInterrupted()) {
+                    throw firstFailure;
+                }
+                // Only a worker that ran before and then went away is worth another process.
+                if (!hadConnection || !firstFailure.disconnected || !firstFailure.processEnded) {
+                    disableAfterFailure(purpose, firstFailure);
+                    throw firstFailure;
+                }
+                if (!allowRespawnRetry) {
                     throw firstFailure;
                 }
                 LOGGER.log(System.Logger.Level.WARNING,
                     "Groovy worker disconnected during " + purpose + "; respawning fresh worker once.", firstFailure);
-                return executeRemoteLocked(local, normalized, output, published, loader, purpose);
+                try {
+                    return executeRemoteLocked(local, normalized, output, published, loader, purpose, deadline);
+                } catch (final WorkerFailure secondFailure) {
+                    if (!closed && !disabled && !Thread.currentThread().isInterrupted()) {
+                        disableAfterFailure(purpose, secondFailure);
+                    }
+                    throw secondFailure;
+                }
             }
         }
     }
 
+    /** Switches an {@code auto} worker off. The other modes try again with the next save. */
+    private void disableAfterFailure(final String purpose, final WorkerFailure failure) {
+        if (!"auto".equals(mode)) {
+            return;
+        }
+        disable();
+        LOGGER.log(System.Logger.Level.WARNING, "[triumph] The Groovy worker is off for the rest of this session "
+            + "because it failed during " + purpose + ". Groovy now compiles in the application process. "
+            + failure.getMessage(), failure);
+    }
+
     private CompilationResult executeRemoteLocked(final IncrementalCompiler local, final List<Path> normalized,
                                                   final Path output, final Path published, final ClassLoader loader,
-                                                  final String purpose) throws IOException {
+                                                  final String purpose, final long deadline) throws IOException {
         final long start = System.nanoTime();
-        FutureTask<CompilationResult> call = null;
+        final Path publishedRoot;
         try {
-            final Connection active = connect(published.toRealPath());
-            call = new FutureTask<>(() -> exchange(active, normalized, output, start));
-            Thread.ofVirtual().name("triumph-groovy-io").start(call);
-            final CompilationResult remote = call.get(45, TimeUnit.SECONDS);
+            publishedRoot = published.toRealPath();
+        } catch (final IOException unavailable) {
+            // Without the published classes, a compiler would resolve them from the running application.
+            throw new IOException("Groovy worker failed: the class output " + published + " is not available",
+                unavailable);
+        }
+        final Attempt attempt = new Attempt();
+        attempt.call = new FutureTask<>(
+            () -> exchange(connect(publishedRoot, attempt), normalized, output, start));
+        try {
+            synchronized (lifecycle) {
+                if (closed || disabled) {
+                    throw new IOException("Compiler worker closed or disabled");
+                }
+                current = attempt;
+            }
+            // The operating system can take long to start a process, for example while a scanner inspects it.
+            // That happens on the same thread as the exchange, so one deadline covers both and nobody has to
+            // hold a lock meanwhile. It is a platform thread, because starting a process blocks its carrier.
+            Thread.ofPlatform().daemon(true).name("triumph-groovy-io").start(attempt.call);
+            final CompilationResult remote = attempt.call.get(
+                Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
             if ("verify".equals(mode)) {
                 verify(local, normalized, published, loader, remote);
             }
-            LOGGER.log(System.Logger.Level.INFO, "Groovy worker pid=" + active.process().pid()
+            final Connection answered;
+            synchronized (lifecycle) {
+                answered = attempt.connection;
+                current = null;
+            }
+            LOGGER.log(System.Logger.Level.INFO, "Groovy worker pid=" + answered.process().pid()
                 + " mode=" + mode + " purpose=" + purpose + " sources=" + normalized.size()
                 + " success=" + remote.success());
             return remote;
-        } catch (IOException | ExecutionException | InterruptedException | TimeoutException | RuntimeException failure) {
-            if (call != null) {
-                call.cancel(true);
+        } catch (IOException | ExecutionException | InterruptedException | TimeoutException | RuntimeException
+                 | Error failure) {
+            final Connection active;
+            final boolean launching;
+            synchronized (lifecycle) {
+                attempt.abandoned = true;
+                active = attempt.connection;
+                launching = attempt.launching;
+                current = null;
             }
+            attempt.call.cancel(true);
+            final Throwable cause = failure instanceof ExecutionException && failure.getCause() != null
+                ? failure.getCause() : failure;
+            final boolean disconnected = active != null && cause instanceof IOException
+                && !(cause instanceof ProtocolException);
+            final String reason = failure instanceof InterruptedException ? "the compilation was interrupted"
+                : failure instanceof java.util.concurrent.CancellationException ? "the worker was closed"
+                : failure instanceof TimeoutException ? (launching ? "the worker process did not start within "
+                    : "no response within ") + settings.timeout().toSeconds()
+                    + " s; raise " + TIMEOUT_PROPERTY + " if the compilation needs longer"
+                : reason(cause, disconnected && !closed ? active.process() : null);
             // Do not retry a partially written batch on the broken pipe.
             retire();
             if (failure instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            if (!closed) {
-                LOGGER.log(System.Logger.Level.WARNING, "Groovy worker rejected: " + failure);
+            FatalErrors.rethrow(FatalErrors.unwrap(cause));
+            if (failure instanceof Error error) {
+                throw error;
             }
-            throw new IOException("Groovy worker failed", failure);
+            final WorkerFailure rejected = new WorkerFailure("Groovy worker failed: " + reason, cause, disconnected,
+                active == null || !active.process().isAlive());
+            if (!closed && !"auto".equals(mode)) {
+                LOGGER.log(System.Logger.Level.WARNING, rejected.getMessage(), rejected);
+            }
+            throw rejected;
+        }
+    }
+
+    /** Describes a failure, and the exit code when the process ended before it could answer. */
+    private static String reason(final Throwable cause, final Process process) {
+        final String text = cause.getMessage() == null ? cause.getClass().getSimpleName()
+            : cause.getClass().getSimpleName() + ": " + cause.getMessage();
+        if (process == null) {
+            return text;
+        }
+        try {
+            // The pipe breaks a moment before the exit code is known.
+            return process.waitFor(500, TimeUnit.MILLISECONDS)
+                ? "the worker process ended with exit code " + process.exitValue() + " (" + text + ")" : text;
+        } catch (final InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return text;
         }
     }
 
@@ -406,9 +661,31 @@ final class StagedGroovyWorker implements AutoCloseable {
             && launchable(published);
     }
 
-    private boolean eligibleForThis(final List<Path> sources, final Path published, final Path output,
-                                    final ClassLoader loader) {
-        return eligible(mode, sources, published, output, loader, autoCertificate) && launchable(published);
+    /** Returns why the worker cannot compile for a classloader, or null when it can. */
+    private String obstacle(final Path published, final ClassLoader loader) {
+        if (disabled) {
+            return "the worker is switched off";
+        }
+        if (staticCompilerPropertiesDiverged()) {
+            return "a system property that the Groovy compiler reads only once was changed after the application "
+                + "started (one of " + String.join(", ", STATIC_INIT_PROPERTIES) + "); restart the application";
+        }
+        if (!workerLoader(mode, loader, published, autoCertificate)) {
+            if (loader == null || !isAppClassLoader(loader)
+                && !Set.of(GRAILS_RELOAD_LOADER, GRAILS_RESTART_LOADER, SPRING_RELOAD_LOADER)
+                    .contains(loader.getClass().getName())) {
+                return "a worker process cannot reproduce the application classloader "
+                    + (loader == null ? "(none)" : loader.getClass().getName());
+            }
+            return "a worker process cannot reproduce the application class path, because an entry cannot be "
+                + "inspected or also contains application classes";
+        }
+        return launchable(published) ? null : unlaunchable();
+    }
+
+    private static String unlaunchable() {
+        return "the " + launcherCharset()
+            + " launcher charset cannot represent a classpath entry, path, or property";
     }
 
     private static boolean isActiveMode(final String mode) {
@@ -962,10 +1239,14 @@ final class StagedGroovyWorker implements AutoCloseable {
     static boolean eligible(final String mode, final List<Path> sources, final Path published,
                             final Path output, final ClassLoader loader,
                             final Predicate<ClassLoader> autoCertificate) {
-        return workerLoader(mode, loader, published, autoCertificate)
-            && sources != null && output != null && published != null
+        return applicable(sources, published, output) && workerLoader(mode, loader, published, autoCertificate);
+    }
+
+    /** Returns whether a compilation is of the kind the worker is made for, whatever the application looks like. */
+    private static boolean applicable(final List<Path> sources, final Path published, final Path output) {
+        return sources != null && output != null && published != null
             && !sources.isEmpty() && sources.stream().allMatch(path -> path != null
-                && path.toString().endsWith(".groovy"))
+                && IncrementalCompiler.isGroovySource(path))
             && !published.toAbsolutePath().normalize().equals(output.toAbsolutePath().normalize());
     }
 
@@ -1027,29 +1308,44 @@ final class StagedGroovyWorker implements AutoCloseable {
         return false;
     }
 
-    private Connection connect(final Path published) throws IOException {
+    /** Returns the running worker, or starts one without holding the lock that {@link #close()} needs. */
+    private Connection connect(final Path published, final Attempt attempt) throws IOException {
+        final Map<String, String> currentProperties;
         synchronized (lifecycle) {
-            if (closed || disabled) {
+            if (closed || disabled || attempt.abandoned) {
                 throw new IOException("Compiler worker closed or disabled");
             }
             if (staticCompilerPropertiesDiverged()) {
                 retire();
                 throw new IOException("Static-initialized Groovy compiler property changed");
             }
-            final Map<String, String> currentProperties = snapshotCompilerProperties();
+            currentProperties = snapshotCompilerProperties();
             if (connection != null && !connection.properties().equals(currentProperties)) {
                 retire();
             }
-            if (connection == null) {
-                connection = launch(published, currentProperties);
-            } else if (!published.equals(connection.root())) {
-                throw new IOException("Compiler worker classpath changed");
+            if (connection != null) {
+                if (!published.equals(connection.root())) {
+                    throw new IOException("Compiler worker classpath changed");
+                }
+                attempt.connection = connection;
+                return connection;
             }
-            return connection;
+            attempt.launching = true;
         }
+        final Connection launched = launch(published, currentProperties);
+        synchronized (lifecycle) {
+            attempt.launching = false;
+            if (!closed && !disabled && !attempt.abandoned) {
+                connection = launched;
+                attempt.connection = launched;
+                return launched;
+            }
+        }
+        destroy(launched);
+        throw new IOException("Compiler worker closed or disabled");
     }
 
-    private static Connection launch(final Path published, final Map<String, String> properties) throws IOException {
+    private Connection launch(final Path published, final Map<String, String> properties) throws IOException {
         // Never let the persistent system loader cache application classes. IncrementalCompiler
         // adds published as a sibling of the disposable per-compilation loader on every request.
         final String rawClasspath = System.getProperty("java.class.path", "");
@@ -1067,7 +1363,7 @@ final class StagedGroovyWorker implements AutoCloseable {
         }
         final List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", File.separatorChar == '\\' ? "java.exe" : "java").toString());
-        command.add("-Xmx768m");
+        command.add("-Xmx" + settings.maxHeap());
         for (final var entry : properties.entrySet()) {
             command.add("-D" + entry.getKey() + "=" + entry.getValue());
         }
@@ -1082,10 +1378,10 @@ final class StagedGroovyWorker implements AutoCloseable {
                 encode(argument, charset);
             }
             Files.write(arguments, classpathArguments(classpath, charset));
-            final Process process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            final Process process = processes.start(List.copyOf(command));
             return new Connection(process, new DataInputStream(new BufferedInputStream(process.getInputStream())),
                 new DataOutputStream(new BufferedOutputStream(process.getOutputStream())), published, arguments, properties);
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | RuntimeException | Error failure) {
             deleteArguments(arguments);
             throw failure;
         }
@@ -1179,11 +1475,10 @@ final class StagedGroovyWorker implements AutoCloseable {
 
     private boolean launchable(final Path published) {
         final boolean launchable = launchable(published, launcherCharset());
-        if (!launchable && !unlaunchableReported) {
+        if (!launchable && !unlaunchableReported && "auto".equals(mode)) {
             unlaunchableReported = true;
-            LOGGER.log(System.Logger.Level.INFO, "Groovy worker disabled: the " + launcherCharset()
-                + " launcher charset cannot represent a classpath entry, path, or property. "
-                + "Compiling Groovy in the application process.");
+            LOGGER.log(System.Logger.Level.INFO, "Groovy worker disabled: " + unlaunchable()
+                + ". Compiling Groovy in the application process.");
         }
         return launchable;
     }
@@ -1208,7 +1503,7 @@ final class StagedGroovyWorker implements AutoCloseable {
         }
         requests.flush();
         if (responses.readInt() != MAGIC || responses.readLong() != active.process().pid()) {
-            throw new IOException("Unexpected compiler worker response");
+            throw new ProtocolException("Unexpected compiler worker response");
         }
         deleteArguments(active.arguments());
         final boolean success = responses.readBoolean();
@@ -1222,7 +1517,7 @@ final class StagedGroovyWorker implements AutoCloseable {
             final String name = responses.readUTF();
             final int length = responses.readInt();
             if (length < 1 || length > remaining || classes.containsKey(name)) {
-                throw new IOException("Invalid worker class frame");
+                throw new ProtocolException("Invalid worker class frame");
             }
             remaining -= length;
             final byte[] bytes = new byte[length];
@@ -1236,11 +1531,11 @@ final class StagedGroovyWorker implements AutoCloseable {
             for (int j = count(responses); j > 0; j--) {
                 final String name = responses.readUTF();
                 if (!classes.containsKey(name) || !names.add(name)) {
-                    throw new IOException("Invalid worker ownership");
+                    throw new ProtocolException("Invalid worker ownership");
                 }
             }
             if (!sources.contains(source) || ownership.put(source, names) != null) {
-                throw new IOException("Unknown worker source");
+                throw new ProtocolException("Unknown worker source");
             }
         }
         return new CompilationResult(success, classes, ownership, diagnostics, Duration.ofNanos(System.nanoTime() - start));
@@ -1255,7 +1550,7 @@ final class StagedGroovyWorker implements AutoCloseable {
     private static int count(final DataInputStream stream) throws IOException {
         final int items = stream.readInt();
         if (items < 0 || items > MAX_COUNT) {
-            throw new IOException("Invalid worker item count");
+            throw new ProtocolException("Invalid worker item count");
         }
         return items;
     }
@@ -1264,17 +1559,40 @@ final class StagedGroovyWorker implements AutoCloseable {
     void disable() {
         synchronized (lifecycle) {
             disabled = true;
+            cancelCurrent();
         }
         retire();
     }
 
+    /**
+     * Ends the worker process because the application switched to a classloader that the worker does not support.
+     * An {@code auto} worker stays off. The other modes keep checking, because they must reject every Groovy save
+     * instead of compiling it in the application process.
+     */
+    void retireForUnsupportedLoader() {
+        if ("auto".equals(mode)) {
+            disable();
+        } else {
+            retire();
+        }
+    }
+
+    /** Never waits for a process that is still starting. The thread that starts it also ends it. */
     @Override
     public void close() {
         synchronized (lifecycle) {
             closed = true;
             disabled = true;
+            cancelCurrent();
         }
         retire();
+    }
+
+    private void cancelCurrent() {
+        if (current != null) {
+            current.abandoned = true;
+            current.call.cancel(true);
+        }
     }
 
     void retire() {
@@ -1284,34 +1602,38 @@ final class StagedGroovyWorker implements AutoCloseable {
             }
             final Connection active = connection;
             connection = null;
-            boolean interrupted = false;
-            try {
-                active.process().destroyForcibly();
-                final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (active.process().isAlive()) {
-                    final long left = deadline - System.nanoTime();
-                    if (left <= 0) {
-                        LOGGER.log(System.Logger.Level.WARNING, "Groovy worker did not exit: " + active.process().pid());
-                        return;
-                    }
-                    try {
-                        active.process().waitFor(left, TimeUnit.NANOSECONDS);
-                    } catch (InterruptedException cancelled) {
-                        interrupted = true;
-                    }
+            destroy(active);
+        }
+    }
+
+    private static void destroy(final Connection active) {
+        boolean interrupted = false;
+        try {
+            active.process().destroyForcibly();
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (active.process().isAlive()) {
+                final long left = deadline - System.nanoTime();
+                if (left <= 0) {
+                    LOGGER.log(System.Logger.Level.WARNING, "Groovy worker did not exit: " + active.process().pid());
+                    return;
                 }
-            } finally {
-                deleteArguments(active.arguments());
-                for (final java.io.Closeable pipe : List.<java.io.Closeable>of(active.requests(), active.responses())) {
-                    try {
-                        pipe.close();
-                    } catch (IOException ignored) {
-                        // Process destruction can also close the pipe.
-                    }
+                try {
+                    active.process().waitFor(left, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException cancelled) {
+                    interrupted = true;
                 }
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
+            }
+        } finally {
+            deleteArguments(active.arguments());
+            for (final java.io.Closeable pipe : List.<java.io.Closeable>of(active.requests(), active.responses())) {
+                try {
+                    pipe.close();
+                } catch (IOException ignored) {
+                    // Process destruction can also close the pipe.
                 }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
     }

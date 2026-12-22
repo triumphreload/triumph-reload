@@ -29,6 +29,27 @@ sourceSets {
 
 configurations.consumerCompileClasspath.extendsFrom(configurations.api)
 
+// The reactive restart test starts a JVM without Spring MVC and the servlet API, which the test JVM always has.
+configurations {
+    reactiveTestRuntime {
+        canBeConsumed = false
+        extendsFrom configurations.implementation
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+        }
+    }
+}
+
+dependencies {
+    reactiveTestRuntime 'org.springframework.boot:spring-boot-starter-webflux'
+}
+
 tasks.named('test') {
     dependsOn tasks.named('compileConsumerJava')
+    final FileCollection reactiveClasspath = files(sourceSets.main.output, configurations.reactiveTestRuntime)
+    inputs.files(reactiveClasspath).withNormalizer(ClasspathNormalizer).withPropertyName('reactiveClasspath')
+    doFirst {
+        systemProperty 'triumph.test.reactiveClasspath', reactiveClasspath.asPath
+        systemProperty 'triumph.testClasspath', sourceSets.test.runtimeClasspath.asPath
+    }
 }

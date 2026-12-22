@@ -30,7 +30,8 @@ public abstract class TriumphReloadExtension {
 
     /**
      * Source directories watched for changes. Defaults to {@code src/main/java} and
-     * {@code src/main/resources}. The launcher ignores roots that are not directories.
+     * {@code src/main/resources}. A root that does not exist yet is watched as soon as it is created. At
+     * least one root must exist when the application starts.
      *
      * @return the source-root directories
      */

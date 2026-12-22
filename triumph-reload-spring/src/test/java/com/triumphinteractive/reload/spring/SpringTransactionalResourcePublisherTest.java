@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.TransactionalResourcePublisher;
 
 final class SpringTransactionalResourcePublisherTest {
@@ -42,6 +43,23 @@ final class SpringTransactionalResourcePublisherTest {
         assertEquals(1, failure.getSuppressed().length);
         assertEquals("injected resource restore failure", failure.getSuppressed()[0].getCause().getMessage());
         assertTrue(failure.getMessage().contains("resource rollback failed"), failure::getMessage);
+    }
+
+    @Test
+    void reportsWhatWasPublishedWhenTheSourceOnlyExistedMeanwhile(@TempDir final Path directory) throws IOException {
+        final Path root = Files.createDirectories(directory.resolve("source"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        final Path source = root.resolve("application.properties");
+        final byte[] bytes = "greeting=short-lived".getBytes(StandardCharsets.UTF_8);
+        final TransactionalResourcePublisher.Publication publication = new SpringTransactionalResourcePublisher(
+            new SpringResourceOutputPublisher(List.of(root), output, target -> { },
+                (from, to) -> Files.write(from, bytes))).prepare(List.of(source));
+        publication.publish();
+        Files.delete(source);
+        publication.commit();
+
+        assertArrayEquals(bytes, Files.readAllBytes(output.resolve("application.properties")));
+        assertEquals(PublishedContent.builder().written(source, bytes).build(), publication.published());
     }
 
     @Test

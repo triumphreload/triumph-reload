@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -4468,50 +4469,126 @@ final class ReloadEngineTest {
     }
 
     @Test
-    void commitCleanupFailureNeverReportsSuccessOrLeavesClassNamedTransactionArtifacts() throws Exception {
+    void commitCleanupFailureKeepsTheReloadAndLeavesNoClassNamedTransactionArtifacts() throws Exception {
         final PublicationFixture fixture = publicationFixture("commit-cleanup-fatal");
         final FaultingFileOperations fileOperations = new FaultingFileOperations();
         fileOperations.failBackupCleanup = true;
+        assertCommitSurvivesCleanupFailure(fixture, fileOperations);
+    }
+
+    @Test
+    void uncheckedCommitCleanupFailureKeepsTheReloadToo() throws Exception {
+        final PublicationFixture fixture = publicationFixture("commit-cleanup-security-fatal");
+        final FaultingFileOperations fileOperations = new FaultingFileOperations();
+        fileOperations.failBackupCleanupWithSecurityException = true;
+        assertCommitSurvivesCleanupFailure(fixture, fileOperations);
+    }
+
+    private static void assertCommitSurvivesCleanupFailure(
+        final PublicationFixture fixture,
+        final FaultingFileOperations fileOperations
+    ) throws Exception {
         final RecordingListener listener = new RecordingListener();
+        final AtomicInteger rebuilds = new AtomicInteger();
         try (ReloadEngine engine = testEngine(
             fixture.config(),
             listener,
-            changedSources -> RebuildOutcome.success(Duration.ZERO, "rebuilt"),
-            fileOperations)) {
+            changedSources -> {
+                rebuilds.incrementAndGet();
+                return RebuildOutcome.success(Duration.ZERO, "rebuilt");
+            },
+            fileOperations);
+             WarningCapture warnings = new WarningCapture(ReloadEngine.class)) {
             fixture.writeStructuralChange();
 
-            final ReloadEngine.UnrecoverableOutputException failure = assertThrows(
-                ReloadEngine.UnrecoverableOutputException.class,
-                () -> engine.reloadNow(List.of(fixture.source())));
+            final ReloadOutcome outcome = engine.reloadNow(List.of(fixture.source()));
 
-            assertTrue(failure.getMessage().contains("transaction artifact cleanup failed"), failure::getMessage);
+            assertTrue(outcome.applied(), outcome::detail);
+            assertEquals(1, warnings.count("Unable to remove a class-publication backup"),
+                "a leftover backup must be reported once");
             final List<Path> classArtifacts = classNamedTransactionArtifacts(fixture.output());
             assertTrue(classArtifacts.isEmpty(), classArtifacts::toString);
-            assertEquals(0, listener.completedReloads.get());
-            assertEquals(1, listener.failedReloads.get());
+            assertEquals(1, listener.completedReloads.get());
+            assertEquals(0, listener.failedReloads.get());
+
+            fileOperations.failBackupCleanup = false;
+            fileOperations.failBackupCleanupWithSecurityException = false;
+            Files.writeString(fixture.source(), publicationSource(false), StandardCharsets.UTF_8);
+            final ReloadOutcome next = engine.reloadNow(List.of(fixture.source()));
+            assertTrue(next.applied(), next::detail);
+            assertEquals(2, rebuilds.get(), "the engine must stay usable");
         }
     }
 
     @Test
-    void uncheckedCommitCleanupFailureNeverReportsSuccessAndMarksEngineUnrecoverable() throws Exception {
-        final PublicationFixture fixture = publicationFixture("commit-cleanup-security-fatal");
+    void fatalCommitCleanupFailureStopsTheEngineWithoutRollingBackTheCommittedOutput() throws Exception {
+        final PublicationFixture fixture = publicationFixture("commit-cleanup-oom");
         final FaultingFileOperations fileOperations = new FaultingFileOperations();
-        fileOperations.failBackupCleanupWithSecurityException = true;
+        final OutOfMemoryError fatal = new OutOfMemoryError("injected");
+        fileOperations.fatalBackupCleanup = fatal;
+        try (ReloadEngine engine = testEngine(
+            fixture.config(),
+            new RecordingListener(),
+            changedSources -> RebuildOutcome.success(Duration.ZERO, "rebuilt"),
+            fileOperations)) {
+            final byte[] before = Files.readAllBytes(fixture.output().resolve("example/Reloadable.class"));
+            fixture.writeStructuralChange();
+
+            assertSame(fatal, assertThrows(OutOfMemoryError.class,
+                () -> engine.reloadNow(List.of(fixture.source()))));
+
+            assertFalse(Arrays.equals(before,
+                Files.readAllBytes(fixture.output().resolve("example/Reloadable.class"))));
+            assertThrows(ReloadEngine.UnrecoverableOutputException.class,
+                () -> engine.reloadNow(List.of(fixture.source())));
+        }
+    }
+
+    @Test
+    void classPublicationWaitsForATransientLock() throws Exception {
+        final PublicationFixture fixture = publicationFixture("transient-lock");
+        final FaultingFileOperations fileOperations = new FaultingFileOperations();
+        fileOperations.lockedMoves = 2;
+        fileOperations.lockedBackupDeletions = 2;
         final RecordingListener listener = new RecordingListener();
         try (ReloadEngine engine = testEngine(
             fixture.config(),
             listener,
             changedSources -> RebuildOutcome.success(Duration.ZERO, "rebuilt"),
-            fileOperations)) {
+            fileOperations);
+             WarningCapture warnings = new WarningCapture(ReloadEngine.class)) {
             fixture.writeStructuralChange();
 
-            final ReloadEngine.UnrecoverableOutputException failure = assertThrows(
-                ReloadEngine.UnrecoverableOutputException.class,
-                () -> engine.reloadNow(List.of(fixture.source())));
+            final ReloadOutcome outcome = engine.reloadNow(List.of(fixture.source()));
 
-            assertTrue(failure.getMessage().contains("transaction artifact cleanup failed"), failure::getMessage);
-            assertEquals(0, listener.completedReloads.get());
-            assertEquals(1, listener.failedReloads.get());
+            assertTrue(outcome.applied(), outcome::detail);
+            assertEquals(0, fileOperations.lockedMoves, "every injected lock must have been hit");
+            assertEquals(0, fileOperations.lockedBackupDeletions);
+            assertEquals(0, warnings.count("Unable to remove a class-publication backup"));
+            try (Stream<Path> files = Files.walk(fixture.output())) {
+                assertEquals(List.of(), files.filter(path -> path.toString().endsWith(".artifact")).toList());
+            }
+        }
+    }
+
+    @Test
+    void aLockThatStaysRollsTheClassPublicationBack() throws Exception {
+        final PublicationFixture fixture = publicationFixture("permanent-lock");
+        final FaultingFileOperations fileOperations = new FaultingFileOperations();
+        fileOperations.lockedPreparedMoves = Integer.MAX_VALUE;
+        try (ReloadEngine engine = testEngine(
+            fixture.config(),
+            new RecordingListener(),
+            changedSources -> RebuildOutcome.success(Duration.ZERO, "rebuilt"),
+            fileOperations)) {
+            final byte[] before = Files.readAllBytes(fixture.output().resolve("example/Reloadable.class"));
+            fixture.writeStructuralChange();
+
+            assertFalse(engine.reloadNow(List.of(fixture.source())).applied());
+            assertArrayEquals(before, Files.readAllBytes(fixture.output().resolve("example/Reloadable.class")));
+
+            fileOperations.lockedPreparedMoves = 0;
+            assertTrue(engine.reloadNow(List.of(fixture.source())).applied());
         }
     }
 
@@ -5979,6 +6056,51 @@ final class ReloadEngineTest {
     }
 
     @Test
+    void classPublicationWaitsForALockOnTheBackupPlaceholder() throws Exception {
+        final PublicationFixture fixture = publicationFixture("locked-placeholder");
+        final FaultingFileOperations fileOperations = new FaultingFileOperations();
+        fileOperations.lockedPlaceholderDeletions = 2;
+        try (ReloadEngine engine = testEngine(
+            fixture.config(),
+            new RecordingListener(),
+            changedSources -> RebuildOutcome.success(Duration.ZERO, "rebuilt"),
+            fileOperations)) {
+            fixture.writeStructuralChange();
+
+            final ReloadOutcome outcome = engine.reloadNow(List.of(fixture.source()));
+
+            assertTrue(outcome.applied(), outcome::detail);
+            assertEquals(0, fileOperations.lockedPlaceholderDeletions, "every injected lock must have been hit");
+            try (Stream<Path> files = Files.walk(fixture.output())) {
+                assertEquals(List.of(), files.filter(path -> path.toString().endsWith(".artifact")).toList());
+            }
+        }
+    }
+
+    @Test
+    void aBackupPlaceholderThatStaysLockedLeavesNoOtherArtifactBehind() throws Exception {
+        final PublicationFixture fixture = publicationFixture("stuck-placeholder");
+        final FaultingFileOperations fileOperations = new FaultingFileOperations();
+        fileOperations.lockedPlaceholderDeletions = Integer.MAX_VALUE;
+        final byte[] before = Files.readAllBytes(fixture.output().resolve("example/Reloadable.class"));
+        try (ReloadEngine engine = testEngine(
+            fixture.config(),
+            new RecordingListener(),
+            changedSources -> RebuildOutcome.success(Duration.ZERO, "rebuilt"),
+            fileOperations)) {
+            fixture.writeStructuralChange();
+
+            assertFalse(engine.reloadNow(List.of(fixture.source())).applied());
+
+            assertArrayEquals(before, Files.readAllBytes(fixture.output().resolve("example/Reloadable.class")));
+            try (Stream<Path> files = Files.walk(fixture.output())) {
+                assertEquals(List.of(), files.filter(path -> path.getFileName().toString()
+                    .startsWith(".triumph-reload-prepared-")).toList());
+            }
+        }
+    }
+
+    @Test
     void overflowBatchFailsClosedWhenSourceRootDisappeared() throws Exception {
         final OverflowFixture fixture = overflowFixture("overflow-missing-root");
         final AtomicInteger rebuilds = new AtomicInteger();
@@ -6922,6 +7044,11 @@ final class ReloadEngineTest {
         private boolean failBackupCleanup;
         private boolean failBackupRestoreWithSecurityException;
         private boolean failBackupCleanupWithSecurityException;
+        private Error fatalBackupCleanup;
+        private int lockedMoves;
+        private int lockedPreparedMoves;
+        private int lockedBackupDeletions;
+        private int lockedPlaceholderDeletions;
         private int preparedMoves;
         private boolean publicationFailed;
         private int afterPreparedMoves;
@@ -6959,6 +7086,14 @@ final class ReloadEngineTest {
         @Override
         public void move(final Path source, final Path target, final boolean replace) throws IOException {
             final String sourceName = source.getFileName().toString();
+            if (lockedMoves > 0) {
+                lockedMoves--;
+                throw new java.nio.file.FileSystemException(target.toString(), null, "injected: used by another process");
+            }
+            if (lockedPreparedMoves > 0 && sourceName.startsWith(".triumph-reload-prepared-")) {
+                lockedPreparedMoves--;
+                throw new java.nio.file.AccessDeniedException(target.toString());
+            }
             if (sourceName.startsWith(".triumph-reload-prepared-")
                 && ++preparedMoves == preparedMoveFailure) {
                 publicationFailed = true;
@@ -6986,6 +7121,20 @@ final class ReloadEngineTest {
 
         @Override
         public boolean deleteIfExists(final Path path) throws IOException {
+            final boolean committedBackup = preparedMoves > 0
+                && path.getFileName().toString().startsWith(".triumph-reload-backup-");
+            if (preparedMoves == 0 && lockedPlaceholderDeletions > 0
+                && path.getFileName().toString().startsWith(".triumph-reload-backup-")) {
+                lockedPlaceholderDeletions--;
+                throw new java.nio.file.AccessDeniedException(path.toString());
+            }
+            if (committedBackup && fatalBackupCleanup != null) {
+                throw fatalBackupCleanup;
+            }
+            if (committedBackup && lockedBackupDeletions > 0) {
+                lockedBackupDeletions--;
+                throw new java.nio.file.AccessDeniedException(path.toString());
+            }
             if (failBackupCleanup && preparedMoves > 0
                 && path.getFileName().toString().startsWith(".triumph-reload-backup-")) {
                 throw new IOException("injected backup cleanup failure");

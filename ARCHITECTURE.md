@@ -20,7 +20,7 @@ Triumph Reload is a development-time reload engine for Grails 8.0.0+ and Spring 
 
 ## Reload Flow
 
-1. The watcher groups source and resource events after a quiet period. Overflow triggers a rescan against committed source content.
+1. The watcher groups source and resource events after a quiet period. Overflow or a deleted directory triggers a rescan against committed source content and resource digests.
 2. The engine compiles candidate Java or Groovy sources into isolated output. It compares class shapes and maps emitted classes to their owning sources.
 3. Classification selects a tier. Framework adapters can require a higher tier; enhanced redefinition is denied unless every structural class passes an explicit policy.
 4. The engine publishes candidate output and applies the selected operation under its reload transaction. Framework callbacks refresh affected metadata and caches.

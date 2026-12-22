@@ -19,6 +19,7 @@ import com.triumphinteractive.reload.core.ReloadTier;
 import com.triumphinteractive.reload.engine.EngineConfig;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
 import com.triumphinteractive.reload.engine.PostRedefinitionOutcome;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.RebuildOutcome;
 import com.triumphinteractive.reload.engine.ReloadEngine;
 import com.triumphinteractive.reload.engine.TransactionalResourcePublisher;
@@ -43,6 +44,38 @@ class ResourceOutputPublisherTest {
     }
 
     @Test
+    void reportsThePublishedBytesAndDeletionsToTheEngine(@TempDir final Path temporaryDirectory) throws IOException {
+        final Path sourceRoot = Files.createDirectories(temporaryDirectory.resolve("source"));
+        final Path outputRoot = Files.createDirectories(temporaryDirectory.resolve("output"));
+        final Path written = Files.writeString(sourceRoot.resolve("application.yml"), "value: published");
+        final Path deleted = sourceRoot.resolve("messages.properties");
+        Files.writeString(outputRoot.resolve("messages.properties"), "message=old");
+        final TransactionalResourcePublisher.Publication publication = new GrailsTransactionalResourcePublisher(
+            new ResourceOutputPublisher(List.of(new ResourceOutputPublisher.Mapping(sourceRoot, outputRoot))))
+            .prepare(List.of(written, deleted));
+        assertFalse(publication.published().knows(written));
+
+        publication.publish();
+        // Whatever happens to the sources from now on, the runtime output has what was published.
+        Files.delete(written);
+        Files.writeString(deleted, "message=back");
+        publication.commit();
+
+        assertEquals(PublishedContent.builder().written(written, "value: published".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8)).deleted(deleted).build(), publication.published());
+    }
+
+    @Test
+    void refusesToReadAnythingButARegularFile(@TempDir final Path temporaryDirectory) throws IOException {
+        final Path sourceRoot = Files.createDirectories(temporaryDirectory.resolve("source"));
+        final Path directory = Files.createDirectories(sourceRoot.resolve("page.gsp"));
+        final IOException failure = assertThrows(IOException.class, () -> new ResourceOutputPublisher(List.of(
+            new ResourceOutputPublisher.Mapping(sourceRoot, temporaryDirectory.resolve("output"))))
+            .publish(List.of(directory)));
+        assertTrue(failure.getMessage().contains("not a regular file"), failure::getMessage);
+    }
+
+    @Test
     void commitKeepsPublishedBytes(@TempDir final Path temporaryDirectory) throws IOException {
         final Path sourceRoot = Files.createDirectories(temporaryDirectory.resolve("source"));
         final Path outputRoot = Files.createDirectories(temporaryDirectory.resolve("output"));
@@ -55,6 +88,47 @@ class ResourceOutputPublisherTest {
         publication.commit();
 
         assertEquals("message=changed", Files.readString(outputRoot.resolve("messages.properties")));
+    }
+
+    @Test
+    void transientWindowsLockDelaysPublicationAndALastingOneFailsIt(@TempDir final Path directory) throws Exception {
+        assumeTrue(java.io.File.separatorChar == '\\', "only Windows locks open files against replacement");
+        final Path sourceRoot = Files.createDirectories(directory.resolve("source"));
+        final Path outputRoot = Files.createDirectories(directory.resolve("output"));
+        final Path source = Files.writeString(sourceRoot.resolve("index.gsp"), "new");
+        final Path output = Files.writeString(outputRoot.resolve("index.gsp"), "old");
+        final ResourceOutputPublisher publisher = new ResourceOutputPublisher(List.of(
+            new ResourceOutputPublisher.Mapping(sourceRoot, outputRoot)));
+
+        // A reader without delete sharing, such as a virus scanner, blocks the replacement.
+        try (java.nio.channels.FileChannel held = holdWithoutDeleteShare(output)) {
+            assertTrue(held.isOpen());
+            assertThrows(IOException.class, () -> publisher.publish(List.of(source)));
+            assertEquals("old", Files.readString(output));
+        }
+
+        final java.nio.channels.FileChannel held = holdWithoutDeleteShare(output);
+        final Thread release = Thread.ofPlatform().daemon(true).start(() -> {
+            try {
+                Thread.sleep(30);
+                held.close();
+            } catch (final IOException | InterruptedException failure) {
+                throw new IllegalStateException(failure);
+            }
+        });
+        publisher.publish(List.of(source)).commit();
+        release.join(10_000);
+        assertEquals("new", Files.readString(output));
+        try (var files = Files.list(outputRoot)) {
+            assertEquals(List.of(output), files.toList(), "no temporary file may stay behind");
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static java.nio.channels.FileChannel holdWithoutDeleteShare(final Path path) throws Exception {
+        final Class type = Class.forName("com.sun.nio.file.ExtendedOpenOption");
+        return java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ,
+            (java.nio.file.OpenOption) Enum.valueOf(type, "NOSHARE_DELETE"));
     }
 
     @Test

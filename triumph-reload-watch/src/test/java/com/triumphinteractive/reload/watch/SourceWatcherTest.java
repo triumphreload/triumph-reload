@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -211,7 +212,7 @@ class SourceWatcherTest {
     }
 
     @Test
-    void emitsAFullRebuildWhenAPopulatedWatchedDirectoryIsDeleted() throws Exception {
+    void reportsOnlyThePopulatedWatchedDirectoryThatIsDeleted() throws Exception {
         final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
         final Path watchedDirectory = Files.createDirectories(temporaryDirectory.resolve("watched/nested"));
         Files.writeString(watchedDirectory.resolve("Moved.java"), "class Moved {}");
@@ -220,12 +221,268 @@ class SourceWatcherTest {
             watcher.start();
             deleteRecursively(temporaryDirectory.resolve("watched"));
 
-            await(() -> containsPath(batches, temporaryDirectory));
+            await(() -> containsChange(batches, temporaryDirectory.resolve("watched"), WatchEventKind.DELETED));
+            assertNoFurtherPath(batches, temporaryDirectory);
+            final List<WatchedFile> directories = batches.stream().flatMap(batch -> batch.files().stream())
+                .filter(file -> !file.path().toString().endsWith(".java")).toList();
+            assertEquals(List.of(normalize(temporaryDirectory.resolve("watched"))),
+                directories.stream().map(WatchedFile::path).toList(),
+                "the directory stands for everything inside it, so nothing else is reported, and only once");
         }
     }
 
     @Test
-    void emitsAFullRebuildWhenTheConfiguredRootIsDeleted() throws Exception {
+    void aRootThatIsReplacedBetweenTwoLooksIsWatchedAgain() throws Exception {
+        // Windows refuses to move a directory while a directory inside it is watched, so this one has none.
+        final Path root = Files.createDirectory(temporaryDirectory.resolve("root"));
+        final Path kept = Files.createDirectory(temporaryDirectory.resolve("kept"));
+        final Path aside = temporaryDirectory.resolve("aside");
+        Files.writeString(root.resolve("Before.java"), "class Before {}");
+        final Path present = root.resolve("nested/Present.java");
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        final AtomicInteger polls = new AtomicInteger();
+
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(root, kept), testConfig(), batches::add,
+            System::nanoTime, (service, timeoutNanos) -> {
+                if (polls.incrementAndGet() == 3) {
+                    // The watcher cannot look while it polls, so it never sees the root missing.
+                    unchecked(() -> {
+                        Files.move(root, aside);
+                        Files.createDirectories(present.getParent());
+                        Files.writeString(present, "class Present {}");
+                    });
+                }
+                return service.poll(timeoutNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
+            }, null)) {
+            watcher.start();
+            await(() -> containsChange(batches, root, WatchEventKind.MODIFIED));
+            assertTrue(containsChange(batches, present, WatchEventKind.CREATED));
+            assertFalse(containsPath(batches, kept), "only the replaced root is out of date");
+
+            batches.clear();
+            Files.writeString(aside.resolve("Before.java"), "class Before { int edited; }");
+            Files.writeString(present, "class Present { int edited; }");
+            await(() -> containsChange(batches, present, WatchEventKind.MODIFIED));
+            final Path added = root.resolve("Added.java");
+            Files.writeString(added, "class Added {}");
+            await(() -> containsChange(batches, added, WatchEventKind.CREATED));
+            assertFalse(containsPath(batches, root.resolve("Before.java")), "the old directory is not watched any more");
+            assertFalse(containsPath(batches, root), "the replacement is reported once");
+        }
+    }
+
+    @Test
+    void aDirectoryCreatedDuringAnOverflowIsWatched() throws Exception {
+        final Path root = Files.createDirectory(temporaryDirectory.resolve("root"));
+        final Path directory = root.resolve("created/nested");
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        try (SourceWatcher watcher = overflowingWatcher(root, directory, batches, () -> false)) {
+            watcher.start();
+            await(() -> containsChange(batches, root, WatchEventKind.MODIFIED));
+
+            batches.clear();
+            final Path source = directory.resolve("Late.java");
+            Files.writeString(source, "class Late {}");
+            await(() -> containsChange(batches, source, WatchEventKind.CREATED));
+        }
+    }
+
+    @Test
+    void aDirectoryThatCannotBeWatchedAfterAnOverflowIsTriedAgainAndThenCompared() throws Exception {
+        final Path root = Files.createDirectory(temporaryDirectory.resolve("root"));
+        final Path directory = root.resolve("created/nested");
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        final java.util.concurrent.atomic.AtomicBoolean refuse = new java.util.concurrent.atomic.AtomicBoolean(true);
+        final AtomicInteger refused = new AtomicInteger();
+        try (SourceWatcher watcher = overflowingWatcher(root, directory, batches,
+            () -> refuse.get() && refused.incrementAndGet() > 0)) {
+            watcher.start();
+            await(() -> containsChange(batches, root, WatchEventKind.MODIFIED));
+            batches.clear();
+            Files.writeString(directory.resolve("Unseen.java"), "class Unseen {}");
+            final int before = refused.get();
+            await(() -> refused.get() > before + 2);
+            Thread.sleep(300);
+            assertTrue(batches.isEmpty(), "a retry that fails again is no change");
+
+            refuse.set(false);
+            await(() -> containsChange(batches, root.resolve("created"), WatchEventKind.MODIFIED));
+            batches.clear();
+            final Path source = directory.resolve("Late.java");
+            Files.writeString(source, "class Late {}");
+            await(() -> containsChange(batches, source, WatchEventKind.CREATED));
+        }
+    }
+
+    @Test
+    void aLinkedDirectoryIsNeitherWatchedNorReported() throws Exception {
+        final Path outside = Files.createDirectories(temporaryDirectory.resolve("outside/nested")).getParent();
+        Files.writeString(outside.resolve("Present.java"), "class Present {}");
+        final Path root = Files.createDirectory(temporaryDirectory.resolve("root"));
+        final Path before = root.resolve("before");
+        final Path after = root.resolve("after");
+        directoryLink(before, outside);
+        final Path linkedRoot = temporaryDirectory.resolve("linked-root");
+        directoryLink(linkedRoot, outside);
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(root, linkedRoot), testConfig(), batches::add)) {
+            watcher.start();
+            directoryLink(after, outside);
+            Files.writeString(outside.resolve("Direct.java"), "class Direct {}");
+            Files.writeString(outside.resolve("nested/Nested.java"), "class Nested {}");
+            assertNoBatches(batches);
+            final Path included = root.resolve("Included.java");
+            Files.writeString(included, "class Included {}");
+            await(() -> containsChange(batches, included, WatchEventKind.CREATED));
+        } finally {
+            // A recursive cleanup must not reach the target through the links.
+            Files.deleteIfExists(before);
+            Files.deleteIfExists(after);
+            Files.deleteIfExists(linkedRoot);
+        }
+    }
+
+    @Test
+    void reportsAWatchedDirectoryThatIsMovedAwayAndWatchesItsReplacement() throws Exception {
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        // Windows refuses to move a directory while a directory inside it is watched, so this one has none.
+        final Path directory = Files.createDirectories(temporaryDirectory.resolve("moved"));
+        final Path outside = Files.createTempDirectory("triumph-reload-watch-outside-");
+
+        try (SourceWatcher watcher = watcher(batches::add)) {
+            watcher.start();
+            Files.move(directory, outside.resolve("moved"));
+            await(() -> containsChange(batches, directory, WatchEventKind.DELETED));
+
+            final Path replaced = Files.createDirectories(directory.resolve("nested")).resolve("Replaced.java");
+            Files.writeString(replaced, "class Replaced {}");
+            await(() -> containsChange(batches, replaced, WatchEventKind.CREATED));
+        } finally {
+            deleteRecursively(outside);
+        }
+    }
+
+    @Test
+    void losingOneRootKeepsTheOthersWatchedUntilItReturns() throws Exception {
+        final Path lost = Files.createDirectories(temporaryDirectory.resolve("lost/com/acme")).getParent().getParent();
+        final Path kept = Files.createDirectory(temporaryDirectory.resolve("kept"));
+        Files.writeString(lost.resolve("com/acme/Before.java"), "class Before {}");
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(lost, kept), testConfig(), batches::add)) {
+            watcher.start();
+            deleteRecursively(lost);
+            await(() -> containsChange(batches, lost, WatchEventKind.DELETED));
+            assertFalse(containsPath(batches, kept), "only the lost root is out of date");
+            assertTrue(watcher.isRunning());
+
+            final Path other = kept.resolve("Other.java");
+            Files.writeString(other, "class Other {}");
+            await(() -> containsChange(batches, other, WatchEventKind.CREATED));
+
+            batches.clear();
+            final Path restored = Files.createDirectories(lost.resolve("com/acme")).resolve("Restored.java");
+            Files.writeString(restored, "class Restored {}");
+            await(() -> containsChange(batches, restored, WatchEventKind.CREATED));
+            await(() -> containsChange(batches, lost, WatchEventKind.MODIFIED));
+
+            batches.clear();
+            Files.writeString(restored, "class Restored { int edited; }");
+            await(() -> containsChange(batches, restored, WatchEventKind.MODIFIED));
+            assertFalse(containsPath(batches, lost), "a root that is back needs no further comparison");
+        }
+    }
+
+    @Test
+    void watchesARootThatIsCreatedAfterTheStart() throws Exception {
+        final Path present = Files.createDirectory(temporaryDirectory.resolve("present"));
+        final Path late = temporaryDirectory.resolve("src/main/resources");
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(present, late), testConfig(), batches::add)) {
+            watcher.start();
+            final Path source = Files.createDirectories(late.resolve("nested")).resolve("Late.java");
+            Files.writeString(source, "class Late {}");
+            await(() -> containsChange(batches, source, WatchEventKind.CREATED));
+            assertFalse(containsPath(batches, late), "every file of a new root is reported, so nothing is lost");
+
+            batches.clear();
+            Files.writeString(source, "class Late { int edited; }");
+            await(() -> containsChange(batches, source, WatchEventKind.MODIFIED));
+        }
+        assertNoWatcherThread();
+    }
+
+    @Test
+    void looksForMissingRootsOncePerPollInterval() throws Exception {
+        final Path present = Files.createDirectory(temporaryDirectory.resolve("present"));
+        final Path late = temporaryDirectory.resolve("late");
+        final AtomicLong now = new AtomicLong();
+        final AtomicInteger polls = new AtomicInteger();
+        final AtomicInteger foundAt = new AtomicInteger();
+        final long pollNanos = testConfig().pollInterval().toNanos();
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(present, late), testConfig(),
+            batch -> foundAt.compareAndSet(0, polls.get()), now::get, (service, timeoutNanos) -> {
+                final int poll = polls.incrementAndGet();
+                if (poll == 1) {
+                    try {
+                        Files.writeString(Files.createDirectory(late).resolve("Late.java"), "class Late {}");
+                    } catch (final IOException failure) {
+                        throw new java.io.UncheckedIOException(failure);
+                    }
+                    now.addAndGet(pollNanos - 1);
+                    return null;
+                }
+                if (poll == 2) {
+                    now.addAndGet(1);
+                    return null;
+                }
+                now.addAndGet(timeoutNanos);
+                return null;
+            }, null)) {
+            watcher.start();
+            await(() -> foundAt.get() > 0);
+        }
+        // Found by the second poll. The quiet period of 200 ms then takes eight polls of 25 ms.
+        assertEquals(10, foundAt.get());
+    }
+
+    @Test
+    void aRootThatIsASymbolicLinkIsNeverFollowed() throws Exception {
+        final Path target = Files.createDirectory(temporaryDirectory.resolve("target-of-link"));
+        final Path link = temporaryDirectory.resolve("link");
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (final IOException | UnsupportedOperationException unavailable) {
+            org.junit.jupiter.api.Assumptions.abort("Symbolic links unavailable: " + unavailable.getMessage());
+        }
+        final Path present = Files.createDirectory(temporaryDirectory.resolve("present"));
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(present, link), testConfig(), batches::add)) {
+            watcher.start();
+            Files.writeString(target.resolve("Outside.java"), "class Outside {}");
+            assertNoBatches(batches);
+        }
+    }
+
+    @Test
+    void aFatalListenerErrorEndsTheWatcherInsteadOfBeingSwallowed() throws Exception {
+        final AtomicReference<Throwable> uncaught = new AtomicReference<>();
+        final OutOfMemoryError fatal = new OutOfMemoryError("injected");
+        try (SourceWatcher watcher = watcher(batch -> {
+            Thread.currentThread().setUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+            throw fatal;
+        })) {
+            watcher.start();
+            Files.writeString(temporaryDirectory.resolve("Fatal.java"), "class Fatal {}");
+            await(() -> uncaught.get() != null);
+            assertEquals(fatal, uncaught.get());
+            assertFalse(watcher.isRunning());
+        }
+    }
+
+    @Test
+    void keepsWatchingWhenTheOnlyRootIsDeletedAndCreatedAgain() throws Exception {
         final Path parent = temporaryDirectory.getParent();
         final Path root = Files.createTempDirectory(parent, "triumph-reload-watch-root-");
         final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
@@ -235,10 +492,9 @@ class SourceWatcherTest {
             deleteRecursively(root);
 
             await(() -> containsPath(batches, root));
-            await(() -> !watcher.isRunning());
+            assertTrue(watcher.isRunning());
 
             Files.createDirectory(root);
-            watcher.start();
             final Path recreated = root.resolve("Recreated.java");
             Files.writeString(recreated, "class Recreated {}");
             await(() -> containsChange(batches, recreated, WatchEventKind.CREATED));
@@ -355,7 +611,6 @@ class SourceWatcherTest {
         final List<Long> timeouts = new CopyOnWriteArrayList<>();
         final AtomicLong now = new AtomicLong(5_000_000_000L);
         final AtomicInteger polls = new AtomicInteger();
-        Files.createDirectory(temporaryDirectory.resolve("fresh"));
         final long pollNanos = Duration.ofMillis(300).toNanos();
         final long quietNanos = Duration.ofMillis(250).toNanos();
         final WatcherConfig config = new WatcherConfig(
@@ -374,6 +629,7 @@ class SourceWatcherTest {
             (service, timeoutNanos) -> {
                 timeouts.add(timeoutNanos);
                 if (polls.incrementAndGet() == 1) {
+                    unchecked(() -> Files.createDirectory(temporaryDirectory.resolve("fresh")));
                     return scriptedKey(temporaryDirectory, StandardWatchEventKinds.ENTRY_CREATE, Path.of("fresh"));
                 }
                 now.addAndGet(quietNanos);
@@ -755,6 +1011,54 @@ class SourceWatcherTest {
         return new QuietCapture(batches, timeouts);
     }
 
+    /** The second poll creates a directory, discards what the service says about it, and reports an overflow. */
+    private SourceWatcher overflowingWatcher(final Path root, final Path created, final List<WatchBatch> batches,
+                                             final java.util.function.BooleanSupplier refused) {
+        final AtomicInteger polls = new AtomicInteger();
+        return new SourceWatcher(Set.of(root), testConfig(), batches::add, System::nanoTime,
+            (service, timeoutNanos) -> {
+                if (polls.incrementAndGet() != 2) {
+                    return service.poll(timeoutNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
+                }
+                unchecked(() -> Files.createDirectories(created));
+                WatchKey lost = service.poll(15, java.util.concurrent.TimeUnit.SECONDS);
+                while (lost != null) {
+                    lost.pollEvents();
+                    lost.reset();
+                    lost = service.poll(300, java.util.concurrent.TimeUnit.MILLISECONDS);
+                }
+                return scriptedKey(root, StandardWatchEventKinds.OVERFLOW, null);
+            }, (service, directory) -> {
+                if (refused.getAsBoolean()) {
+                    throw new IOException("injected registration failure");
+                }
+            });
+    }
+
+    private static void directoryLink(final Path link, final Path target) throws Exception {
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            final Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString())
+                .redirectErrorStream(true).start();
+            final String output = new String(process.getInputStream().readAllBytes());
+            assertEquals(0, process.waitFor(), output);
+        } else {
+            Files.createSymbolicLink(link, target);
+        }
+    }
+
+    private static void unchecked(final FileAction action) {
+        try {
+            action.run();
+        } catch (final IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+        }
+    }
+
+    @FunctionalInterface
+    private interface FileAction {
+        void run() throws IOException;
+    }
+
     private SourceWatcher watcher(final WatchBatchListener listener) {
         return new SourceWatcher(Set.of(temporaryDirectory), testConfig(), listener);
     }
@@ -779,19 +1083,19 @@ class SourceWatcherTest {
         );
     }
 
-    private static WatchKey scriptedKey(
+    private static <T> WatchKey scriptedKey(
         final Path directory,
-        final WatchEvent.Kind<Path> kind,
-        final Path context
+        final WatchEvent.Kind<T> kind,
+        final T context
     ) {
-        final WatchEvent<Path> event = new WatchEvent<>() {
+        final WatchEvent<T> event = new WatchEvent<>() {
             @Override
-            public Kind<Path> kind() {
+            public Kind<T> kind() {
                 return kind;
             }
 
             @Override
-            public Path context() {
+            public T context() {
                 return context;
             }
 
@@ -869,6 +1173,17 @@ class SourceWatcherTest {
             Thread.sleep(25);
         }
         assertTrue(condition.getAsBoolean(), "condition did not become true before the deadline");
+    }
+
+    private void assertNoFurtherPath(final List<WatchBatch> batches, final Path path) throws InterruptedException {
+        Thread.sleep(500);
+        assertFalse(containsPath(batches, path), () -> "unexpected entry for " + path);
+    }
+
+    private static void assertNoWatcherThread() {
+        assertTrue(Thread.getAllStackTraces().keySet().stream()
+            .noneMatch(thread -> thread.getName().equals("triumph-reload-source-watcher") && thread.isAlive()),
+            "close must end the watcher thread");
     }
 
     private void assertNoBatches(final List<WatchBatch> batches) throws InterruptedException {

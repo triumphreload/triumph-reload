@@ -1,6 +1,7 @@
 package com.triumphinteractive.reload.grails;
 
 import com.triumphinteractive.reload.core.FatalErrors;
+import com.triumphinteractive.reload.core.FileLockRetry;
 import com.triumphinteractive.reload.engine.RetiredClasses;
 import com.triumphinteractive.reload.engine.SiblingClassOutputs;
 import java.io.IOException;
@@ -114,7 +115,7 @@ final class RetiredJavaClasses {
             final Path classFile = entry.getKey();
             final Path backup = directory.resolve(retired.size() + ".class");
             retired.add(new Retired(output, classFile, backup, entry.getValue().bytes()));
-            Files.move(classFile, backup, StandardCopyOption.ATOMIC_MOVE);
+            FileLockRetry.run(classFile, () -> Files.move(classFile, backup, StandardCopyOption.ATOMIC_MOVE));
             final byte[] moved = Files.readAllBytes(backup);
             if (!Arrays.equals(moved, entry.getValue().bytes())) {
                 // Restoring must bring back the file that was moved, not the one that was checked.
@@ -220,7 +221,7 @@ final class RetiredJavaClasses {
                 throw new IOException("the staged class is missing");
             }
             // Without REPLACE_EXISTING, a class that appears right now fails the move instead of being lost.
-            Files.move(entry.backup(), entry.classFile());
+            FileLockRetry.run(entry.classFile(), () -> Files.move(entry.backup(), entry.classFile()));
         }
         if (!Arrays.equals(entry.bytes(), Files.readAllBytes(entry.classFile()))) {
             throw new IOException("another build wrote a different class in the meantime");

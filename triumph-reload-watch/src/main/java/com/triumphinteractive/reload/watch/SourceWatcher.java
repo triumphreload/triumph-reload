@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.FileSystems;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardWatchEventKinds;
@@ -25,6 +26,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import com.triumphinteractive.reload.core.DirectoryLinks;
+import com.triumphinteractive.reload.core.FatalErrors;
 
 /**
  * Watches source directories recursively and delivers debounced, filtered file changes.
@@ -36,6 +39,17 @@ import java.util.function.Predicate;
  * <p>A watch-service overflow or an accumulated batch larger than the configured maximum is
  * represented by synthetic entries for every configured root. Consumers can detect this through
  * {@link WatchBatch#roots()} and elect to perform a full rebuild.</p>
+ *
+ * <p>A root that does not exist yet, or that disappears while it is watched, never ends the watching of the
+ * others. The watcher looks for it once per poll interval and reports its files as created when it is there.
+ * A watched directory that disappears is represented by an entry for the directory itself, because the
+ * events of the files inside it may be lost. The same entry is added for a root that was lost and is back.</p>
+ *
+ * <p>A root that is replaced between two looks is recognized by its identity, not by its absence. After an
+ * overflow the watched directories are compared with the file system, because the events that announce new
+ * directories may be among the lost ones. A directory that cannot be watched yet is tried again once per poll
+ * interval, and is represented by an entry for itself when that succeeds. Symbolic links and Windows junctions
+ * are never followed.</p>
  */
 public final class SourceWatcher implements AutoCloseable {
     private static final System.Logger LOGGER = System.getLogger(SourceWatcher.class.getName());
@@ -55,14 +69,13 @@ public final class SourceWatcher implements AutoCloseable {
     private final Object lifecycleLock = new Object();
 
     private boolean running;
-    private boolean stopAfterDelivery;
     private WatchService watchService;
     private Thread watchThread;
 
     /**
      * Creates a watcher for the supplied source roots.
      *
-     * @param roots existing source directories to watch recursively
+     * @param roots source directories to watch recursively; one that does not exist is watched once it is created
      * @param config polling, filtering, and batching settings
      * @param listener recipient for non-empty debounced batches
      */
@@ -95,8 +108,8 @@ public final class SourceWatcher implements AutoCloseable {
     }
 
     /**
-     * Test seam. A null poller uses {@link WatchService#poll(long, TimeUnit)}. A null registrar uses
-     * recursive watch registration. The ticker must be monotonic for quiet-period measurement.
+     * Test seam. A null poller uses {@link WatchService#poll(long, TimeUnit)}. A null registrar injects no
+     * registration failures. The ticker must be monotonic for quiet-period measurement.
      */
     SourceWatcher(
         final Set<Path> roots,
@@ -144,20 +157,23 @@ public final class SourceWatcher implements AutoCloseable {
                 return;
             }
             final WatchService service = createWatchService();
+            final Registrations registrations = new Registrations(service, nanoTicker.getAsLong());
             try {
-                registerRoots(service);
+                registerRoots(registrations);
             } catch (final IOException exception) {
                 closeQuietly(service);
                 throw new UncheckedIOException("Unable to register source roots", exception);
+            } catch (final RuntimeException | Error failure) {
+                closeQuietly(service);
+                throw failure;
             }
 
-            stopAfterDelivery = false;
             running = true;
             watchService = service;
             watchThread = Thread.ofPlatform()
                 .daemon(true)
                 .name("triumph-reload-source-watcher")
-                .unstarted(() -> watchLoop(service));
+                .unstarted(() -> watchLoop(registrations));
             watchThread.start();
         }
     }
@@ -228,32 +244,171 @@ public final class SourceWatcher implements AutoCloseable {
         }
     }
 
-    private void registerRoots(final WatchService service) throws IOException {
+    private void registerRoots(final Registrations registrations) throws IOException {
         for (final Path root : roots) {
-            registerRecursively(service, root);
+            if (isWatchableRoot(root)) {
+                try {
+                    registerRecursively(registrations, root);
+                    continue;
+                } catch (final IOException failure) {
+                    if (isWatchableRoot(root)) {
+                        throw failure;
+                    }
+                    // Another process deleted the root in the meantime.
+                    registrations.forget(root);
+                }
+            }
+            registrations.missingRoots.add(root);
+            if (isLink(root)) {
+                LOGGER.log(System.Logger.Level.WARNING, "[triumph] the source root " + root
+                    + " is a symbolic link or junction and is not watched; configure the directory it points to");
+            } else {
+                LOGGER.log(System.Logger.Level.DEBUG,
+                    "The source root " + root + " does not exist yet; it is watched once it is created");
+            }
         }
     }
 
-    private void registerRecursively(final WatchService service, final Path root) throws IOException {
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(final Path directory, final BasicFileAttributes attributes)
-                throws IOException {
-                if (hasExcludedDirectory(directory)) {
-                    return FileVisitResult.SKIP_SUBTREE;
-                }
-                directory.register(
-                    service,
-                    StandardWatchEventKinds.ENTRY_CREATE,
-                    StandardWatchEventKinds.ENTRY_MODIFY,
-                    StandardWatchEventKinds.ENTRY_DELETE
-                );
-                return FileVisitResult.CONTINUE;
-            }
-        });
+    /** A root that is a link stays unwatched, as the walk does not follow it. */
+    private static boolean isWatchableRoot(final Path root) {
+        return isPlainDirectory(root);
     }
 
-    private void watchLoop(final WatchService service) {
+    private static boolean isPlainDirectory(final Path directory) {
+        return Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) && !isLink(directory);
+    }
+
+    /** What cannot be inspected is not known to be a link. Watching it then fails, or finds an ordinary directory. */
+    private static boolean isLink(final Path path) {
+        try {
+            return DirectoryLinks.isLink(path);
+        } catch (final IOException unavailable) {
+            return false;
+        }
+    }
+
+    /** Watches a whole tree, or fails. */
+    private void registerRecursively(final Registrations registrations, final Path root) throws IOException {
+        Files.walkFileTree(root, new RegisteringVisitor(registrations, false));
+    }
+
+    /**
+     * Brings the watched directories of a tree in line with the file system. Directories that cannot be watched
+     * are kept for a later attempt.
+     *
+     * @return the visitor with what changed
+     */
+    private RegisteringVisitor registerAvailable(final Registrations registrations, final Path start) {
+        final RegisteringVisitor visitor = new RegisteringVisitor(registrations, true);
+        try {
+            Files.walkFileTree(start, visitor);
+        } catch (final IOException failure) {
+            visitor.postpone(start, failure);
+        }
+        for (final Path directory : List.copyOf(registrations.directories.keySet())) {
+            // The events of a directory that was moved away would still arrive under its old path.
+            if (directory.startsWith(start) && !visitor.visited.contains(directory) && !isPlainDirectory(directory)) {
+                registrations.forget(directory);
+            }
+        }
+        return visitor;
+    }
+
+    /** Registers the directories of a tree that are not registered yet, or that replaced a registered one. */
+    private final class RegisteringVisitor extends SimpleFileVisitor<Path> {
+        private final Registrations registrations;
+        private final boolean postponeFailures;
+        private final Set<Path> visited = new LinkedHashSet<>();
+        private boolean added;
+        private boolean postponed;
+
+        private RegisteringVisitor(final Registrations registrations, final boolean postponeFailures) {
+            this.registrations = registrations;
+            this.postponeFailures = postponeFailures;
+        }
+
+        @Override
+        public FileVisitResult preVisitDirectory(final Path directory, final BasicFileAttributes attributes)
+            throws IOException {
+            if (hasExcludedDirectory(directory)) {
+                return FileVisitResult.SKIP_SUBTREE;
+            }
+            try {
+                if (DirectoryLinks.isLink(directory, attributes)) {
+                    reportLink(directory);
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                visited.add(directory);
+                if (registrations.isCurrent(directory, attributes)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                if (registrations.directories.containsKey(directory)) {
+                    registrations.forget(directory);
+                }
+                if (postponeFailures && directoryRegistrar != null) {
+                    directoryRegistrar.register(registrations.service, directory);
+                }
+                registrations.register(directory, attributes);
+                added = true;
+                return FileVisitResult.CONTINUE;
+            } catch (final IOException failure) {
+                failed(directory, failure);
+                return FileVisitResult.SKIP_SUBTREE;
+            }
+        }
+
+        @Override
+        public FileVisitResult visitFileFailed(final Path path, final IOException failure) throws IOException {
+            // The walk opens a directory before it asks whether to enter it.
+            if (hasExcludedDirectory(path)) {
+                return FileVisitResult.CONTINUE;
+            }
+            if (isLink(path)) {
+                reportLink(path);
+                return FileVisitResult.CONTINUE;
+            }
+            failed(path, failure);
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override
+        public FileVisitResult postVisitDirectory(final Path directory, final IOException failure) throws IOException {
+            if (failure != null) {
+                failed(directory, failure);
+            }
+            return FileVisitResult.CONTINUE;
+        }
+
+        private void failed(final Path path, final IOException failure) throws IOException {
+            if (!postponeFailures) {
+                throw failure;
+            }
+            postpone(path, failure);
+        }
+
+        private void postpone(final Path path, final IOException failure) {
+            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            postponed = true;
+            registrations.unwatched.add(path);
+            if (registrations.reportedDirectories.add(path)) {
+                LOGGER.log(System.Logger.Level.WARNING,
+                    "[triumph] the source directory " + path + " cannot be watched yet; trying again", failure);
+            }
+        }
+
+        private void reportLink(final Path link) {
+            if (registrations.reportedDirectories.add(link)) {
+                LOGGER.log(System.Logger.Level.WARNING, "[triumph] " + link
+                    + " is a symbolic link or junction and is not watched; configure the directory it points to "
+                    + "as a source root of its own");
+            }
+        }
+    }
+
+    private void watchLoop(final Registrations registrations) {
+        final WatchService service = registrations.service;
         final Map<Path, WatchedFile> pending = new LinkedHashMap<>();
         final EventMark mark = new EventMark();
         ResourceStamp candidate = null;
@@ -265,10 +420,13 @@ public final class SourceWatcher implements AutoCloseable {
                 final boolean shortWait = candidate != null || (hintCandidate != null && !hintFired);
                 final WatchKey key = poll(service, nextPollTimeoutNanos(mark.nanos,
                     shortWait ? RESOURCE_NANOS : quiet));
+                final Long previous = mark.nanos;
                 if (key != null) {
-                    final Long previous = mark.nanos;
-                    processKey(service, key, pending, mark);
-                    if (!Objects.equals(previous, mark.nanos) || pending.size() != 1) {
+                    processKey(registrations, key, pending, mark);
+                }
+                final boolean rootsChanged = checkRoots(registrations, pending, mark);
+                if (key != null || rootsChanged) {
+                    if (rootsChanged || !Objects.equals(previous, mark.nanos) || pending.size() != 1) {
                         candidate = quiet > RESOURCE_NANOS ? isolatedStamp(pending) : null;
                         if (candidate == null && !hintFired && speculativeHint != null && quiet > RESOURCE_NANOS) {
                             hintCandidate = singleFileStamp(pending);
@@ -304,23 +462,26 @@ public final class SourceWatcher implements AutoCloseable {
                 candidate = null;
                 hintCandidate = null;
                 hintFired = false;
+                if (registrations.repairNeeded) {
+                    repairRegistrations(registrations, pending);
+                }
                 deliver(pending, mark.instant);
                 pending.clear();
                 mark.clear();
-                if (stopAfterDelivery) {
-                    break;
-                }
             }
         } catch (final InterruptedException exception) {
             Thread.currentThread().interrupt();
         } catch (final java.nio.file.ClosedWatchServiceException ignored) {
             // Closing the service is the normal mechanism used by stop().
+        } catch (final RuntimeException | Error failure) {
+            LOGGER.log(System.Logger.Level.ERROR,
+                "[triumph] source watching stopped; restart the application to reload further changes", failure);
+            FatalErrors.rethrow(failure);
         } finally {
             closeQuietly(service);
             synchronized (lifecycleLock) {
                 if (watchThread == Thread.currentThread()) {
                     running = false;
-                    stopAfterDelivery = false;
                     watchService = null;
                     watchThread = null;
                 }
@@ -363,8 +524,181 @@ public final class SourceWatcher implements AutoCloseable {
         return Math.min(pollNanos, remaining);
     }
 
+    /**
+     * Looks for roots that came, went or were replaced, and tries again to watch the directories that could not
+     * be watched, at most once per poll interval.
+     *
+     * <p>Nothing watches the parent of a root, and moving a root away leaves its keys valid, so only a look at
+     * the file system shows such a change. A root that was replaced since the last look was never seen missing.</p>
+     *
+     * @return whether the batch changed
+     */
+    private boolean checkRoots(
+        final Registrations registrations,
+        final Map<Path, WatchedFile> pending,
+        final EventMark mark
+    ) {
+        final long now = nanoTicker.getAsLong();
+        if (now - registrations.lastRootCheck < config.pollInterval().toNanos()) {
+            return false;
+        }
+        registrations.lastRootCheck = now;
+        boolean changed = false;
+        for (final Path root : roots) {
+            final boolean present = isWatchableRoot(root);
+            if (registrations.missingRoots.contains(root)) {
+                changed |= present && watchReturnedRoot(registrations, root, pending, mark);
+            } else if (!present || registrations.isReplaced(root)) {
+                loseDirectory(registrations, root, pending, mark);
+                changed = true;
+            }
+        }
+        for (final Path directory : List.copyOf(registrations.unwatched)) {
+            changed |= retryDirectory(registrations, directory, pending, mark);
+        }
+        return changed;
+    }
+
+    private boolean retryDirectory(
+        final Registrations registrations,
+        final Path directory,
+        final Map<Path, WatchedFile> pending,
+        final EventMark mark
+    ) {
+        registrations.unwatched.remove(directory);
+        final Instant detectedAt = Instant.now();
+        if (!isPlainDirectory(directory) || !registerAvailable(registrations, directory).added) {
+            return false;
+        }
+        // Whatever changed in it while it was not watched can only be found by comparing the directory.
+        recordChange(pending, directory, WatchEventKind.MODIFIED, detectedAt);
+        findRegisteredRoots(registrations, pending, detectedAt);
+        markEvent(mark, detectedAt);
+        LOGGER.log(System.Logger.Level.INFO, "[triumph] watching the source directory " + directory + " now");
+        return true;
+    }
+
+    /**
+     * Finds the directories whose events an overflow discarded. The batch that is about to be delivered asks for
+     * a comparison of every root, so watching them first leaves no gap.
+     */
+    private void repairRegistrations(final Registrations registrations, final Map<Path, WatchedFile> pending) {
+        registrations.repairNeeded = false;
+        for (final Path root : roots) {
+            if (!registrations.missingRoots.contains(root) && isWatchableRoot(root)) {
+                registerAvailable(registrations, root);
+            }
+        }
+        findRegisteredRoots(registrations, pending, Instant.now());
+    }
+
+    /** A missing root inside a watched directory is registered together with it. */
+    private void findRegisteredRoots(
+        final Registrations registrations,
+        final Map<Path, WatchedFile> pending,
+        final Instant detectedAt
+    ) {
+        for (final Path root : List.copyOf(registrations.missingRoots)) {
+            if (registrations.directories.containsKey(root)) {
+                rootFound(registrations, root, pending, detectedAt);
+            }
+        }
+    }
+
+    private boolean watchReturnedRoot(
+        final Registrations registrations,
+        final Path root,
+        final Map<Path, WatchedFile> pending,
+        final EventMark mark
+    ) {
+        final Instant detectedAt = Instant.now();
+        try {
+            // Watch first. A file that is written in between is then reported twice instead of not at all.
+            registerRecursively(registrations, root);
+            recordExistingIncludedFiles(root, pending, detectedAt);
+        } catch (final IOException failure) {
+            // A build or checkout may still be writing the directory. The next look tries again.
+            if (isWatchableRoot(root) && registrations.reportedRoots.add(root)) {
+                LOGGER.log(System.Logger.Level.WARNING,
+                    "[triumph] the source root " + root + " cannot be watched yet; trying again", failure);
+            }
+            return false;
+        }
+        rootFound(registrations, root, pending, detectedAt);
+        markEvent(mark, detectedAt);
+        return true;
+    }
+
+    private void rootFound(
+        final Registrations registrations,
+        final Path root,
+        final Map<Path, WatchedFile> pending,
+        final Instant detectedAt
+    ) {
+        registrations.missingRoots.remove(root);
+        registrations.reportedRoots.remove(root);
+        if (registrations.lostRoots.remove(root)) {
+            // Files that did not return can only be found by comparing the whole root.
+            recordChange(pending, root, WatchEventKind.MODIFIED, detectedAt);
+        }
+        LOGGER.log(System.Logger.Level.INFO, "[triumph] watching the source root " + root + " now");
+    }
+
+    /** Reports a watched directory that was deleted or moved, and watches it again if it is already back. */
+    private void loseDirectory(
+        final Registrations registrations,
+        final Path directory,
+        final Map<Path, WatchedFile> pending,
+        final EventMark mark
+    ) {
+        final Instant detectedAt = Instant.now();
+        registrations.forget(directory);
+        // A recursive delete loses the inner directories first. The outer one stands for them now.
+        pending.keySet().removeIf(path -> path.startsWith(directory) && !roots.contains(path) && !isIncluded(path));
+        recordChange(pending, directory, WatchEventKind.DELETED, detectedAt);
+        markEvent(mark, detectedAt);
+        if (roots.contains(directory)) {
+            registrations.missingRoots.add(directory);
+            if (registrations.lostRoots.add(directory)) {
+                LOGGER.log(System.Logger.Level.WARNING, "[triumph] the source root " + directory
+                    + " is gone. The other source roots are still watched, and this one is watched again when "
+                    + "it is back.");
+            }
+            if (isWatchableRoot(directory)) {
+                watchReturnedRoot(registrations, directory, pending, mark);
+            }
+        } else if (isPlainDirectory(directory)) {
+            watchCreatedDirectory(registrations, directory, pending, mark, detectedAt);
+        }
+    }
+
+    private void watchCreatedDirectory(
+        final Registrations registrations,
+        final Path directory,
+        final Map<Path, WatchedFile> pending,
+        final EventMark mark,
+        final Instant detectedAt
+    ) {
+        final boolean postponed = registerAvailable(registrations, directory).postponed;
+        findRegisteredRoots(registrations, pending, detectedAt);
+        if (postponed) {
+            flagFullRebuild(pending, detectedAt);
+        } else {
+            try {
+                recordExistingIncludedFiles(directory, pending, detectedAt);
+            } catch (final IOException exception) {
+                LOGGER.log(System.Logger.Level.WARNING,
+                    "Unable to read the created source directory " + directory, exception);
+                flagFullRebuild(pending, detectedAt);
+            }
+        }
+        // A failed registration is itself an event. Without this mark, root markers from the first event can
+        // never become eligible for delivery.
+        markEvent(mark, detectedAt);
+    }
+
     private void processKey(
-        final WatchService service,
+        final Registrations registrations,
         final WatchKey key,
         final Map<Path, WatchedFile> pending,
         final EventMark mark
@@ -373,25 +707,21 @@ public final class SourceWatcher implements AutoCloseable {
         for (final WatchEvent<?> event : key.pollEvents()) {
             final Instant detectedAt = Instant.now();
             if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
+                registrations.repairNeeded = true;
                 flagFullRebuild(pending, detectedAt);
                 markEvent(mark, detectedAt);
                 continue;
             }
 
             final Path changedPath = directory.resolve((Path) event.context()).toAbsolutePath().normalize();
-            if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE && Files.isDirectory(changedPath)
+            if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE && isPlainDirectory(changedPath)
                 && !hasExcludedDirectory(changedPath)) {
-                try {
-                    registerCreatedDirectory(service, changedPath);
-                    recordExistingIncludedFiles(changedPath, pending, detectedAt);
-                    markEvent(mark, detectedAt);
-                } catch (final IOException exception) {
-                    LOGGER.log(System.Logger.Level.WARNING, "Unable to register created source directory " + changedPath, exception);
-                    flagFullRebuild(pending, detectedAt);
-                    // A failed registration is itself an event. Without this mark, root markers from
-                    // the first event can never become eligible for delivery.
-                    markEvent(mark, detectedAt);
-                }
+                watchCreatedDirectory(registrations, changedPath, pending, mark, detectedAt);
+            } else if (event.kind() == StandardWatchEventKinds.ENTRY_DELETE
+                && registrations.directories.containsKey(changedPath)) {
+                // Moving a directory away keeps its key valid, so this event is the only sign of it.
+                loseDirectory(registrations, changedPath, pending, mark);
+                continue;
             }
             if (!isIncluded(changedPath)) {
                 continue;
@@ -402,22 +732,10 @@ public final class SourceWatcher implements AutoCloseable {
             }
             markEvent(mark, detectedAt);
         }
-        if (!key.reset()) {
-            final Instant invalidatedAt = Instant.now();
-            flagFullRebuild(pending, invalidatedAt);
-            markEvent(mark, invalidatedAt);
-            if (roots.contains(directory)) {
-                stopAfterDelivery = true;
-            }
+        // The key of a directory that was already reported as lost, or replaced, says nothing new.
+        if (!key.reset() && registrations.isRegisteredWith(directory, key)) {
+            loseDirectory(registrations, directory, pending, mark);
         }
-    }
-
-    private void registerCreatedDirectory(final WatchService service, final Path directory) throws IOException {
-        if (directoryRegistrar != null) {
-            directoryRegistrar.register(service, directory);
-            return;
-        }
-        registerRecursively(service, directory);
     }
 
     private void markEvent(final EventMark mark, final Instant detectedAt) {
@@ -431,8 +749,18 @@ public final class SourceWatcher implements AutoCloseable {
     ) throws IOException {
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
-            public FileVisitResult preVisitDirectory(final Path directory, final BasicFileAttributes attributes) {
-                return hasExcludedDirectory(directory) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            public FileVisitResult preVisitDirectory(final Path directory, final BasicFileAttributes attributes)
+                throws IOException {
+                return hasExcludedDirectory(directory) || DirectoryLinks.isLink(directory, attributes)
+                    ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(final Path path, final IOException failure) throws IOException {
+                if (hasExcludedDirectory(path) || isLink(path)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                throw failure;
             }
 
             @Override
@@ -487,6 +815,7 @@ public final class SourceWatcher implements AutoCloseable {
         try {
             speculativeHint.accept(path);
         } catch (final Throwable exception) {
+            FatalErrors.rethrow(exception);
             LOGGER.log(System.Logger.Level.DEBUG, "Speculative watcher hint failed for " + path, exception);
         }
     }
@@ -499,6 +828,7 @@ public final class SourceWatcher implements AutoCloseable {
             listener.onBatch(new WatchBatch(List.copyOf(pending.values()), quietSince));
         } catch (final Throwable exception) {
             LOGGER.log(System.Logger.Level.ERROR, "Source watcher listener failed", exception);
+            FatalErrors.rethrow(exception);
         }
     }
 
@@ -668,6 +998,106 @@ public final class SourceWatcher implements AutoCloseable {
         }
     }
 
+    /** What one watch loop registered. The starting thread fills it, and afterwards only the loop uses it. */
+    private static final class Registrations {
+        private final WatchService service;
+        private final Map<Path, Registration> directories = new LinkedHashMap<>();
+        /** Roots that are not there now. */
+        private final Set<Path> missingRoots = new LinkedHashSet<>();
+        /** Missing roots that were watched before. */
+        private final Set<Path> lostRoots = new LinkedHashSet<>();
+        private final Set<Path> reportedRoots = new LinkedHashSet<>();
+        /** Directories that could not be watched and are tried again. */
+        private final Set<Path> unwatched = new LinkedHashSet<>();
+        private final Set<Path> reportedDirectories = new LinkedHashSet<>();
+        /** Whether events that announce directories may have been discarded. */
+        private boolean repairNeeded;
+        private long lastRootCheck;
+
+        private Registrations(final WatchService service, final long startedAt) {
+            this.service = service;
+            this.lastRootCheck = startedAt;
+        }
+
+        private void forget(final Path directory) {
+            directories.entrySet().removeIf(entry -> {
+                if (!entry.getKey().startsWith(directory)) {
+                    return false;
+                }
+                entry.getValue().key().cancel();
+                return true;
+            });
+            unwatched.removeIf(path -> path.startsWith(directory));
+        }
+
+        private void register(final Path directory, final BasicFileAttributes attributes) throws IOException {
+            directories.put(directory, new Registration(keyFor(directory), attributes.fileKey()));
+            unwatched.remove(directory);
+        }
+
+        private boolean isRegisteredWith(final Path directory, final WatchKey key) {
+            final Registration registration = directories.get(directory);
+            return registration != null && registration.key() == key;
+        }
+
+        private boolean isReplaced(final Path directory) {
+            try {
+                return !isCurrent(directory,
+                    Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS));
+            } catch (final IOException unavailable) {
+                // The next look decides whether the directory is gone.
+                return false;
+            }
+        }
+
+        /**
+         * Returns whether the directory at a path is the one that was registered there.
+         *
+         * <p>Windows offers no file key. There the watch service itself recognizes a directory it already
+         * watches and returns the same key for it. That is not asked elsewhere, because the polling service of
+         * macOS starts a new comparison with every registration and would lose changes.</p>
+         */
+        private boolean isCurrent(final Path directory, final BasicFileAttributes attributes) throws IOException {
+            final Registration registration = directories.get(directory);
+            if (registration == null || !registration.key().isValid()) {
+                return false;
+            }
+            return registration.fileKey() == null
+                ? keyFor(directory) == registration.key()
+                : registration.fileKey().equals(attributes.fileKey());
+        }
+
+        private WatchKey keyFor(final Path directory) throws IOException {
+            final WatchKey key = watch(directory);
+            if (directory.equals(key.watchable()) || isSameDirectory((Path) key.watchable(), directory)) {
+                return key;
+            }
+            // The service still knows the directory under the path it was moved from.
+            key.cancel();
+            return watch(directory);
+        }
+
+        private WatchKey watch(final Path directory) throws IOException {
+            return directory.register(
+                service,
+                StandardWatchEventKinds.ENTRY_CREATE,
+                StandardWatchEventKinds.ENTRY_MODIFY,
+                StandardWatchEventKinds.ENTRY_DELETE
+            );
+        }
+
+        private static boolean isSameDirectory(final Path first, final Path second) {
+            try {
+                return Files.isSameFile(first, second);
+            } catch (final IOException unavailable) {
+                return false;
+            }
+        }
+    }
+
+    /** The key of a watched directory, and the identity the directory had, which is null on Windows. */
+    private record Registration(WatchKey key, Object fileKey) { }
+
     private static final class EventMark {
         private Instant instant;
         private Long nanos;
@@ -694,7 +1124,7 @@ interface WatchPoller {
 }
 
 /**
- * Replaces recursive registration of a newly created directory so tests can inject an
+ * Runs before a directory that appeared after the start is registered, so tests can inject an
  * {@link IOException} without depending on filesystem permissions.
  */
 @FunctionalInterface

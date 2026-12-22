@@ -24,6 +24,7 @@ import org.gradle.process.CommandLineArgumentProvider;
 import java.io.File;
 import java.io.IOException;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -108,12 +109,10 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
             task.setClasspath(main.getRuntimeClasspath().plus(runtimeClasspath).plus(project.files(launcherArtifact())));
             task.getJavaLauncher().set(jbrLauncher);
             task.onlyIf(ignored -> extension.getEnabled().get());
-            task.getJvmArgumentProviders().add(new ReloadArgumentProvider(
-                extension,
-                agentJarPath,
-                project.getLayout().getBuildDirectory().dir("resources/main")
-                    .map(directory -> directory.getAsFile().getAbsolutePath())));
+            final Provider<String> resourceOutput = resourceOutput(project);
+            task.getJvmArgumentProviders().add(new ReloadArgumentProvider(extension, agentJarPath, resourceOutput));
             addRuntimeGuard(task, extension, agentJarPath);
+            createResourceOutput(task, resourceOutput);
         });
         project.getTasks().register("triumphReloadInfo", TriumphReloadInfoTask.class, task -> {
             task.setGroup("help");
@@ -337,13 +336,32 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
                     task.classpath(runtimeClasspath);
                     task.getJavaLauncher().set(jbrLauncher);
                     extension.getMainClass().convention(task.getMainClass());
-                    task.getJvmArgumentProviders().add(new ReloadArgumentProvider(
-                        extension,
-                        agentJarPath,
-                        project.getLayout().getBuildDirectory().dir("resources/main")
-                            .map(directory -> directory.getAsFile().getAbsolutePath())));
+                    final Provider<String> resourceOutput = resourceOutput(project);
+                    task.getJvmArgumentProviders().add(
+                        new ReloadArgumentProvider(extension, agentJarPath, resourceOutput));
                     addRuntimeGuard(task, extension, agentJarPath);
+                    createResourceOutput(task, resourceOutput);
                 });
+        });
+    }
+
+    private static Provider<String> resourceOutput(final Project project) {
+        return project.getLayout().getBuildDirectory().dir("resources/main")
+            .map(directory -> directory.getAsFile().getAbsolutePath());
+    }
+
+    /**
+     * Creates the resource output before the JVM starts. The application class loader ignores a class
+     * path directory that is missing at that moment, so an application without resources could never see
+     * the first resource that is added while it runs.
+     */
+    private static void createResourceOutput(final JavaExec task, final Provider<String> resourceOutput) {
+        task.doFirst(ignored -> {
+            try {
+                Files.createDirectories(Path.of(resourceOutput.get()));
+            } catch (final IOException failure) {
+                throw new GradleException("Cannot create the resource output directory " + resourceOutput.get(), failure);
+            }
         });
     }
 

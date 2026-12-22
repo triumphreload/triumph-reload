@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -19,6 +20,7 @@ import org.springframework.context.support.ReloadableResourceBundleMessageSource
 import org.springframework.context.support.ResourceBundleMessageSource;
 import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.ResourceEvictionHandler;
 import com.triumphinteractive.reload.engine.SpringMessageSourceCacheEvictor;
 
@@ -69,7 +71,7 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
                     || !(context.getEnvironment() instanceof org.springframework.core.env.ConfigurableEnvironment environment)) {
                     return List.of();
                 }
-                final SpringResourceOutputPublisher.InputSnapshot inputs = new SpringResourceOutputPublisher.InputSnapshot();
+                final SpringResourceOutputPublisher.InputSnapshot inputs = resourceOutputPublisher.newInputs();
                 for (final Path resource : classifiedResources) {
                     inputs.read(resource);
                 }
@@ -105,6 +107,19 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
      */
     @Override
     public EvictionOutcome evict(final List<Path> changedResources) {
+        return evict(changedResources, content -> { });
+    }
+
+    /**
+     * Clears the same caches as {@link #evict(List)} and reports the published bytes and deletions.
+     *
+     * @param changedResources immutable, non-null resource paths in the reload batch
+     * @param published receives what a successful eviction wrote to the runtime output
+     * @return a non-null result with the number of cleared caches
+     */
+    @Override
+    public EvictionOutcome evict(final List<Path> changedResources, final Consumer<PublishedContent> published) {
+        Objects.requireNonNull(published, "published");
         final List<Path> resources = List.copyOf(Objects.requireNonNull(changedResources, "changedResources"));
         final long startedAt = System.nanoTime();
         synchronized (RESOURCE_PUBLICATION_MONITOR) {
@@ -119,7 +134,7 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
             }
             resourceCaches.forEach(GenerationResourceCache::beginPublication);
             try {
-                return publishAndEvict(resources, startedAt, context, resourceCaches);
+                return publishAndEvict(resources, startedAt, context, resourceCaches, published);
             } finally {
                 resourceCaches.forEach(GenerationResourceCache::endPublication);
             }
@@ -130,11 +145,12 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
         final List<Path> resources,
         final long startedAt,
         final ConfigurableApplicationContext context,
-        final List<GenerationResourceCache> resourceCaches
+        final List<GenerationResourceCache> resourceCaches,
+        final Consumer<PublishedContent> published
     ) {
         final LoggingConfigurationReloader.Session loggingSession;
         final SpringResourceOutputPublisher.InputSnapshot inputs = classifiedInputs != null
-            && classifiedResources.equals(resources) ? classifiedInputs : new SpringResourceOutputPublisher.InputSnapshot();
+            && classifiedResources.equals(resources) ? classifiedInputs : resourceOutputPublisher.newInputs();
         discardClassification();
         try {
             for (final Path resource : resources) {
@@ -215,9 +231,11 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
         }
         if (clearedCacheCount == 0) {
             if (resources.stream().allMatch(path -> isWebResource(path) || isTemplate(path))) {
+                published.accept(publication.content());
                 return EvictionOutcome.success(0, duration, "Published Spring web resources; no cache exposed.");
             }
             if (resources.stream().allMatch(path -> isWebResource(path) || isTemplate(path) || loggingSession.handles(path))) {
+                published.accept(publication.content());
                 return EvictionOutcome.success(0, duration,
                     "Published Spring resources and logging configuration; no level changed for the active profiles.");
             }
@@ -237,6 +255,7 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
         final String detail = loggingApplied
             ? "Reconfigured logging. Cleared " + (clearedCacheCount - 1) + " Spring resource cache(s)."
             : "Cleared " + clearedCacheCount + " Spring resource cache(s).";
+        published.accept(publication.content());
         return EvictionOutcome.success(clearedCacheCount, duration, detail);
     }
 

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.TransactionalResourcePublisher;
 
 /** Publishes Spring resource output through the engine's context transaction SPI. */
@@ -47,6 +48,11 @@ public final class SpringTransactionalResourcePublisher implements Transactional
             @Override
             public void rollback() throws IOException {
                 delegate.rollback();
+            }
+
+            @Override
+            public PublishedContent published() {
+                return delegate.content();
             }
         };
     }

@@ -1,6 +1,7 @@
 package com.triumphinteractive.reload.grails;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,8 +14,13 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 class GrailsLoopbackPortHolderTest {
     @Test
@@ -58,6 +64,62 @@ class GrailsLoopbackPortHolderTest {
                 writer.flush();
                 assertEquals("backend|GET /ipv4", reader.readLine());
             }
+        }
+    }
+
+    @Test
+    void keepsAcceptingAfterATransientAcceptFailure() throws IOException {
+        final AtomicInteger calls = new AtomicInteger();
+        try (EchoBackend backend = new EchoBackend(0, "backend");
+             GrailsLoopbackPortHolder holder = new GrailsLoopbackPortHolder(0, "127.0.0.1", backend.port(), server -> {
+                 final int call = calls.incrementAndGet();
+                 if (call == 1 || call == 3) {
+                     throw new IOException("injected: too many open files");
+                 }
+                 return server.accept();
+             })) {
+            assertEquals("backend|GET /first", request(holder.publicPort(), "GET /first"));
+            assertEquals("backend|GET /second", request(holder.publicPort(), "GET /second"));
+            assertTrue(calls.get() >= 4, "both injected failures must have happened: " + calls);
+            assertTrue(holder.isListening());
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void closeEndsTheBackoffOfAnAcceptLoopThatKeepsFailing() throws Exception {
+        final CountDownLatch failures = new CountDownLatch(3);
+        final AtomicReference<Thread> loop = new AtomicReference<>();
+        final GrailsLoopbackPortHolder holder = new GrailsLoopbackPortHolder(0, "127.0.0.1", 1, server -> {
+            loop.set(Thread.currentThread());
+            failures.countDown();
+            throw new IOException("injected permanent failure");
+        });
+        try {
+            assertTrue(failures.await(10, TimeUnit.SECONDS), "the loop must try again after each failure");
+        } finally {
+            holder.close();
+        }
+        assertTrue(loop.get().join(java.time.Duration.ofSeconds(10)), "close must end the accept thread");
+        assertFalse(holder.isListening());
+    }
+
+    @Test
+    @Timeout(20)
+    void aFatalErrorEndsTheLoopAndReleasesThePort() throws Exception {
+        final AtomicReference<Thread> loop = new AtomicReference<>();
+        final AtomicInteger calls = new AtomicInteger();
+        final CountDownLatch started = new CountDownLatch(1);
+        try (GrailsLoopbackPortHolder holder = new GrailsLoopbackPortHolder(0, "127.0.0.1", 1, server -> {
+            loop.set(Thread.currentThread());
+            calls.incrementAndGet();
+            started.countDown();
+            throw new IOException("wrapper", new OutOfMemoryError("injected"));
+        })) {
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            assertTrue(loop.get().join(java.time.Duration.ofSeconds(10)), "a fatal error must not be retried");
+            assertEquals(1, calls.get());
+            assertFalse(holder.isListening(), "a port nobody answers on must not stay bound");
         }
     }
 

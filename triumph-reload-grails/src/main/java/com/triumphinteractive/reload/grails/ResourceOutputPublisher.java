@@ -1,10 +1,9 @@
 package com.triumphinteractive.reload.grails;
 
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -13,10 +12,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import com.triumphinteractive.reload.core.FatalErrors;
+import com.triumphinteractive.reload.core.FileLockRetry;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.ResourcePathGuard;
 
 /** Atomically copies watched resources into runtime output directories with batch rollback. */
 public final class ResourceOutputPublisher implements ResourcePublisher {
+    private static final System.Logger LOGGER = System.getLogger(ResourceOutputPublisher.class.getName());
     private final List<Mapping> mappings;
     private final SnapshotRestorer snapshotRestorer;
 
@@ -40,6 +42,7 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
     public PublishedResources publish(final List<Path> changedPaths) throws IOException {
         final Map<Path, Snapshot> snapshots = new LinkedHashMap<>();
         final Map<Path, Path> runtimeResources = new LinkedHashMap<>();
+        final PublishedContent.Builder content = PublishedContent.builder();
         try {
             for (final Path changedPath : List.copyOf(Objects.requireNonNull(changedPaths, "changedPaths"))) {
                 final Path source = Objects.requireNonNull(changedPath, "changed path").toAbsolutePath().normalize();
@@ -60,7 +63,7 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
                 if (!snapshots.containsKey(target)) {
                     snapshots.put(target, snapshot(mapping.outputRoot(), target));
                 }
-                publishOne(mapping.sourceRoot(), source, mapping.outputRoot(), target);
+                publishOne(mapping.sourceRoot(), source, mapping.outputRoot(), target, content);
                 runtimeResources.put(source, target);
             }
         } catch (final IOException | RuntimeException | Error failure) {
@@ -70,7 +73,7 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
             }
             throw new ResourcePublicationException(failure, rollbackFailure);
         }
-        return new Publication(new ArrayList<>(snapshots.values()), runtimeResources);
+        return new Publication(new ArrayList<>(snapshots.values()), runtimeResources, content.build());
     }
 
     private Optional<Mapping> mappingFor(final Path source) {
@@ -80,28 +83,32 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
     }
 
     private static Snapshot snapshot(final Path outputRoot, final Path target) throws IOException {
-        return Files.exists(target)
-            ? new Snapshot(outputRoot, target, true, Files.readAllBytes(target))
-            : new Snapshot(outputRoot, target, false, new byte[0]);
+        return ResourcePathGuard.read(outputRoot, target)
+            .map(bytes -> new Snapshot(outputRoot, target, true, bytes))
+            .orElseGet(() -> new Snapshot(outputRoot, target, false, new byte[0]));
     }
 
     private static void publishOne(
         final Path sourceRoot,
         final Path source,
         final Path outputRoot,
-        final Path target
+        final Path target,
+        final PublishedContent.Builder content
     ) throws IOException {
-        ResourcePathGuard.requireContainedWithoutSymbolicLinks(sourceRoot, source);
+        // The source can change at any time, so the bytes that are read once here are the published ones.
+        final Optional<byte[]> bytes = ResourcePathGuard.read(sourceRoot, source);
         ResourcePathGuard.requireContainedWithoutSymbolicLinks(outputRoot, target);
-        if (!Files.exists(source)) {
-            Files.deleteIfExists(target);
+        if (bytes.isEmpty()) {
+            FileLockRetry.deleteIfExists(target);
+            content.deleted(source);
             return;
         }
         final Path parent = Objects.requireNonNull(target.getParent(), "resource target parent");
         Files.createDirectories(parent);
         ResourcePathGuard.requireContainedWithoutSymbolicLinks(outputRoot, target);
         replaceThroughTemporary(Files.createTempFile(parent, ".triumph-reload-", ".tmp"), target,
-            temporary -> Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING));
+            temporary -> Files.write(temporary, bytes.orElseThrow()));
+        content.written(source, bytes.orElseThrow());
     }
 
     private static void replaceThroughTemporary(
@@ -111,10 +118,12 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
     ) throws IOException {
         try {
             content.write(temporary);
-            moveReplacing(temporary, target);
+            FileLockRetry.replace(temporary, target);
+            // A replacement that had to copy leaves the temporary file behind.
+            deleteLeftover(temporary);
         } catch (final IOException | RuntimeException | Error failure) {
             try {
-                Files.deleteIfExists(temporary);
+                FileLockRetry.deleteIfExists(temporary);
             } catch (final IOException | RuntimeException | Error cleanupFailure) {
                 // Only a fatal cleanup failure may replace the original one.
                 FatalErrors.rethrow(FatalErrors.combine(failure, cleanupFailure));
@@ -148,7 +157,7 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
             writeAtomically(outputRoot, target, bytes);
         } else {
             ResourcePathGuard.requireContainedWithoutSymbolicLinks(outputRoot, target);
-            Files.deleteIfExists(target);
+            FileLockRetry.deleteIfExists(target);
         }
     }
 
@@ -161,11 +170,13 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
             temporary -> Files.write(temporary, bytes));
     }
 
-    private static void moveReplacing(final Path source, final Path target) throws IOException {
+    /** The target already has its content, so a temporary file that stays behind is only worth a warning. */
+    private static void deleteLeftover(final Path temporary) {
         try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (final AtomicMoveNotSupportedException exception) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+            FileLockRetry.deleteIfExists(temporary);
+        } catch (final IOException failure) {
+            LOGGER.log(System.Logger.Level.WARNING,
+                "[triumph] could not delete the temporary file " + temporary, failure);
         }
     }
 
@@ -202,9 +213,13 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
     private final class Publication implements PublishedResources {
         private final List<Snapshot> snapshots;
         private final Map<Path, Path> runtimeResources;
+        private final PublishedContent content;
         private boolean completed;
 
-        private Publication(final List<Snapshot> snapshots, final Map<Path, Path> runtimeResources) {
+        private Publication(
+            final List<Snapshot> snapshots, final Map<Path, Path> runtimeResources, final PublishedContent content
+        ) {
+            this.content = content;
             this.snapshots = List.copyOf(snapshots);
             this.runtimeResources = Map.copyOf(runtimeResources);
         }
@@ -212,6 +227,11 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
         @Override
         public Optional<Path> restoredResource(final Path source) {
             return Optional.ofNullable(runtimeResources.get(source.toAbsolutePath().normalize()));
+        }
+
+        @Override
+        public PublishedContent publishedContent() {
+            return content;
         }
 
         @Override

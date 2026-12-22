@@ -23,6 +23,14 @@ public interface TransactionalResourcePublisher {
 
         /** Restores the exact resource output present before publication. */
         void rollback() throws IOException;
+
+        /**
+         * Returns what {@link #publish()} really wrote and deleted. Called after {@link #commit()}. A source that
+         * is not reported counts as changed, so every reconciliation reloads it again.
+         */
+        default PublishedContent published() {
+            return PublishedContent.unknown();
+        }
     }
 
     /** Reports a publication failure and whether internal restoration also failed. */

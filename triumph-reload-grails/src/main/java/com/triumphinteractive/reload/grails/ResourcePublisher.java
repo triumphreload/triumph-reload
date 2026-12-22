@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import com.triumphinteractive.reload.engine.PublishedContent;
 
 /** Publishes changed source resources to the runtime resource output before reload work. */
 @FunctionalInterface
@@ -53,6 +54,16 @@ public interface ResourcePublisher {
          */
         default Optional<Path> restoredResource(final Path source) {
             return Optional.empty();
+        }
+
+        /**
+         * Returns the exact bytes and deletions that were published. A source that is not reported counts as
+         * changed, so every reconciliation reloads it again.
+         *
+         * @return non-null published content
+         */
+        default PublishedContent publishedContent() {
+            return PublishedContent.unknown();
         }
 
         /**

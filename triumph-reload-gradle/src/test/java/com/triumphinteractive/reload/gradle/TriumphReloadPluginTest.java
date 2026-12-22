@@ -12,7 +12,9 @@ import org.gradle.api.tasks.SourceSet;
 import org.gradle.jvm.toolchain.JavaLanguageVersion;
 import org.gradle.testfixtures.ProjectBuilder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
@@ -45,6 +47,25 @@ final class TriumphReloadPluginTest {
         assertEquals(TriumphReloadLauncher.class.getName(), runTask.getMainClass().get());
         assertTrue(runTask.getJvmArgs().contains("-XX:TieredStopAtLevel=1"));
         assertInstanceOf(TriumphReloadInfoTask.class, project.getTasks().getByName("triumphReloadInfo"));
+    }
+
+    @Test
+    void launcherKeepsSourceRootsThatDoNotExistYet(@TempDir final Path directory) {
+        final String property = "triumph.reload.source-roots";
+        final String previous = System.getProperty(property);
+        final Path missing = directory.resolve("missing");
+        try {
+            System.setProperty(property, directory + ";" + missing);
+            assertEquals(List.of(directory, missing), TriumphReloadLauncher.sourceRoots());
+            System.setProperty(property, missing.toString());
+            assertThrows(IllegalStateException.class, TriumphReloadLauncher::sourceRoots);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
     }
 
     @Test

@@ -15,6 +15,7 @@ import com.triumphinteractive.reload.engine.TransactionalContextRebuildHandler;
 public final class SpringContextRebuildHandler implements TransactionalContextRebuildHandler {
     private final ContextRebuilder contextRebuilder;
     private final Function<List<Path>, ContextRebuilder.RebuildRequest> requestFactory;
+    private final Runnable cancellation;
     private ContextRebuilder.RebuildRequest pendingRecovery;
     private String pendingReplacementFailure;
 
@@ -28,8 +29,28 @@ public final class SpringContextRebuildHandler implements TransactionalContextRe
         final ContextRebuilder contextRebuilder,
         final Function<List<Path>, ContextRebuilder.RebuildRequest> requestFactory
     ) {
+        this(contextRebuilder, requestFactory, () -> { });
+    }
+
+    /**
+     * Creates a handler whose rebuild can be cancelled.
+     *
+     * @param cancellation ends the rebuild that is under way, without waiting for it
+     */
+    SpringContextRebuildHandler(
+        final ContextRebuilder contextRebuilder,
+        final Function<List<Path>, ContextRebuilder.RebuildRequest> requestFactory,
+        final Runnable cancellation
+    ) {
         this.contextRebuilder = Objects.requireNonNull(contextRebuilder, "contextRebuilder");
         this.requestFactory = Objects.requireNonNull(requestFactory, "requestFactory");
+        this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
+    }
+
+    /** Not synchronized, because the rebuild that it ends holds the lock. */
+    @Override
+    public void cancelRebuild() {
+        cancellation.run();
     }
 
     /**

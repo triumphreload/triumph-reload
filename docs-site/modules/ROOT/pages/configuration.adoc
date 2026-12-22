@@ -17,6 +17,18 @@ You usually need no configuration. The Gradle plugin supplies the JBR launcher, 
 |`triumph.reload.groovyWorker` |`auto`
 |Application JVM system property (`auto`, `enabled`, `verify`, `off`; legacy alias `triumph.reload.experimentalGroovyWorker`). In `auto` mode, Triumph starts a persistent C2 Groovy compiler worker (`-Xmx768m`) whenever the Groovy compiler is present, the classpath audit passes, and AST transforms pass `GormTransformCertificate` verification. Pure Java projects and uncertified transforms fail closed to in-process compilation. Use `off` if a custom transform reads application JVM process state.
 
+|`triumph.reload.groovyWorker.timeoutSeconds` |`45`
+|Application JVM system property (1 to 3600). How long one compilation in the worker may take in total, including the start of the worker JVM and one automatic restart of it. An invalid value stops the attach with an error.
+
+|`triumph.reload.groovyWorker.maxHeap` |`768m`
+|Application JVM system property (at least `64m`, with a `k`, `m`, or `g` suffix). Maximum heap of the worker JVM. Raise it when a large application makes the worker run out of memory.
+
+|`triumph.reload.spring.startupTimeoutSeconds` |`300`
+|Application JVM system property for Spring Boot (1 to 3600). How long the application may take to become ready again during a context rebuild before the rebuild is cancelled. An invalid value stops the attach with an error.
+
+|`triumph.reload.spring.lazyInitialization` |`false`
+|Application JVM system property for Spring Boot. Set to `true` to create ordinary beans on first use after a context rebuild. Rebuilds get shorter, but a broken bean fails on the first request instead of failing the reload. `@Lazy(false)`, `LazyInitializationExcludeFilter`, and `SmartInitializingSingleton` beans still start eagerly.
+
 |`triumph.reload.baselineWarmup` |`async`
 |Application JVM system property (`async`, `sync`). Prepares startup controller/service/taglib/interceptor/command baselines asynchronously in the background so `bootRun` serves HTTP immediately. Set to `sync` for deterministic benchmark runs.
 
@@ -56,8 +68,17 @@ Passing `-D` to Gradle alone doesn't forward a property to the application JVM. 
 By default (`auto`), Triumph starts a separate, full-tiering (C2) Groovy compiler JVM (`-Xmx768m`, same Java installation) on staged Groovy compiles whenever the classpath passes isolation auditing (no competing classes, symlink escapes, or manifest `Class-Path` conflicts) and all Groovy/Grails AST transforms pass `GormTransformCertificate`.
 
 * **Survives context rebuilds:** The hot C2 worker stays alive across same-PID `CONTEXT_REBUILD` when the replacement classloader is a verified Triumph loader (`GrailsReloadClassLoader` / `RestartClassLoader` / `ReloadClassLoader`) whose hidden package prefixes and launch classpath have no competing definitions.
-* **Automatic recovery:** If an existing worker process exits mid-session in `auto` mode, Triumph transparently respawns one fresh worker for that save and fails closed if recovery fails.
+* **Automatic recovery:** If an existing worker process exits mid-session in `auto` mode, Triumph respawns one fresh worker for that save. If the worker can't start, times out, or answers incorrectly, Triumph logs one warning with the cause, stops using the worker for the rest of the session, and compiles in-process.
+* **Strict modes:** `enabled` and `verify` never switch to the in-process compiler for a save that the worker can compile, which is one with only Groovy sources. The save fails with the cause, including when the worker can't be used at all, for example because of an unsupported class loader. A later save tries the worker again if the cause can go away. Saves that contain Java sources are always compiled in-process.
 * **Verification mode:** Pass `-Dtriumph.reload.groovyWorker=verify` to compile both remotely and in-process and reject any difference in status, class names, source ownership, or class bytes.
+
+== Spring Boot Context Rebuilds
+
+A context rebuild runs the application's own `main` method again in the same JVM, with the new classes and the arguments that it passed to `SpringApplication.run`. Extra sources, initializers, listeners, default properties, `ApplicationArguments`, runners, eager beans, and `@Scheduled` methods therefore behave as they do on an ordinary start, for servlet, reactive, and non-web applications. The old context closes right before the new one refreshes, so both can use the same port. If the replacement isn't ready in time, or the JVM exits meanwhile, the rebuild is cancelled. See xref:known-limitations.adoc[] for what this means for code in `main`.
+
+== Source Roots
+
+Every configured source root is watched, including one that doesn't exist yet, such as `src/main/resources` in a new project. If a root disappears, for example during a branch switch, Triumph logs a warning, keeps watching the other roots, and picks the root up again when it returns, even when it is replaced so quickly that it never seems to be missing. Symbolic links and Windows directory junctions aren't followed.
 
 == Browser Live Reload and Error Overlay
 

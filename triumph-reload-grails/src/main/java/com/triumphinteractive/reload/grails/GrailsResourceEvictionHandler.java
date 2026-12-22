@@ -9,9 +9,11 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.ResourceEvictionHandler;
 
 /** Routes tier 0 resource changes to Grails' GSP and tag-library caches. */
@@ -68,6 +70,19 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
      */
     @Override
     public EvictionOutcome evict(final List<Path> changedResources) {
+        return evict(changedResources, content -> { });
+    }
+
+    /**
+     * Evicts the same caches as {@link #evict(List)} and reports the published bytes and deletions.
+     *
+     * @param changedResources immutable changed resources
+     * @param published receives what a successful eviction wrote to the runtime output
+     * @return a non-null truthful eviction outcome
+     */
+    @Override
+    public EvictionOutcome evict(final List<Path> changedResources, final Consumer<PublishedContent> published) {
+        Objects.requireNonNull(published, "published");
         final long startedAt = System.nanoTime();
         final List<Path> resources = List.copyOf(Objects.requireNonNull(changedResources, "changedResources"));
         ResourcePublisher.PublishedResources publication = ResourcePublisher.PublishedResources.none();
@@ -103,6 +118,7 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
                     "Grails plugin refresh failed: " + String.join("; ", plugins.failures()));
             }
             publication.commit();
+            published.accept(publication.publishedContent());
             if (operations.isEmpty()) {
                 return record(EvictionOutcome.success(plugins.completedCount(), elapsed(startedAt),
                     "Published direct resources; no Grails framework cache owns this batch."));

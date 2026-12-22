@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.TransactionalResourcePublisher;
 
 /** Adapts the Grails resource publisher to the engine's two-phase resource SPI. */
@@ -58,6 +59,11 @@ public final class GrailsTransactionalResourcePublisher implements Transactional
                 published.rollback();
                 completed = true;
             }
+        }
+
+        @Override
+        public synchronized PublishedContent published() {
+            return published == null ? PublishedContent.unknown() : published.publishedContent();
         }
 
         private void requirePublished() {

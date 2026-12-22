@@ -111,6 +111,7 @@ Loopback-only browser feedback is enabled by default under `/__triumph` when Tri
 By default (`-Dtriumph.reload.groovyWorker=auto`), Triumph keeps a warm C2 Groovy compiler worker JVM (`-Xmx768m`) alive across edits and compatible same-PID context rebuilds whenever the Groovy compiler is present, the classpath audit finds no competing/shadowing classes, and active AST transforms match the certified allowlist. Pure Java projects, custom classloaders, and uncertified AST transforms fail closed to the in-process compiler automatically.
 
 - Override modes: `auto` (default), `enabled` (opt-in without transform certification), `verify` (compiles remotely and in-process and asserts identical output), or `off` (always compile in-process).
+- If the worker can't start, times out, or answers incorrectly, `auto` logs the cause once and compiles in-process for the rest of the session; `enabled` and `verify` fail the save with the cause. Adjust the limits with `-Dtriumph.reload.groovyWorker.timeoutSeconds` (default `45`) and `-Dtriumph.reload.groovyWorker.maxHeap` (default `768m`).
 - In larger Grails apps (20+ sources), startup baseline preparation runs asynchronously in the background (`-Dtriumph.reload.baselineWarmup=async`, default) so `bootRun` serves requests immediately.
 
 ## Documentation and verification

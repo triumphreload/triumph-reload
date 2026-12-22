@@ -3,6 +3,7 @@ package com.triumphinteractive.reload.engine;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -14,7 +15,10 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 final class StagedGroovyWorkerTest {
     @Test
@@ -334,7 +338,8 @@ final class StagedGroovyWorkerTest {
     }
 
     @Test
-    void closedWorkerRefusesCompilationWhileDisabledWorkerFallsBackLocally(@TempDir final Path root) throws Exception {
+    void closedWorkerRefusesCompilationWhileDisabledAutoWorkerFallsBackLocally(@TempDir final Path root)
+        throws Exception {
         final Path source = root.resolve("Plain.groovy");
         final Path published = Files.createDirectory(root.resolve("published"));
         Files.writeString(source, "class Plain { String value() { 'ok' } }");
@@ -342,7 +347,7 @@ final class StagedGroovyWorkerTest {
         final StagedGroovyWorker closedWorker = new StagedGroovyWorker("off");
         closedWorker.close();
         try (var local = new IncrementalCompiler();
-             var disabledWorker = new StagedGroovyWorker("enabled")) {
+             var disabledWorker = new StagedGroovyWorker("auto", ignored -> true)) {
             assertThrows(IOException.class,
                 () -> closedWorker.compile(local, List.of(source), root.resolve("out1"), published, app, "baseline"));
             disabledWorker.disable();
@@ -580,6 +585,235 @@ final class StagedGroovyWorkerTest {
         }
     }
 
+    /** Accepts the request and never answers. */
+    public static final class SilentProbe {
+        public static void main(final String[] args) throws Exception {
+            Thread.sleep(TimeUnit.MINUTES.toMillis(5));
+        }
+    }
+
+    /** Ends before it reads the request, like a JVM that rejects its options. */
+    public static final class ExitingProbe {
+        public static void main(final String[] args) {
+            System.exit(7);
+        }
+    }
+
+    private static Process probe(final Class<?> type) throws IOException {
+        return new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp", System.getProperty("triumph.testClasspath"), type.getName())
+            .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+    }
+
+    /** The worker failures that another attempt cannot fix, with a part of the reported reason. */
+    private enum Fault {
+        LAUNCH("injected: cannot run program", 30, () -> {
+            throw new IOException("injected: cannot run program");
+        }),
+        // The probe prints text, which is not a response.
+        PROTOCOL("Unexpected compiler worker response", 30, () -> probe(HangingProbe.class)),
+        TIMEOUT("no response within 2 s", 2, () -> probe(SilentProbe.class)),
+        EXIT("exit code 7", 30, () -> probe(ExitingProbe.class));
+
+        private final String reason;
+        private final StagedGroovyWorker.Settings settings;
+        private final java.util.concurrent.Callable<Process> process;
+
+        Fault(final String reason, final int seconds, final java.util.concurrent.Callable<Process> process) {
+            this.reason = reason;
+            this.settings = new StagedGroovyWorker.Settings(java.time.Duration.ofSeconds(seconds), "768m");
+            this.process = process;
+        }
+
+        private StagedGroovyWorker worker(
+            final String mode,
+            final java.util.concurrent.atomic.AtomicReference<Process> last,
+            final java.util.concurrent.atomic.AtomicInteger starts
+        ) {
+            return new StagedGroovyWorker(mode, ignored -> true, settings, command -> {
+                starts.incrementAndGet();
+                try {
+                    last.set(process.call());
+                    return last.get();
+                } catch (final IOException failure) {
+                    throw failure;
+                } catch (final Exception unexpected) {
+                    throw new IllegalStateException(unexpected);
+                }
+            });
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Fault.class)
+    @Timeout(90)
+    void autoModeCompilesInProcessAfterTheWorkerFails(final Fault fault, @TempDir final Path root) throws Exception {
+        final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { String value() { 'ok' } }");
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final var last = new java.util.concurrent.atomic.AtomicReference<Process>();
+        final var starts = new java.util.concurrent.atomic.AtomicInteger();
+        try (var warnings = new WarningCapture(StagedGroovyWorker.class);
+             var local = new IncrementalCompiler(); var worker = fault.worker("auto", last, starts)) {
+            assertTrue(worker.enabledFor(app, published));
+            for (int save = 0; save < 3; save++) {
+                final CompilationResult result = worker.compile(
+                    local, List.of(source), root.resolve("out" + save), published, app, "edit");
+                assertTrue(result.success(), result.diagnostics()::toString);
+                assertEquals(java.util.Set.of("Plain"), result.classBytes().keySet());
+            }
+
+            assertEquals(1, starts.get(), "a failed worker must not be started again");
+            assertFalse(worker.enabledFor(app, published));
+            assertEquals(1, warnings.messages().size(), warnings.messages()::toString);
+            assertTrue(warnings.messages().getFirst().contains(fault.reason), warnings.messages()::toString);
+            assertTrue(last.get() == null || last.get().waitFor(10, TimeUnit.SECONDS), "the process must be stopped");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Fault.class)
+    @Timeout(90)
+    void aFailedSpeculativeCompileAlsoSwitchesTheAutoWorkerOff(final Fault fault, @TempDir final Path root)
+        throws Exception {
+        final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { }");
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final var starts = new java.util.concurrent.atomic.AtomicInteger();
+        try (var local = new IncrementalCompiler(); var worker = fault.worker(
+            "auto", new java.util.concurrent.atomic.AtomicReference<>(), starts)) {
+            final IOException failure = assertThrows(IOException.class, () -> worker.compileRemote(
+                local, List.of(source), root.resolve("speculative"), published, app, "speculative"));
+            assertTrue(failure.getMessage().contains(fault.reason), failure::getMessage);
+            assertTrue(worker.compile(local, List.of(source), root.resolve("out"), published, app, "edit").success());
+            assertEquals(1, starts.get(), "the save must not wait for the same failure again");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Fault.class)
+    @Timeout(90)
+    void strictModesRejectEverySaveAndNameTheCause(final Fault fault, @TempDir final Path root) throws Exception {
+        final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { }");
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        for (final String mode : List.of("enabled", "verify")) {
+            final var starts = new java.util.concurrent.atomic.AtomicInteger();
+            try (var local = new IncrementalCompiler(); var worker = fault.worker(
+                mode, new java.util.concurrent.atomic.AtomicReference<>(), starts)) {
+                for (int save = 1; save <= 2; save++) {
+                    final IOException failure = assertThrows(IOException.class, () -> worker.compile(
+                        local, List.of(source), root.resolve("out"), published, app, "edit"));
+                    assertTrue(failure.getMessage().startsWith("Groovy worker failed: "), failure::getMessage);
+                    assertTrue(failure.getMessage().contains(fault.reason), failure::getMessage);
+                    assertEquals(save, starts.get(), "the next save must try the worker again");
+                }
+                assertTrue(worker.isConfigured());
+            }
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void anInterruptedCompileNeverFallsBackOrDisablesTheWorker(@TempDir final Path root) throws Exception {
+        final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { }");
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("auto", ignored -> true,
+            StagedGroovyWorker.Settings.DEFAULTS, command -> probe(SilentProbe.class))) {
+            Thread.currentThread().interrupt();
+            final boolean interrupted;
+            try {
+                assertThrows(IOException.class, () -> worker.compile(
+                    local, List.of(source), root.resolve("out"), published, app, "edit"));
+            } finally {
+                interrupted = Thread.interrupted();
+            }
+            assertTrue(interrupted, "the interrupt flag must be restored");
+            assertTrue(worker.isConfigured());
+            assertFalse(Files.exists(root.resolve("out/Plain.class")));
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void aFatalErrorWhileStartingTheWorkerIsNotAFallback(@TempDir final Path root) throws Exception {
+        final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { }");
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final OutOfMemoryError fatal = new OutOfMemoryError("injected");
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("auto", ignored -> true,
+            StagedGroovyWorker.Settings.DEFAULTS, command -> {
+                throw fatal;
+            })) {
+            assertSame(fatal, assertThrows(OutOfMemoryError.class, () -> worker.compile(local, List.of(source),
+                root.resolve("out"), published, ClassLoader.getSystemClassLoader(), "edit")));
+        }
+    }
+
+    @Test
+    void readsTheConfiguredTimeoutAndHeap(@TempDir final Path root) throws Exception {
+        assertEquals(new StagedGroovyWorker.Settings(java.time.Duration.ofSeconds(45), "768m"),
+            settings(null, null));
+        assertEquals(new StagedGroovyWorker.Settings(java.time.Duration.ofSeconds(120), "2G"),
+            settings(" 120 ", "2G"));
+        assertEquals("64m", settings("1", "64m").maxHeap());
+        for (final String timeout : List.of("", "0", "-1", "3601", "1.5", "45s", "99999999999")) {
+            final var failure = assertThrows(IllegalArgumentException.class, () -> settings(timeout, null));
+            assertTrue(failure.getMessage().contains("triumph.reload.groovyWorker.timeoutSeconds"), failure::getMessage);
+            assertTrue(failure.getMessage().contains("'" + timeout + "'"), failure::getMessage);
+        }
+        for (final String heap : List.of("", "768", "0m", "63m", "1.5g", "2t", "768m -version", "999999999999g")) {
+            final var failure = assertThrows(IllegalArgumentException.class, () -> settings(null, heap));
+            assertTrue(failure.getMessage().contains("triumph.reload.groovyWorker.maxHeap"), failure::getMessage);
+        }
+
+        final var command = new java.util.concurrent.atomic.AtomicReference<List<String>>();
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("enabled", ignored -> true,
+            new StagedGroovyWorker.Settings(java.time.Duration.ofSeconds(90), "1g"), arguments -> {
+                command.set(arguments);
+                throw new IOException("not started");
+            })) {
+            final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { }");
+            assertThrows(IOException.class, () -> worker.compile(local, List.of(source), root.resolve("out"),
+                Files.createDirectory(root.resolve("published")), ClassLoader.getSystemClassLoader(), "edit"));
+            assertTrue(command.get().contains("-Xmx1g"), command.get()::toString);
+            assertEquals(java.time.Duration.ofSeconds(95), worker.longestCompilation());
+        }
+    }
+
+    @Test
+    void anInvalidSettingOnlyMattersWhenTheWorkerCanRun() {
+        final String previous = System.getProperty(StagedGroovyWorker.TIMEOUT_PROPERTY);
+        System.setProperty(StagedGroovyWorker.TIMEOUT_PROPERTY, "soon");
+        try {
+            new StagedGroovyWorker("off").close();
+            assertThrows(IllegalArgumentException.class, () -> new StagedGroovyWorker("enabled"));
+        } finally {
+            restore(StagedGroovyWorker.TIMEOUT_PROPERTY, previous);
+        }
+    }
+
+    private static StagedGroovyWorker.Settings settings(final String timeout, final String heap) {
+        final String previousTimeout = System.getProperty(StagedGroovyWorker.TIMEOUT_PROPERTY);
+        final String previousHeap = System.getProperty(StagedGroovyWorker.MAX_HEAP_PROPERTY);
+        try {
+            restore(StagedGroovyWorker.TIMEOUT_PROPERTY, timeout);
+            restore(StagedGroovyWorker.MAX_HEAP_PROPERTY, heap);
+            return StagedGroovyWorker.Settings.fromSystemProperties();
+        } finally {
+            restore(StagedGroovyWorker.TIMEOUT_PROPERTY, previousTimeout);
+            restore(StagedGroovyWorker.MAX_HEAP_PROPERTY, previousHeap);
+        }
+    }
+
+    private static void restore(final String property, final String value) {
+        if (value == null) {
+            System.clearProperty(property);
+        } else {
+            System.setProperty(property, value);
+        }
+    }
+
     public static final class HangingProbe {
         public static void main(final String[] args) throws Exception {
             System.out.println("started");
@@ -670,17 +904,198 @@ final class StagedGroovyWorkerTest {
     }
 
     @Test
-    void unlaunchablePathCompilesInProcess(@TempDir final Path root) throws Exception {
+    void unlaunchablePathCompilesInProcessInAutoMode(@TempDir final Path root) throws Exception {
         final String name = "\u8868\u00e9\u0416\u05d0";
         org.junit.jupiter.api.Assumptions.assumeFalse(
             StagedGroovyWorker.launcherCharset().newEncoder().canEncode(name), "the launcher charset is Unicode");
         final Path published = Files.createDirectory(root.resolve(name));
         final Path source = Files.writeString(root.resolve("Local.groovy"), "class Local { int read() { 1 } }");
-        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("enabled")) {
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("auto", ignored -> true)) {
             final ClassLoader app = ClassLoader.getSystemClassLoader();
             assertTrue(worker.compile(local, List.of(source), root.resolve("out"), published, app, "edit").success());
             assertEquals(null, worker.handle());
             assertFalse(worker.enabledFor(app, published));
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"enabled", "verify"})
+    void strictModesRejectAGroovySaveThatTheLauncherCannotReceive(final String mode, @TempDir final Path root)
+        throws Exception {
+        final Path published = Files.createDirectory(root.resolve("Jos\u00e9"));
+        final Path groovy = Files.writeString(root.resolve("Local.groovy"), "class Local { int read() { 1 } }");
+        final Path java = Files.writeString(root.resolve("Other.java"), "public class Other { }");
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final var starts = new java.util.concurrent.atomic.AtomicInteger();
+        final String previous = System.getProperty("sun.jnu.encoding");
+        System.setProperty("sun.jnu.encoding", "US-ASCII");
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker(mode, ignored -> true,
+            StagedGroovyWorker.Settings.DEFAULTS, command -> {
+                starts.incrementAndGet();
+                throw new IOException("must not be started");
+            })) {
+            final Path output = root.resolve("out");
+            final IOException failure = assertThrows(IOException.class,
+                () -> worker.compile(local, List.of(groovy), output, published, app, "edit"));
+            assertTrue(failure.getMessage().contains("the US-ASCII launcher charset cannot represent a classpath entry"),
+                failure::getMessage);
+            assertTrue(failure.getMessage().contains("'" + mode + "'"), failure::getMessage);
+            assertFalse(Files.exists(output.resolve("Local.class")), "strict modes never compile in process");
+            assertEquals(0, starts.get());
+
+            // Nothing in these saves is for the worker.
+            assertTrue(worker.compile(local, List.of(java), root.resolve("java"), published, app, "edit").success());
+            assertTrue(worker.compile(local, List.of(java, groovy), root.resolve("mixed"), published, app, "edit")
+                .success());
+            assertTrue(worker.isConfigured(), "the next save must be checked again");
+        } finally {
+            restore("sun.jnu.encoding", previous);
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"enabled, Example.GROOVY", "enabled, Example.Groovy",
+        "verify, Example.GROOVY", "verify, Example.Groovy"})
+    void strictModesNeverCompileAMixedCaseGroovyExtensionInProcess(
+        final String mode, final String name, @TempDir final Path root
+    ) throws Exception {
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final Path groovy = Files.writeString(root.resolve(name), "class Example { int read() { 1 } }");
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final var starts = new java.util.concurrent.atomic.AtomicInteger();
+        assertTrue(StagedGroovyWorker.eligible(mode, List.of(groovy), published, root.resolve("out"), app));
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker(mode, ignored -> true,
+            StagedGroovyWorker.Settings.DEFAULTS, command -> {
+                starts.incrementAndGet();
+                throw new IOException("the test has no worker");
+            })) {
+            final Path output = root.resolve("out");
+            final IOException failure = assertThrows(IOException.class,
+                () -> worker.compile(local, List.of(groovy), output, published, app, "edit"));
+            assertTrue(failure.getMessage().contains("the test has no worker"), failure::getMessage);
+            assertEquals(1, starts.get());
+            assertFalse(Files.exists(output.resolve("Example.class")), "strict modes never compile in process");
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"Example.GROOVY", "Example.Groovy"})
+    @Timeout(90)
+    void theWorkerCompilesAMixedCaseGroovyExtensionLikeTheLocalCompiler(final String name, @TempDir final Path root)
+        throws Exception {
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final Path groovy = Files.writeString(root.resolve(name), "class Example { int read() { 1 } }");
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("verify")) {
+            final CompilationResult result = worker.compile(local, List.of(groovy), root.resolve("out"), published,
+                ClassLoader.getSystemClassLoader(), "edit");
+            assertTrue(result.success(), result.diagnostics()::toString);
+            assertEquals(java.util.Set.of("Example"), result.classBytes().keySet());
+            assertTrue(worker.handle() != null, "the worker compiled it");
+        }
+    }
+
+    @Test
+    void strictModesRejectAnUnsupportedClassLoaderAlsoAfterARebuild(@TempDir final Path root) throws Exception {
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final Path groovy = Files.writeString(root.resolve("Local.groovy"), "class Local { int read() { 1 } }");
+        try (var local = new IncrementalCompiler(); var strict = new StagedGroovyWorker("enabled");
+             var auto = new StagedGroovyWorker("auto", ignored -> true);
+             var custom = new java.net.URLClassLoader(new java.net.URL[0], getClass().getClassLoader())) {
+            strict.retireForUnsupportedLoader();
+            auto.retireForUnsupportedLoader();
+            final IOException failure = assertThrows(IOException.class, () -> strict.compile(
+                local, List.of(groovy), root.resolve("strict"), published, custom, "edit"));
+            assertTrue(failure.getMessage().contains("classloader java.net.URLClassLoader"), failure::getMessage);
+            assertTrue(auto.compile(local, List.of(groovy), root.resolve("auto"), published, custom, "edit").success());
+        }
+    }
+
+    /** Starts a process only when the test allows it, whatever interrupts it meanwhile. */
+    private static final class SlowStarter implements StagedGroovyWorker.ProcessStarter {
+        private final java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        private final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        private final java.util.concurrent.CompletableFuture<Process> started =
+            new java.util.concurrent.CompletableFuture<>();
+
+        @Override
+        public Process start(final List<String> command) throws IOException {
+            entered.countDown();
+            boolean interrupted = false;
+            while (true) {
+                try {
+                    release.await();
+                    break;
+                } catch (final InterruptedException ignored) {
+                    interrupted = true;
+                }
+            }
+            final Process process = probe(SilentProbe.class);
+            started.complete(process);
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return process;
+        }
+
+        private void assertLateProcessIsStopped() throws Exception {
+            release.countDown();
+            assertTrue(started.get(30, TimeUnit.SECONDS).waitFor(30, TimeUnit.SECONDS),
+                "a process that nobody waits for must be stopped");
+        }
+    }
+
+    @Test
+    @Timeout(90)
+    void theTimeoutCoversTheStartOfTheProcess(@TempDir final Path root) throws Exception {
+        final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { }");
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final SlowStarter starter = new SlowStarter();
+        final var worker = new StagedGroovyWorker("enabled", ignored -> true,
+            new StagedGroovyWorker.Settings(java.time.Duration.ofSeconds(1), "768m"), starter);
+        try (var local = new IncrementalCompiler()) {
+            final long before = System.nanoTime();
+            final IOException failure = assertThrows(IOException.class, () -> worker.compile(
+                local, List.of(source), root.resolve("out"), published, app, "edit"));
+            assertTrue(failure.getMessage().contains("the worker process did not start within 1 s"),
+                failure::getMessage);
+            assertTrue(failure.getMessage().contains(StagedGroovyWorker.TIMEOUT_PROPERTY), failure::getMessage);
+
+            worker.close();
+            assertTrue(System.nanoTime() - before < TimeUnit.SECONDS.toNanos(15), "neither may wait for the start");
+            assertEquals(1L, starter.release.getCount(), "the process is still starting");
+            starter.assertLateProcessIsStopped();
+            assertEquals(null, worker.handle());
+        } finally {
+            starter.release.countDown();
+            worker.close();
+        }
+    }
+
+    @Test
+    @Timeout(90)
+    void closingEndsACompilationWhoseProcessIsStillStarting(@TempDir final Path root) throws Exception {
+        final Path source = Files.writeString(root.resolve("Plain.groovy"), "class Plain { }");
+        final Path published = Files.createDirectory(root.resolve("published"));
+        final ClassLoader app = ClassLoader.getSystemClassLoader();
+        final SlowStarter starter = new SlowStarter();
+        final var worker = new StagedGroovyWorker("auto", ignored -> true,
+            new StagedGroovyWorker.Settings(java.time.Duration.ofSeconds(600), "768m"), starter);
+        try (var local = new IncrementalCompiler()) {
+            final var compilation = new java.util.concurrent.FutureTask<>(() -> worker.compile(
+                local, List.of(source), root.resolve("out"), published, app, "edit"));
+            Thread.ofPlatform().daemon(true).start(compilation);
+            assertTrue(starter.entered.await(30, TimeUnit.SECONDS));
+
+            worker.close();
+            final var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> compilation.get(15, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof IOException, () -> String.valueOf(failure.getCause()));
+            assertEquals(1L, starter.release.getCount(), "the process is still starting");
+            starter.assertLateProcessIsStopped();
+        } finally {
+            starter.release.countDown();
+            worker.close();
         }
     }
 
@@ -861,7 +1276,7 @@ final class StagedGroovyWorkerTest {
                     """);
                 System.setProperty("groovy.extension.disable", "capitalize");
                 try (var local = new IncrementalCompiler();
-                     var worker = new StagedGroovyWorker("verify")) {
+                     var worker = new StagedGroovyWorker("auto", ignored -> true)) {
                     // Compiling under groovy.extension.disable=capitalize initializes ExtensionMethodCache
                     // without String.capitalize(), and divergence must latch permanently even after clearing.
                     final var disabledCompile = worker.compile(local, List.of(source), root.resolve("out1"),
@@ -890,7 +1305,8 @@ final class StagedGroovyWorkerTest {
                 }
                 """);
             try (var local = new IncrementalCompiler();
-                 var worker = new StagedGroovyWorker("verify")) {
+                 var strict = new StagedGroovyWorker("verify");
+                 var worker = new StagedGroovyWorker("auto", ignored -> true)) {
                 final var initial = worker.compile(local, List.of(source), root.resolve("out1"), published, app, "init");
                 if (!initial.success() || worker.handle() == null || !worker.handle().isAlive()) {
                     throw new AssertionError("expected live worker on initial compile");
@@ -904,6 +1320,14 @@ final class StagedGroovyWorkerTest {
                 final var afterToggle = worker.compile(local, List.of(source), root.resolve("out2"), published, app, "mut");
                 if (!afterToggle.success() || worker.handle() != null) {
                     throw new AssertionError("expected retired worker and local fallback on static property change");
+                }
+                try {
+                    strict.compile(local, List.of(source), root.resolve("outStrict"), published, app, "mut");
+                    throw new AssertionError("a strict mode must not compile in process");
+                } catch (final IOException expected) {
+                    if (!expected.getMessage().contains("groovy.indy.setproperty")) {
+                        throw new AssertionError("the reason must name the property", expected);
+                    }
                 }
                 final var localRef = local.compile(List.of(source), root.resolve("outLocal"), published, app);
                 if (!java.util.Arrays.equals(localRef.classBytes().get("DynamicPropAssign"),

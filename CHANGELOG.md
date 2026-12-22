@@ -2,6 +2,24 @@
 
 > For Grails 9 / Spring Boot 4.2 / Groovy 6, see the `2.0.x` branch.
 
+## Unreleased
+
+- Spring Boot context rebuilds now run the application's own `main` method and `SpringApplication` again instead of refreshing a bare context. `@Scheduled` methods, eager beans, `ApplicationArguments`, runners, initializers, and extra sources keep working after a rebuild, and WebFlux applications rebuild with a reactive context.
+- Beans are no longer forced lazy during a Spring rebuild. Set `-Dtriumph.reload.spring.lazyInitialization=true` to opt in; `@Lazy(false)` and `LazyInitializationExcludeFilter` are honored.
+- Grails rebuilds load classes from dependency jars and included projects that share a package prefix with the application. Deleted application classes still fail to load, also when a parent class loader doesn't tell where a class comes from.
+- The Groovy compiler worker reports why it failed. In `auto` mode it falls back to in-process compilation instead of failing every later save. Its timeout and heap are configurable.
+- `enabled` and `verify` fail a Groovy-only save when the worker can't be used, instead of silently compiling it in-process. The timeout includes starting the worker JVM.
+- A Spring rebuild that doesn't become ready is cancelled after `triumph.reload.spring.startupTimeoutSeconds` (default `300`). `System.exit` during a rebuild ends the JVM instead of blocking it. An application that `main` starts on another thread is stopped before it has a context.
+- A cancelled Spring rebuild closes its context even while a runner that ignores interrupts still blocks, so the previous application gets its port back. Further applications that a replacement starts on other threads are closed together with it. A context that is still being refreshed is stopped at once and closed as soon as its refresh returns.
+- Beans of the first Spring context are destroyed with that application's class loader as the thread context class loader.
+- Losing one source root no longer stops watching the others. Roots that are missing at startup, deleted, recreated, or quickly replaced are picked up when they appear.
+- Deleting a directory or a watcher overflow reloads only files whose content changed, so an unchanged `application.yml` no longer causes a context rebuild. Directories created during an overflow are watched, and changes in the remaining roots apply while another root is missing.
+- Symbolic links and Windows directory junctions in source roots are never followed when files are watched, compared, compiled, or published. A source that becomes one while it is compiled fails that reload instead of being read.
+- A resource that changes or disappears while it is published is compared with the content that was really published, so no stale copy stays in the runtime output.
+- Groovy sources are recognized in any case, for example `Example.GROOVY`, also by the strict modes of the compiler worker.
+- Class and Grails resource publication wait for short Windows file locks. A backup file that can't be deleted after a successful reload is a warning, not a fatal state.
+- The Grails port holder keeps accepting connections after a transient `accept` failure.
+
 ## 1.0.0-RC4 (2026-12-21)
 
 - Bumped the `1.0.x` baseline to **Grails 8.0.2** and updated the `8.1.x` CI lane to **Grails 8.1.1** (aligned on Spring Boot `4.1.3`, Groovy `5.1.4`, ASM `9.11.1`, Jackson `3.2.4` / `2.22.4`), certifying 52 core Grails `8.0.2` and `8.1.1` AST transform provider JAR digests in `certified-distributions.txt` (189 total distinct distributions, 5 `grails-core` hashes).
