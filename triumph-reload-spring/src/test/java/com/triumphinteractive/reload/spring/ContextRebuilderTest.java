@@ -104,6 +104,198 @@ class ContextRebuilderTest {
         oldContext.close();
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"factory", "publisher", "wrapped", "close", "recovery"})
+    void fatalErrorPropagatesAfterTheFailedContextCloses(final String phase) {
+        final OutOfMemoryError fatal = new OutOfMemoryError("simulated in " + phase);
+        final AnnotationConfigApplicationContext oldContext = refreshedContext();
+        final AnnotationConfigApplicationContext replacement = new AnnotationConfigApplicationContext() {
+            @Override
+            public void close() {
+                super.close();
+                if (phase.equals("close")) {
+                    throw fatal;
+                }
+            }
+        };
+        final ContextRebuilder.RebuildRequest request = new ContextRebuilder.RebuildRequest(
+            oldContext,
+            () -> {
+                if (phase.equals("factory")) {
+                    throw fatal;
+                }
+                return replacement;
+            },
+            () -> { throw phase.equals("recovery") ? fatal : new AssertionError("must not recover"); },
+            List.of(), List.of(), List.of(), false,
+            context -> {
+                switch (phase) {
+                    case "publisher" -> throw fatal;
+                    case "wrapped" -> throw new IllegalStateException(fatal);
+                    default -> throw new IllegalStateException("ordinary failure");
+                }
+            });
+
+        assertSame(fatal, assertThrows(OutOfMemoryError.class, () -> new ContextRebuilder().rebuild(request)));
+        assertFalse(replacement.isActive());
+        if (phase.equals("close")) {
+            assertEquals("ordinary failure", fatal.getSuppressed()[0].getMessage());
+        }
+        oldContext.close();
+    }
+
+    @Test
+    void endlessRecursionInANewBeanRecoversThePreviousApplication() {
+        final AnnotationConfigApplicationContext oldContext = refreshedContext();
+        final AtomicReference<ConfigurableApplicationContext> published = new AtomicReference<>(oldContext);
+        final AnnotationConfigApplicationContext replacement = new AnnotationConfigApplicationContext();
+        final AtomicReference<StackOverflowError> overflow = new AtomicReference<>();
+        replacement.registerBean("recursive", Object.class, () -> {
+            try {
+                return recurse();
+            } catch (final StackOverflowError error) {
+                overflow.set(error);
+                throw error;
+            }
+        });
+        final AnnotationConfigApplicationContext recovery = unrefreshedContext();
+
+        final RebuildResult result = new ContextRebuilder().rebuild(new ContextRebuilder.RebuildRequest(
+            oldContext, () -> replacement, () -> recovery, List.of(), false, published::set));
+
+        assertFalse(result.success());
+        assertTrue(overflow.get() != null, "the bean must really exhaust the stack");
+        assertTrue(result.failureReason().contains("'recursive'"), result::failureReason);
+        assertTrue(result.failureReason().contains("rollback context recovered"), result::failureReason);
+        assertFalse(replacement.isActive());
+        assertSame(recovery, published.get());
+        assertTrue(recovery.isActive());
+        recovery.close();
+    }
+
+    private static Object recurse() {
+        return List.of(recurse());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"failure", "overflow", "out of memory", "unavailable"})
+    void stackOverflowPropagatesWhenThePreviousApplicationCannotBeRecovered(final String recoveryFailure) {
+        final StackOverflowError overflow = new StackOverflowError("simulated in the application");
+        final OutOfMemoryError stronger = new OutOfMemoryError("simulated in recovery");
+        final AnnotationConfigApplicationContext replacement = new AnnotationConfigApplicationContext() {
+            @Override
+            public void refresh() {
+                throw new IllegalStateException(overflow);
+            }
+        };
+        final AnnotationConfigApplicationContext recovery = new AnnotationConfigApplicationContext() {
+            @Override
+            public void refresh() {
+                switch (recoveryFailure) {
+                    case "overflow" -> throw new StackOverflowError("simulated in recovery");
+                    case "out of memory" -> throw stronger;
+                    default -> throw new IllegalStateException("simulated in recovery");
+                }
+            }
+        };
+        final ContextRebuilder.RebuildRequest request = new ContextRebuilder.RebuildRequest(refreshedContext(),
+            () -> replacement, recoveryFailure.equals("unavailable") ? null : () -> recovery,
+            List.of(), false, ignored -> { });
+
+        final Error primary = assertThrows(Error.class, () -> new ContextRebuilder().rebuild(request));
+
+        if (recoveryFailure.equals("out of memory")) {
+            assertSame(stronger, primary);
+            assertSame(overflow, stronger.getSuppressed()[0]);
+        } else {
+            assertSame(overflow, primary);
+            assertTrue(overflow.getSuppressed()[0].getMessage().contains(
+                recoveryFailure.equals("unavailable") ? "recovery unavailable" : "simulated in recovery"));
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+        "factory", "start", "wrapped start", "close previous", "publisher", "recovery",
+        "start, failed cleanup", "start, fatal cleanup", "start, out of memory"})
+    void stackOverflowIsRecoverableOnlyWhileTheReplacementStarts(final String phase) {
+        final StackOverflowError overflow = new StackOverflowError("simulated in " + phase);
+        final AnnotationConfigApplicationContext oldContext = new AnnotationConfigApplicationContext() {
+            @Override
+            public void close() {
+                super.close();
+                if (phase.equals("close previous")) {
+                    throw overflow;
+                }
+            }
+        };
+        oldContext.refresh();
+        final AnnotationConfigApplicationContext replacement = new AnnotationConfigApplicationContext() {
+            @Override
+            public void refresh() {
+                switch (phase) {
+                    case "start", "start, failed cleanup", "start, fatal cleanup" -> throw overflow;
+                    case "wrapped start" -> throw new IllegalStateException(overflow);
+                    case "start, out of memory" -> {
+                        overflow.addSuppressed(new OutOfMemoryError("simulated"));
+                        throw overflow;
+                    }
+                    case "recovery" -> throw new IllegalStateException("ordinary failure");
+                    default -> super.refresh();
+                }
+            }
+
+            @Override
+            public void close() {
+                super.close();
+                if (phase.equals("start, failed cleanup")) {
+                    throw new IllegalStateException("cleanup failed");
+                }
+                if (phase.equals("start, fatal cleanup")) {
+                    throw new StackOverflowError("cleanup");
+                }
+            }
+        };
+        final AnnotationConfigApplicationContext recovery = new AnnotationConfigApplicationContext() {
+            @Override
+            public void refresh() {
+                if (phase.equals("recovery")) {
+                    throw overflow;
+                }
+                super.refresh();
+            }
+        };
+        final ContextRebuilder.RebuildRequest request = new ContextRebuilder.RebuildRequest(
+            oldContext,
+            () -> {
+                if (phase.equals("factory")) {
+                    throw overflow;
+                }
+                return replacement;
+            },
+            () -> recovery, List.of(), false,
+            context -> {
+                if (phase.equals("publisher")) {
+                    throw overflow;
+                }
+            });
+        if (List.of("factory", "start", "wrapped start").contains(phase)) {
+            final RebuildResult result = new ContextRebuilder().rebuild(request);
+            assertFalse(result.success());
+            assertTrue(result.failureReason().contains("StackOverflowError"), result::failureReason);
+            assertTrue(phase.equals("factory") ? oldContext.isActive() : recovery.isActive());
+        } else {
+            assertSame(overflow, assertThrows(StackOverflowError.class, () -> new ContextRebuilder().rebuild(request)));
+            assertFalse(recovery.isActive(), "a failing JVM must not start another context");
+        }
+        assertFalse(replacement.isActive());
+        assertEquals(phase.equals("factory"), oldContext.isActive());
+        recovery.close();
+        if (oldContext.isActive()) {
+            oldContext.close();
+        }
+    }
+
     @Test
     void failedReplacementRefreshClosesUnusedReloadClassLoader() {
         final AnnotationConfigApplicationContext oldContext = refreshedContext();

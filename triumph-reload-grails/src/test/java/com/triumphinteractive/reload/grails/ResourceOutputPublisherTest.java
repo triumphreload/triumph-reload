@@ -191,6 +191,105 @@ class ResourceOutputPublisherTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+        "publication", "restoration", "publication and restoration", "later rollback", "engine"})
+    void fatalErrorPropagatesAfterEveryFileWasTried(final String phase, @TempDir final Path temporaryDirectory)
+        throws IOException {
+        final Path sourceRoot = Files.createDirectories(temporaryDirectory.resolve("source"));
+        final Path outputRoot = Files.createDirectories(temporaryDirectory.resolve("output"));
+        final java.util.List<Path> changed = new java.util.ArrayList<>();
+        for (final String name : List.of("a.yml", "b.yml", "c.yml")) {
+            changed.add(Files.writeString(sourceRoot.resolve(name), "changed"));
+            Files.writeString(outputRoot.resolve(name), "original");
+        }
+        final OutOfMemoryError fatal = new OutOfMemoryError("simulated in " + phase);
+        final StackOverflowError later = new StackOverflowError("simulated in restoration");
+        final java.util.List<String> restored = new java.util.ArrayList<>();
+        final ResourceOutputPublisher publisher = new ResourceOutputPublisher(
+            List.of(new ResourceOutputPublisher.Mapping(sourceRoot, outputRoot)), (output, target, existed, bytes) -> {
+                final String name = target.getFileName().toString();
+                restored.add(name);
+                if (name.equals("c.yml") && !phase.equals("publication")) {
+                    throw new IOException("ordinary restore failure");
+                }
+                if (name.equals("b.yml") && !phase.equals("publication")) {
+                    throw phase.equals("publication and restoration") ? later : fatal;
+                }
+                Files.write(target, bytes);
+            });
+        switch (phase) {
+            case "later rollback" -> {
+                final ResourcePublisher.PublishedResources publication = publisher.publish(changed);
+                assertSame(fatal, assertThrows(OutOfMemoryError.class, publication::rollback));
+            }
+            case "engine" -> {
+                changed.add(Files.writeString(temporaryDirectory.resolve("unmapped.yml"), "changed"));
+                try (ReloadEngine engine = new ReloadEngine(
+                    new EngineConfig(List.of(sourceRoot), Files.createDirectories(temporaryDirectory.resolve("classes")),
+                        java.time.Duration.ofMillis(10), java.time.Duration.ofMillis(10), getClass().getClassLoader()),
+                    new ReloadListener() { },
+                    sources -> { throw new AssertionError("the application must not be replaced"); },
+                    resources -> EvictionOutcome.success(0, java.time.Duration.ZERO, "unused"),
+                    sources -> PostRedefinitionOutcome.success(java.time.Duration.ZERO, "unused"),
+                    new GrailsTransactionalResourcePublisher(publisher))) {
+                    assertSame(fatal, assertThrows(OutOfMemoryError.class, () -> engine.reloadNow(changed)));
+                    assertThrows(IllegalStateException.class, () -> engine.reloadNow(changed), "the engine must stop");
+                }
+            }
+            default -> {
+                final Throwable failure = phase.equals("restoration") ? new IllegalStateException("ordinary") : fatal;
+                changed.add(failingPath(failure));
+                assertSame(fatal, assertThrows(OutOfMemoryError.class, () -> publisher.publish(changed)));
+            }
+        }
+        assertEquals(List.of("c.yml", "b.yml", "a.yml"), restored, "every file must be tried");
+        assertEquals("original", Files.readString(outputRoot.resolve("a.yml")));
+        final List<Throwable> suppressed = List.of(fatal.getSuppressed());
+        switch (phase) {
+            case "publication" -> assertEquals(List.of(), suppressed);
+            case "publication and restoration" -> assertEquals(List.of(later), suppressed);
+            default -> assertEquals("ordinary restore failure", suppressed.getFirst().getMessage());
+        }
+    }
+
+    /** Fails like a file system whose provider throws in the middle of a batch. */
+    private static Path failingPath(final Throwable failure) {
+        return (Path) java.lang.reflect.Proxy.newProxyInstance(
+            ResourceOutputPublisherTest.class.getClassLoader(), new Class<?>[] {Path.class},
+            (proxy, method, arguments) -> { throw failure; });
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void evictionRestoresTheOutputAfterAnError(final boolean fatal, @TempDir final Path temporaryDirectory)
+        throws IOException {
+        final Path sourceRoot = Files.createDirectories(temporaryDirectory.resolve("source"));
+        final Path outputRoot = Files.createDirectories(temporaryDirectory.resolve("output"));
+        final Path source = Files.writeString(sourceRoot.resolve("messages.properties"), "a=changed");
+        final Path target = Files.writeString(outputRoot.resolve("messages.properties"), "a=original");
+        final Error error = fatal ? new OutOfMemoryError("simulated") : new NoClassDefFoundError("simulated");
+        final AtomicInteger evictions = new AtomicInteger();
+        final GrailsRuntime runtime = (GrailsRuntime) java.lang.reflect.Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] {GrailsRuntime.class}, (proxy, method, arguments) -> {
+                if (evictions.getAndIncrement() == 0) {
+                    throw error;
+                }
+                return GrailsOperationResult.completed(1);
+            });
+        final GrailsResourceEvictionHandler handler = new GrailsResourceEvictionHandler(runtime,
+            new ResourceOutputPublisher(List.of(new ResourceOutputPublisher.Mapping(sourceRoot, outputRoot))));
+
+        if (fatal) {
+            assertSame(error, assertThrows(OutOfMemoryError.class, () -> handler.evict(List.of(source))));
+        } else {
+            final EvictionOutcome outcome = handler.evict(List.of(source));
+            assertFalse(outcome.success());
+            assertFalse(outcome.terminal(), outcome::detail);
+        }
+        assertEquals("a=original", Files.readString(target));
+    }
+
     @Test
     void rejectsSymbolicLinksInSourcePaths(@TempDir final Path temporaryDirectory) throws IOException {
         final Path sourceRoot = Files.createDirectories(temporaryDirectory.resolve("source-links"));

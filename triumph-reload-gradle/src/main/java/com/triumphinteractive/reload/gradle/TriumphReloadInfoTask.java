@@ -7,12 +7,12 @@ import org.gradle.api.provider.Property;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.Optional;
 import org.gradle.api.tasks.TaskAction;
+import org.gradle.jvm.toolchain.JavaInstallationMetadata;
+import org.gradle.jvm.toolchain.JavaLauncher;
 import org.gradle.work.DisableCachingByDefault;
 
-import java.lang.management.ManagementFactory;
 import java.time.Duration;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Prints the resolved Triumph Reload configuration and JVM redefinition capability diagnostics.
@@ -102,14 +102,21 @@ public abstract class TriumphReloadInfoTask extends DefaultTask {
     @Input
     public abstract Property<String> getJbrVersion();
 
+    /**
+     * Report lines for the final Java launcher of {@code bootRun}, or of {@code triumphReloadRun} in a
+     * project without {@code bootRun}.
+     *
+     * @return the resolved launcher details, or the reason it could not be resolved
+     */
+    @Input
+    public abstract ListProperty<String> getReloadRuntime();
+
     /** Prints the diagnostic report. */
     @TaskAction
     public void printConfiguration() {
         final List<String> sourceRoots = getSourceRoots().get().stream()
             .map(directory -> directory.getAsFile().getAbsolutePath())
             .toList();
-        final String vmName = System.getProperty("java.vm.name", "unknown");
-        final String vmVendor = System.getProperty("java.vm.vendor", "unknown");
         getLogger().lifecycle("Triumph Reload configuration:");
         getLogger().lifecycle("  source roots: {}", sourceRoots);
         getLogger().lifecycle("  output directory: {}", getOutputDirectory().get());
@@ -121,16 +128,37 @@ public abstract class TriumphReloadInfoTask extends DefaultTask {
         getLogger().lifecycle("  attach: {}", getAttach().getOrElse("launcher"));
         getLogger().lifecycle("  development runtime: JBR {} via Gradle toolchains", getJbrVersion().get());
         getLogger().lifecycle("  agent jar: {}", getAgentJarPath().get());
-        getLogger().lifecycle("  JVM: {} ({})", vmName, vmVendor);
-        getLogger().lifecycle("  enhanced class redefinition: {}", hasEnhancedClassRedefinition(vmName, vmVendor));
+        getReloadRuntime().get().forEach(line -> getLogger().lifecycle("  {}", line));
+        getLogger().lifecycle("  Gradle daemon JVM (runs the build, not the application): {} ({})",
+            System.getProperty("java.vm.name", "unknown"), System.getProperty("java.vm.vendor", "unknown"));
     }
 
-    private static boolean hasEnhancedClassRedefinition(final String vmName, final String vmVendor) {
-        final String normalizedName = vmName.toLowerCase(Locale.ROOT);
-        final String normalizedVendor = vmVendor.toLowerCase(Locale.ROOT);
-        final boolean jetBrainsRuntime = normalizedVendor.contains("jetbrains")
-            || normalizedName.contains("jetbrains") || normalizedName.contains("jbr");
-        return jetBrainsRuntime && ManagementFactory.getRuntimeMXBean().getInputArguments()
-            .contains("-XX:+AllowEnhancedClassRedefinition");
+    static List<String> describeRuntime(final JavaLauncher launcher) {
+        final JavaInstallationMetadata metadata = launcher.getMetadata();
+        return describeRuntime(launcher.getExecutablePath().getAsFile().getAbsolutePath(), metadata.getVendor(),
+            metadata.getJavaRuntimeVersion(), metadata.getLanguageVersion().asInt());
+    }
+
+    static List<String> describeRuntime(
+        final String executable,
+        final String vendor,
+        final String version,
+        final int major
+    ) {
+        final boolean jetBrainsRuntime = TriumphReloadPlugin.isJetBrainsVendor(vendor);
+        final boolean enhanced = jetBrainsRuntime && (major == 21 || major == 25);
+        return List.of(
+            "bootRun JVM: " + executable,
+            "bootRun JVM vendor: " + vendor,
+            "bootRun JVM version: " + version,
+            "bootRun JVM is JetBrains Runtime: " + jetBrainsRuntime,
+            "enhanced class redefinition: " + enhanced
+                + (enhanced ? " (bootRun adds -XX:+AllowEnhancedClassRedefinition)" : " (requires JBR 21 or 25)"));
+    }
+
+    static List<String> describeUnresolvedRuntime(final Throwable failure) {
+        return List.of(
+            "bootRun JVM: not resolved: " + failure.getMessage(),
+            "enhanced class redefinition: unknown until the bootRun JVM resolves");
     }
 }

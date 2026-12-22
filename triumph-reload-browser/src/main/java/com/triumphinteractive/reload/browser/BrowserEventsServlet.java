@@ -94,7 +94,7 @@ public class BrowserEventsServlet extends HttpServlet {
 
     private void serveClient(final HttpServletRequest request, final HttpServletResponse response) throws IOException {
         final byte[] body = BrowserClientScript.source(new BrowserConfig(true,
-            request.getContextPath() + config.path())).getBytes(StandardCharsets.UTF_8);
+            request.getContextPath() + config.path()), request.getContextPath()).getBytes(StandardCharsets.UTF_8);
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType("text/javascript");
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());

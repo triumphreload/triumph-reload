@@ -1,9 +1,15 @@
 package com.triumphinteractive.reload.browser;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.regex.MatchResult;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import com.triumphinteractive.reload.core.ChangeSet;
 import com.triumphinteractive.reload.core.FileChange;
 import com.triumphinteractive.reload.core.ReloadListener;
@@ -18,6 +24,17 @@ import com.triumphinteractive.reload.core.ReloadTier;
  * refresh before the new code or resources are served.</p>
  */
 public final class BrowserReloadListener implements ReloadListener {
+    /** Source roots of the running application, set by the Gradle plugin and read by the attachers too. */
+    static final String SOURCE_ROOTS = "triumph.reload.source-roots";
+    // The lookbehind leaves the separator unconsumed, so directly nested roots are all found.
+    private static final Pattern GRAILS_ASSET_ROOT = Pattern.compile("(?<=^|/)grails-app/assets/[^/]+/");
+    private static final Pattern WEBAPP_ROOT = Pattern.compile("(?<=^|/)src/main/webapp/");
+    private static final Pattern RESOURCE_ROOT =
+        Pattern.compile("(?<=^|/)(?:src/[^/]+/resources|build/resources/[^/]+)/");
+    /** Spring Boot's default classpath locations for static content. */
+    private static final Pattern SPRING_STATIC_LOCATION =
+        Pattern.compile("(?:META-INF/resources|resources|static|public)/");
+
     private final BrowserEventBus bus;
     private final Object classifiedLock = new Object();
     private ChangeSet classified;
@@ -65,8 +82,11 @@ public final class BrowserReloadListener implements ReloadListener {
         lastGood = tier.name();
         final ChangeSet changes = takeClassified();
         if (tier == ReloadTier.RESOURCE && cssOnly(changes)) {
-            bus.publish("stylesheet", BrowserJson.stylesheets(cssNames(changes)));
-            return;
+            final Optional<List<String>> names = cssNames(changes);
+            if (names.isPresent()) {
+                bus.publish("stylesheet", BrowserJson.stylesheets(names.get()));
+                return;
+            }
         }
         bus.publish("reload", BrowserJson.reload(tier.name()));
     }
@@ -114,20 +134,70 @@ public final class BrowserReloadListener implements ReloadListener {
         return true;
     }
 
-    private static List<String> cssNames(final ChangeSet changes) {
+    /** Returns the served path of every changed stylesheet, or empty when one of them is unknown. */
+    private static Optional<List<String>> cssNames(final ChangeSet changes) {
+        final List<Path> sourceRoots = sourceRoots();
         final List<String> names = new ArrayList<>();
         for (final FileChange change : changes.changes()) {
-            // Keep source identity intact. Unknown source-to-URL mappings must reload, not guess by basename.
-            final String name = change.path().normalize().toString().replace('\\', '/');
-            if (!names.contains(name)) {
-                names.add(name);
+            final Optional<String> name = webPath(change.path().normalize().toString(), sourceRoots);
+            if (name.isEmpty()) {
+                return Optional.empty();
+            }
+            if (!names.contains(name.get())) {
+                names.add(name.get());
             }
         }
-        return names;
+        return Optional.of(names);
     }
 
-    private static boolean isCss(final java.nio.file.Path path) {
-        final java.nio.file.Path fileName = path.getFileName();
+    private static List<Path> sourceRoots() {
+        return Arrays.stream(System.getProperty(SOURCE_ROOTS, "").split(";"))
+            .filter(root -> !root.isBlank())
+            .map(root -> Path.of(root).toAbsolutePath().normalize())
+            .toList();
+    }
+
+    /**
+     * Maps a watched stylesheet file to the context-relative URL path that serves it.
+     *
+     * <p>The root nearest to the file decides, because a project can be inside another project's
+     * {@code src/main/webapp}. Outside the conventional roots, only a configured source root is evidence
+     * that a folder such as {@code static} is served.</p>
+     *
+     * @param file stylesheet path as reported by the engine
+     * @param sourceRoots configured source roots, which can include custom resource directories
+     * @return the served path, or empty when it is unknown and the page must reload
+     */
+    static Optional<String> webPath(final String file, final List<Path> sourceRoots) {
+        final String path = file.replace('\\', '/');
+        final int asset = lastEnd(GRAILS_ASSET_ROOT, path);
+        final int webapp = lastEnd(WEBAPP_ROOT, path);
+        int resources = lastEnd(RESOURCE_ROOT, path);
+        for (final Path root : sourceRoots) {
+            final String prefix = root.toString().replace('\\', '/').replaceFirst("/*$", "/");
+            if (path.startsWith(prefix)) {
+                resources = Math.max(resources, prefix.length());
+            }
+        }
+        if (asset >= 0 && asset >= Math.max(webapp, resources)) {
+            return Optional.of("/assets/" + path.substring(asset));
+        }
+        if (webapp >= 0 && webapp >= resources) {
+            return Optional.of("/" + path.substring(webapp));
+        }
+        if (resources < 0) {
+            return Optional.empty();
+        }
+        final Matcher served = SPRING_STATIC_LOCATION.matcher(path).region(resources, path.length());
+        return served.lookingAt() ? Optional.of("/" + path.substring(served.end())) : Optional.empty();
+    }
+
+    private static int lastEnd(final Pattern root, final String path) {
+        return root.matcher(path).results().mapToInt(MatchResult::end).reduce(-1, (first, last) -> last);
+    }
+
+    private static boolean isCss(final Path path) {
+        final Path fileName = path.getFileName();
         return fileName != null && fileName.toString().toLowerCase(Locale.ROOT).endsWith(".css");
     }
 }

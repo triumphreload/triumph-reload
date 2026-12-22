@@ -539,6 +539,152 @@ final class StagedGroovyWorkerTest {
     }
 
     @Test
+    void workerLoadsClasspathEntriesWithNonAsciiPaths(@TempDir final Path root) throws Exception {
+        final String name = "Jos\u00e9 libs";
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            StagedGroovyWorker.launcherCharset().newEncoder().canEncode(name),
+            "the launcher charset cannot represent the test path");
+        final Path library = Files.createDirectory(root.resolve(name));
+        Files.createDirectory(root.resolve("published"));
+        final Path dependency = root.resolve("Dependency.java");
+        Files.writeString(dependency, "package lib; public class Dependency { public static int value() { return 1; } }");
+        try (var local = new IncrementalCompiler()) {
+            assertTrue(local.compile(List.of(dependency), library).success());
+        }
+        final Process process = new ProcessBuilder(
+            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp", library + File.pathSeparator + System.getProperty("triumph.testClasspath"),
+            NonAsciiClasspathProbe.class.getName(), root.toString()).redirectErrorStream(true).start();
+        assertSuccessfulExit(process, 60);
+    }
+
+    /** Reads the merged output on another thread, so a child that hangs cannot outlive the timeout. */
+    private static void assertSuccessfulExit(final Process process, final long seconds) throws Exception {
+        final var output = new java.io.ByteArrayOutputStream();
+        final Thread drain = Thread.ofVirtual().start(() -> {
+            try {
+                process.getInputStream().transferTo(output);
+            } catch (final IOException closed) {
+                // The process was destroyed; what it wrote so far is still reported.
+            }
+        });
+        try {
+            final boolean exited = process.waitFor(seconds, TimeUnit.SECONDS);
+            if (exited) {
+                drain.join(TimeUnit.SECONDS.toMillis(10));
+            }
+            assertTrue(exited, () -> "the process did not exit within " + seconds + " s: " + output);
+            assertEquals(0, process.exitValue(), output::toString);
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    public static final class HangingProbe {
+        public static void main(final String[] args) throws Exception {
+            System.out.println("started");
+            Thread.sleep(TimeUnit.MINUTES.toMillis(5));
+        }
+    }
+
+    @Test
+    void hangingChildProcessIsStoppedAtItsTimeout() throws Exception {
+        final Process process = new ProcessBuilder(
+            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp", System.getProperty("triumph.testClasspath"), HangingProbe.class.getName())
+            .redirectErrorStream(true).start();
+        final long started = System.nanoTime();
+        final AssertionError failure = assertThrows(AssertionError.class, () -> assertSuccessfulExit(process, 3));
+
+        assertTrue(failure.getMessage().contains("did not exit"), failure::getMessage);
+        assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) < 60, "the timeout had no effect");
+        assertTrue(process.waitFor(10, TimeUnit.SECONDS), "the process must be destroyed");
+    }
+
+    public static final class NonAsciiClasspathProbe {
+        public static void main(final String[] args) throws Exception {
+            final Path root = Path.of(args[0]);
+            final Path source = Files.writeString(root.resolve("Page.groovy"),
+                "@groovy.transform.CompileStatic class Page { int read() { lib.Dependency.value() } }");
+            try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("enabled")) {
+                final var result = worker.compile(local, List.of(source), root.resolve("out"),
+                    root.resolve("published"), ClassLoader.getSystemClassLoader(), "edit");
+                if (worker.handle() == null || !result.success()) {
+                    throw new AssertionError("worker=" + worker.handle() + " " + result.diagnostics());
+                }
+            }
+        }
+    }
+
+    @Test
+    void argumentFileUsesTheLauncherCharsetAndEscapesEncodedBytes() throws Exception {
+        final var windows = java.nio.charset.Charset.forName("windows-1252");
+        final String path = "C:\\Users\\Jos\u00e9\\a.jar";
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+            "-cp \"C:\\\\Users\\\\Jos\u00e9\\\\a.jar\"\n".getBytes(windows),
+            StagedGroovyWorker.classpathArguments(path, windows));
+        // The second byte of this double-byte character is a backslash, which the launcher unescapes.
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+            new byte[] {'-', 'c', 'p', ' ', '"', (byte) 0x95, 0x5C, 0x5C, '"', '\n'},
+            StagedGroovyWorker.classpathArguments("\u8868", java.nio.charset.Charset.forName("windows-31j")));
+        assertThrows(java.nio.charset.CharacterCodingException.class,
+            () -> StagedGroovyWorker.classpathArguments("\u8868", windows));
+    }
+
+    @Test
+    void unrepresentablePathMakesTheWorkerUnlaunchable(@TempDir final Path root) {
+        final var ascii = java.nio.charset.StandardCharsets.US_ASCII;
+        final var unicode = java.nio.charset.StandardCharsets.UTF_8;
+        assertFalse(StagedGroovyWorker.launchable(root.resolve("Jos\u00e9"), ascii));
+        assertTrue(StagedGroovyWorker.launchable(root.resolve("Jos\u00e9"), unicode));
+    }
+
+    @Test
+    void lossyLauncherCharsetMakesTheWorkerUnlaunchable(@TempDir final Path root) {
+        final var japanese = java.nio.charset.Charset.forName("windows-31j");
+        for (final String character : List.of("\u00a5", "\u203e")) {
+            // The encoder accepts the character but writes the byte of a backslash or a tilde.
+            assertTrue(japanese.newEncoder().canEncode(character));
+            assertFalse(character.equals(new String(character.getBytes(japanese), japanese)));
+            assertFalse(StagedGroovyWorker.launchable(root.resolve("price" + character), japanese));
+            assertThrows(java.nio.charset.CharacterCodingException.class,
+                () -> StagedGroovyWorker.classpathArguments("lib" + character + ".jar", japanese));
+        }
+        assertTrue(StagedGroovyWorker.launchable(root.resolve("\u8868"), japanese));
+    }
+
+    @Test
+    void launchabilityUsesTheResolvedPublishedPath(@TempDir final Path root) throws Exception {
+        final Path target = Files.createDirectory(root.resolve("Jos\u00e9"));
+        final Path link = root.resolve("published");
+        if (File.separatorChar == '\\') {
+            // A junction needs no privilege, unlike a symbolic link.
+            final Process process = new ProcessBuilder(
+                "cmd.exe", "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start();
+            assertSuccessfulExit(process, 20);
+        } else {
+            Files.createSymbolicLink(link, target);
+        }
+        assertFalse(StagedGroovyWorker.launchable(link, java.nio.charset.StandardCharsets.US_ASCII));
+        assertTrue(StagedGroovyWorker.launchable(link, java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void unlaunchablePathCompilesInProcess(@TempDir final Path root) throws Exception {
+        final String name = "\u8868\u00e9\u0416\u05d0";
+        org.junit.jupiter.api.Assumptions.assumeFalse(
+            StagedGroovyWorker.launcherCharset().newEncoder().canEncode(name), "the launcher charset is Unicode");
+        final Path published = Files.createDirectory(root.resolve(name));
+        final Path source = Files.writeString(root.resolve("Local.groovy"), "class Local { int read() { 1 } }");
+        try (var local = new IncrementalCompiler(); var worker = new StagedGroovyWorker("enabled")) {
+            final ClassLoader app = ClassLoader.getSystemClassLoader();
+            assertTrue(worker.compile(local, List.of(source), root.resolve("out"), published, app, "edit").success());
+            assertEquals(null, worker.handle());
+            assertFalse(worker.enabledFor(app, published));
+        }
+    }
+
+    @Test
     void compilerPropertyChangesRetireAndRespawnWorkerWithUpdatedValue(@TempDir final Path root) throws Exception {
         final Path published = Files.createDirectory(root.resolve("published"));
         final Path source = root.resolve("PropProbe.groovy");
@@ -695,9 +841,7 @@ final class StagedGroovyWorkerTest {
                 mode)
                 .redirectErrorStream(true)
                 .start();
-            final String output = new String(process.getInputStream().readAllBytes());
-            assertTrue(process.waitFor(60, TimeUnit.SECONDS), mode + " probe timed out: " + output);
-            assertEquals(0, process.exitValue(), mode + " probe failed:\n" + output);
+            assertSuccessfulExit(process, 60);
         }
     }
 

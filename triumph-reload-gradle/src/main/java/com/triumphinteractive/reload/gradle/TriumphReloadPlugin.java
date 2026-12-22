@@ -49,8 +49,6 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
     private static final String FOOJAY_SETUP = "Apply `plugins { id 'org.gradle.toolchains.foojay-resolver-convention' "
         + "version '1.0.0' }` in settings.gradle. See "
         + "https://docs.gradle.org/current/userguide/toolchains.html#sub:download_repositories";
-    private static final String REPOSITORY_REQUIREMENT = "Triumph Reload requires a dependency repository for its runtime. "
-        + "Add `repositories { mavenCentral() }` to the consumer project.";
 
     /**
      * Applies the Java conventions, reload tasks, and dependency requirements to the target project.
@@ -132,12 +130,20 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
             task.getAttach().set(extension.getAttach());
             task.getJbrVersion().set(extension.getJbrVersion().map(JavaLanguageVersion::toString));
             task.getAgentJarPath().set(agentJarPath);
+            task.getReloadRuntime().set(project.getProviders().provider(() -> {
+                try {
+                    // The build script can replace the launcher that the plugin set on bootRun.
+                    final JavaLauncher launcher = project.getTasks().findByName("bootRun") instanceof JavaExec bootRun
+                        ? bootRun.getJavaLauncher().get() : jbrLauncher.get();
+                    return TriumphReloadInfoTask.describeRuntime(launcher);
+                } catch (final GradleException | IllegalStateException unresolved) {
+                    // Diagnostics matter most when the runtime cannot be resolved, so report and continue.
+                    return TriumphReloadInfoTask.describeUnresolvedRuntime(unresolved);
+                }
+            }));
             task.onlyIf(ignored -> extension.getEnabled().get());
         });
-        project.afterEvaluate(ignored -> {
-            requireDependencyRepository(project);
-            requireAlignedCoordinates(project);
-        });
+        project.afterEvaluate(ignored -> requireAlignedCoordinates(project));
     }
 
     private static void configureCompilationProvenance(
@@ -190,12 +196,6 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         } catch (final IOException failure) {
             throw new GradleException("Could not " + (capture ? "capture" : "publish")
                 + " Triumph Reload compilation provenance.", failure);
-        }
-    }
-
-    private static void requireDependencyRepository(final Project project) {
-        if (project.getRepositories().isEmpty()) {
-            throw new GradleException(REPOSITORY_REQUIREMENT);
         }
     }
 
@@ -399,7 +399,7 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         final String agentJarPath,
         final boolean allowThirdPartyAgents
     ) {
-        if (!vendor.toLowerCase(Locale.ROOT).contains("jetbrains")) {
+        if (!isJetBrainsVendor(vendor)) {
             throw new GradleException(taskPath + " requires JetBrains Runtime 21 or 25, but resolved vendor '" + vendor
                 + "' at " + installationPath + ". " + FOOJAY_SETUP);
         }
@@ -446,6 +446,10 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         if (allArguments.stream().anyMatch(argument -> argument.startsWith("-XX:HotswapAgent"))) {
             throw new GradleException(taskPath + " does not load HotswapAgent. Remove all -XX:HotswapAgent options.");
         }
+    }
+
+    static boolean isJetBrainsVendor(final String vendor) {
+        return vendor.toLowerCase(Locale.ROOT).contains("jetbrains");
     }
 
     private static String agentJarFileName(final String javaAgentArgument) {

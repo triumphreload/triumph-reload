@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.engine.ResourcePathGuard;
 
 /** Atomically copies watched resources into runtime output directories with batch rollback. */
@@ -62,8 +63,11 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
                 publishOne(mapping.sourceRoot(), source, mapping.outputRoot(), target);
                 runtimeResources.put(source, target);
             }
-        } catch (final IOException | RuntimeException failure) {
-            final IOException rollbackFailure = restore(new ArrayList<>(snapshots.values()));
+        } catch (final IOException | RuntimeException | Error failure) {
+            final Throwable rollbackFailure = restore(new ArrayList<>(snapshots.values()));
+            if (FatalErrors.isFatal(failure) || FatalErrors.isFatal(rollbackFailure)) {
+                throw (Error) FatalErrors.combine(failure, rollbackFailure);
+            }
             throw new ResourcePublicationException(failure, rollbackFailure);
         }
         return new Publication(new ArrayList<>(snapshots.values()), runtimeResources);
@@ -96,28 +100,39 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
         final Path parent = Objects.requireNonNull(target.getParent(), "resource target parent");
         Files.createDirectories(parent);
         ResourcePathGuard.requireContainedWithoutSymbolicLinks(outputRoot, target);
-        final Path temporary = Files.createTempFile(parent, ".triumph-reload-", ".tmp");
+        replaceThroughTemporary(Files.createTempFile(parent, ".triumph-reload-", ".tmp"), target,
+            temporary -> Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING));
+    }
+
+    private static void replaceThroughTemporary(
+        final Path temporary,
+        final Path target,
+        final ContentWriter content
+    ) throws IOException {
         try {
-            Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING);
+            content.write(temporary);
             moveReplacing(temporary, target);
-        } finally {
-            Files.deleteIfExists(temporary);
+        } catch (final IOException | RuntimeException | Error failure) {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (final IOException | RuntimeException | Error cleanupFailure) {
+                // Only a fatal cleanup failure may replace the original one.
+                FatalErrors.rethrow(FatalErrors.combine(failure, cleanupFailure));
+            }
+            throw failure;
         }
     }
 
-    private IOException restore(final List<Snapshot> snapshots) {
-        IOException failure = null;
+    /** Tries every file, even after one fails, and returns the combined failure or null. A fatal one is primary. */
+    private Throwable restore(final List<Snapshot> snapshots) {
+        Throwable failure = null;
         for (int index = snapshots.size() - 1; index >= 0; index--) {
             final Snapshot snapshot = snapshots.get(index);
             try {
-                    snapshotRestorer.restore(
-                        snapshot.outputRoot(), snapshot.target(), snapshot.existed(), snapshot.bytes());
-            } catch (final IOException exception) {
-                if (failure == null) {
-                    failure = exception;
-                } else {
-                    failure.addSuppressed(exception);
-                }
+                snapshotRestorer.restore(
+                    snapshot.outputRoot(), snapshot.target(), snapshot.existed(), snapshot.bytes());
+            } catch (final IOException | RuntimeException | Error exception) {
+                failure = FatalErrors.combine(failure, exception);
             }
         }
         return failure;
@@ -142,13 +157,8 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
         final Path parent = Objects.requireNonNull(target.getParent(), "resource target parent");
         Files.createDirectories(parent);
         ResourcePathGuard.requireContainedWithoutSymbolicLinks(outputRoot, target);
-        final Path temporary = Files.createTempFile(parent, ".triumph-reload-rollback-", ".tmp");
-        try {
-            Files.write(temporary, bytes);
-            moveReplacing(temporary, target);
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        replaceThroughTemporary(Files.createTempFile(parent, ".triumph-reload-rollback-", ".tmp"), target,
+            temporary -> Files.write(temporary, bytes));
     }
 
     private static void moveReplacing(final Path source, final Path target) throws IOException {
@@ -212,13 +222,22 @@ public final class ResourceOutputPublisher implements ResourcePublisher {
         @Override
         public synchronized void rollback() throws IOException {
             if (!completed) {
-                final IOException failure = restore(snapshots);
+                final Throwable failure = restore(snapshots);
+                FatalErrors.rethrow(failure);
+                if (failure instanceof IOException exception) {
+                    throw exception;
+                }
                 if (failure != null) {
-                    throw failure;
+                    throw new IOException("Resource restoration failed: " + failure, failure);
                 }
                 completed = true;
             }
         }
+    }
+
+    @FunctionalInterface
+    private interface ContentWriter {
+        void write(Path temporary) throws IOException;
     }
 
     @FunctionalInterface

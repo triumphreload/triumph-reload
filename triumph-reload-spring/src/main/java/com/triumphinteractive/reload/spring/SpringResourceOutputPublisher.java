@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.engine.ResourcePathGuard;
 
 /** Publishes changed source resources to runtime output and restores them on rollback. */
@@ -98,7 +99,7 @@ final class SpringResourceOutputPublisher {
                 snapshots.putIfAbsent(target, snapshot(outputDirectory, target));
                 publish(sourceRoot, source, outputDirectory, target, publishInterceptor, inputs);
             }
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final IOException | RuntimeException | Error failure) {
             throw rollback(new ArrayList<>(snapshots.values()), restoreInterceptor, failure);
         }
         final Publication publication = new Publication(
@@ -172,24 +173,33 @@ final class SpringResourceOutputPublisher {
         writeAtomically(outputRoot, target, Files.readAllBytes(source));
     }
 
+    /** Restores every file, then returns the failure to throw. A fatal error is thrown directly instead. */
     private static PublicationFailure rollback(
         final List<Snapshot> snapshots,
         final RestoreInterceptor restoreInterceptor,
-        final Exception original
+        final Throwable original
     ) {
+        IOException rollbackFailure = null;
         try {
             restore(snapshots, restoreInterceptor);
-            return new PublicationFailure(original, null);
-        } catch (final IOException rollbackFailure) {
-            return new PublicationFailure(original, rollbackFailure);
+        } catch (final IOException failure) {
+            rollbackFailure = failure;
+        } catch (final Error fatal) {
+            throw (Error) FatalErrors.combine(original, fatal);
         }
+        if (FatalErrors.isFatal(original)) {
+            throw (Error) FatalErrors.combine(original, rollbackFailure);
+        }
+        return new PublicationFailure(original, rollbackFailure);
     }
 
+    /** Tries every file. Only a fatal error escapes as anything other than an {@link IOException}. */
     private static void restore(
         final List<Snapshot> snapshots,
         final RestoreInterceptor restoreInterceptor
     ) throws IOException {
         RestoreFailure failure = null;
+        Throwable fatal = null;
         for (int index = snapshots.size() - 1; index >= 0; index--) {
             final Snapshot snapshot = snapshots.get(index);
             try {
@@ -201,14 +211,17 @@ final class SpringResourceOutputPublisher {
                         snapshot.outputRoot(), snapshot.target());
                     Files.deleteIfExists(snapshot.target());
                 }
-            } catch (final IOException | RuntimeException exception) {
-                if (failure == null) {
+            } catch (final IOException | RuntimeException | Error exception) {
+                if (FatalErrors.isFatal(exception)) {
+                    fatal = FatalErrors.combine(fatal, exception);
+                } else if (failure == null) {
                     failure = new RestoreFailure(exception);
                 } else {
                     failure.addSuppressed(exception);
                 }
             }
         }
+        FatalErrors.rethrow(FatalErrors.combine(fatal, failure));
         if (failure != null) {
             throw failure;
         }
@@ -292,9 +305,17 @@ final class SpringResourceOutputPublisher {
     }
 
     static String diagnosticMessage(final Throwable failure) {
+        // Application code may throw one exception instance several times, so failures can suppress each other.
+        return diagnosticMessage(failure, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+    }
+
+    private static String diagnosticMessage(final Throwable failure, final java.util.Set<Throwable> reported) {
+        reported.add(failure);
         final StringBuilder diagnostic = new StringBuilder(String.valueOf(failure.getMessage()));
         for (final Throwable suppressed : failure.getSuppressed()) {
-            diagnostic.append("; additional rollback failure: ").append(diagnosticMessage(suppressed));
+            if (!reported.contains(suppressed)) {
+                diagnostic.append("; additional rollback failure: ").append(diagnosticMessage(suppressed, reported));
+            }
         }
         return diagnostic.toString();
     }
@@ -335,7 +356,7 @@ final class SpringResourceOutputPublisher {
                         sourceRoot, source, outputDirectory, target, publishInterceptor);
                 }
                 published = true;
-            } catch (final IOException | RuntimeException failure) {
+            } catch (final IOException | RuntimeException | Error failure) {
                 throw SpringResourceOutputPublisher.rollback(snapshots, restoreInterceptor, failure);
             }
         }
@@ -365,7 +386,7 @@ final class SpringResourceOutputPublisher {
     private static final class RestoreFailure extends IOException {
         private static final long serialVersionUID = 1L;
 
-        private RestoreFailure(final Exception cause) {
+        private RestoreFailure(final Throwable cause) {
             super(cause.getMessage(), cause);
         }
     }
@@ -374,7 +395,7 @@ final class SpringResourceOutputPublisher {
         private static final long serialVersionUID = 1L;
         private final boolean restoreFailed;
 
-        private PublicationFailure(final Exception publicationFailure, final IOException restoreFailure) {
+        private PublicationFailure(final Throwable publicationFailure, final IOException restoreFailure) {
             super(publicationFailure.getMessage(), publicationFailure);
             restoreFailed = restoreFailure != null;
             if (restoreFailure != null) {

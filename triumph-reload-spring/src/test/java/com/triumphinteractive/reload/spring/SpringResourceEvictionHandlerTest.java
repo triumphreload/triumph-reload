@@ -7,20 +7,29 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 import org.springframework.context.support.ResourceBundleMessageSource;
+import org.springframework.context.support.StaticMessageSource;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
 import com.triumphinteractive.reload.engine.EngineConfig;
 import com.triumphinteractive.reload.engine.ReloadEngine;
@@ -427,6 +436,418 @@ final class SpringResourceEvictionHandlerTest {
     }
 
     @Test
+    void resourceBundleMessageSourceReturnsUpdatedMessages(@TempDir final Path directory) throws Exception {
+        final Path root = Files.createDirectories(directory.resolve("resources"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        for (final Path target : List.of(root, output)) {
+            Files.writeString(target.resolve("messages.properties"), "greeting=Hello\nwelcome=Hello {0}\n");
+            Files.writeString(target.resolve("messages_fr.properties"), "greeting=Bonjour\nwelcome=Bonjour {0}\n");
+        }
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {output.toUri().toURL()}, null);
+            AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            final ResourceBundleMessageSource source = bundleSource(context, loader);
+            assertEquals("Hello", source.getMessage("greeting", null, Locale.ENGLISH));
+            assertEquals("Hello Ada", source.getMessage("welcome", new Object[] {"Ada"}, Locale.ENGLISH));
+            assertEquals("Bonjour Ada", source.getMessage("welcome", new Object[] {"Ada"}, Locale.FRENCH));
+
+            final Path messages = Files.writeString(
+                root.resolve("messages.properties"), "greeting=Hi\nwelcome=Hi {0}\nadded=New\n");
+            final Path french = Files.writeString(
+                root.resolve("messages_fr.properties"), "greeting=Salut\nwelcome=Salut {0}\n");
+            final EvictionOutcome outcome = new SpringResourceEvictionHandler(
+                () -> context, List.of(root), output).evict(List.of(messages, french));
+
+            assertTrue(outcome.success(), outcome::detail);
+            assertEquals(1, outcome.clearedCacheCount());
+            assertEquals("Hi", source.getMessage("greeting", null, Locale.ENGLISH));
+            assertEquals("Hi Ada", source.getMessage("welcome", new Object[] {"Ada"}, Locale.ENGLISH));
+            assertEquals("New", source.getMessage("added", null, Locale.ENGLISH));
+            assertEquals("Salut", source.getMessage("greeting", null, Locale.FRENCH));
+            assertEquals("Salut Ada", source.getMessage("welcome", new Object[] {"Ada"}, Locale.FRENCH));
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,false", "false,false", "true,true"})
+    void messagesCachedDuringAPartialPublicationAreDiscarded(
+        final boolean bundle, final boolean reconciliationFails, @TempDir final Path directory) throws Exception {
+        final Path root = Files.createDirectories(directory.resolve("resources"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        Files.writeString(output.resolve("messages.properties"), "greeting=old");
+        Files.writeString(output.resolve("messages_fr.properties"), "greeting=ancien");
+        final Path messages = Files.writeString(root.resolve("messages.properties"), "greeting=new");
+        final Path french = Files.writeString(root.resolve("messages_fr.properties"), "greeting=nouveau");
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {output.toUri().toURL()}, null);
+            AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            final org.springframework.context.MessageSource source;
+            if (bundle) {
+                source = bundleSource(context, loader);
+            } else {
+                final ReloadableResourceBundleMessageSource reloadable = new ReloadableResourceBundleMessageSource();
+                reloadable.setBasename(output.resolve("messages").toUri().toString());
+                reloadable.setFallbackToSystemLocale(false);
+                context.getBeanFactory().registerSingleton("messageSource", reloadable);
+                context.refresh();
+                source = reloadable;
+            }
+            if (reconciliationFails) {
+                context.getBeanFactory().registerSingleton("broken", new ReloadableResourceBundleMessageSource() {
+                    @Override
+                    public void clearCache() {
+                        throw new IllegalStateException("simulated reconciliation failure");
+                    }
+                });
+            }
+            final List<String> observed = new ArrayList<>();
+            final SpringResourceOutputPublisher publisher = new SpringResourceOutputPublisher(
+                List.of(root), output, target -> { }, (changed, target) -> {
+                    if (changed.equals(french.toAbsolutePath().normalize())) {
+                        // A request reads the first published file before the second one fails.
+                        observed.add(source.getMessage("greeting", null, Locale.ENGLISH));
+                        throw new IOException("simulated publication failure");
+                    }
+                });
+
+            final EvictionOutcome outcome = new SpringResourceEvictionHandler(
+                () -> context, publisher).evict(List.of(messages, french));
+
+            assertEquals(List.of("new"), observed, "the candidate text must have been cached");
+            assertFalse(outcome.success());
+            assertEquals(reconciliationFails, outcome.terminal(), outcome::detail);
+            assertTrue(outcome.detail().contains("simulated publication failure"), outcome::detail);
+            assertEquals(reconciliationFails, outcome.detail().contains("simulated reconciliation failure"), outcome::detail);
+            assertEquals("greeting=old", Files.readString(output.resolve("messages.properties")));
+            assertEquals("old", source.getMessage("greeting", null, Locale.ENGLISH));
+            assertEquals("ancien", source.getMessage("greeting", null, Locale.FRENCH));
+        }
+    }
+
+    @Test
+    void fatalErrorDuringPublicationRollbackPropagatesAfterTheOtherFilesAreRestored(@TempDir final Path directory)
+        throws Exception {
+        final Path root = Files.createDirectories(directory.resolve("resources"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        final List<Path> changed = new ArrayList<>();
+        for (final String name : List.of("messages.properties", "messages_fr.properties", "messages_de.properties")) {
+            Files.writeString(output.resolve(name), "greeting=old");
+            changed.add(Files.writeString(root.resolve(name), "greeting=new"));
+        }
+        final OutOfMemoryError fatal = new OutOfMemoryError("simulated in rollback");
+        final SpringResourceOutputPublisher publisher = new SpringResourceOutputPublisher(List.of(root), output,
+            target -> {
+                if (target.endsWith("messages_fr.properties")) {
+                    throw fatal;
+                }
+            }, (source, target) -> {
+                if (target.endsWith("messages_de.properties")) {
+                    throw new IOException("simulated publication failure");
+                }
+            });
+        final SpringResourceEvictionHandler handler = new SpringResourceEvictionHandler(
+            SpringResourceEvictionHandlerTest::messageSourceContext, publisher);
+
+        org.junit.jupiter.api.Assertions.assertSame(fatal,
+            assertThrows(OutOfMemoryError.class, () -> handler.evict(changed)));
+        assertEquals("simulated publication failure", fatal.getSuppressed()[0].getMessage());
+        assertEquals("greeting=old", Files.readString(output.resolve("messages.properties")));
+    }
+
+    @Test
+    void failedBatchRestoresResourceBundleMessages(@TempDir final Path directory) throws Exception {
+        final Path root = Files.createDirectories(directory.resolve("resources"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        // The French text is not read before the edit, so no cached parent bundle can hide the new value.
+        Files.writeString(output.resolve("messages.properties"), "greeting=old");
+        Files.writeString(output.resolve("messages_fr.properties"), "greeting=ancien");
+        final Path messages = Files.writeString(root.resolve("messages.properties"), "greeting=new");
+        final Path french = Files.writeString(root.resolve("messages_fr.properties"), "greeting=nouveau");
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {output.toUri().toURL()}, null);
+            AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            final ResourceBundleMessageSource source = bundleSource(context, loader);
+            final List<String> observed = new ArrayList<>();
+            context.getBeanFactory().registerSingleton("reloadable", new ReloadableResourceBundleMessageSource() {
+                @Override
+                public void clearCache() {
+                    if (observed.isEmpty()) {
+                        // Simulates a request that caches the new text before another cache fails.
+                        observed.add(source.getMessage("greeting", null, Locale.FRENCH));
+                        observed.add(source.getMessage("greeting", null, Locale.FRENCH));
+                        throw new IllegalStateException("simulated cache failure");
+                    }
+                    super.clearCache();
+                }
+            });
+            assertEquals("old", source.getMessage("greeting", null, Locale.ROOT));
+
+            final EvictionOutcome outcome = new SpringResourceEvictionHandler(
+                () -> context, List.of(root), output).evict(List.of(messages, french));
+
+            assertEquals(List.of("nouveau", "nouveau"), observed, "the candidate text must have been cached");
+            assertFalse(outcome.success());
+            assertFalse(outcome.terminal(), outcome::detail);
+            assertTrue(outcome.detail().contains("simulated cache failure"), outcome::detail);
+            assertEquals("greeting=old", Files.readString(output.resolve("messages.properties")));
+            assertEquals("greeting=ancien", Files.readString(output.resolve("messages_fr.properties")));
+            assertEquals("old", source.getMessage("greeting", null, Locale.ROOT));
+            assertEquals("ancien", source.getMessage("greeting", null, Locale.FRENCH));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SPRING,true", "SPRING,false", "JDK,true", "JDK,false"})
+    void lookupInFlightDuringPublicationNeverCachesTheOldBundle(
+        final PausingBundleSource.Stage stage, final boolean baseNameCached, @TempDir final Path directory) throws Exception {
+        final BundleFixture fixture = new BundleFixture(directory);
+        final PausingBundleSource source = new PausingBundleSource(stage);
+        try (URLClassLoader loader = source.pausingLoader(fixture.output);
+            AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            configure(source, context, loader);
+            if (baseNameCached) {
+                assertEquals("old", source.getMessage("greeting", null, Locale.ROOT));
+            }
+            // The second round starts inside a generation that the first one created.
+            for (final String next : List.of("first", "second")) {
+                com.triumphinteractive.reload.engine.SpringMessageSourceCacheEvictor.clear(source);
+                final String before = fixture.published();
+                final var reader = source.pauseNextLookup(Locale.FRENCH);
+                final EvictionOutcome outcome = fixture.evict(context, next);
+                assertTrue(outcome.success(), outcome::detail);
+                source.resume();
+
+                assertEquals(before, reader.get(10, TimeUnit.SECONDS), "the reader must hold the old bundle");
+                assertEquals(next, source.getMessage("greeting", null, Locale.FRENCH));
+                assertEquals("Hi " + next, source.getMessage("formatted", new Object[] {next}, Locale.FRENCH));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(PausingBundleSource.Stage.class)
+    void lookupInFlightDuringRollbackNeverCachesTheRejectedBundle(
+        final PausingBundleSource.Stage stage, @TempDir final Path directory) throws Exception {
+        final BundleFixture fixture = new BundleFixture(directory);
+        final PausingBundleSource source = new PausingBundleSource(stage);
+        try (URLClassLoader loader = source.pausingLoader(fixture.output);
+            AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            configure(source, context, loader);
+            final AtomicReference<java.util.concurrent.Future<String>> reader = new AtomicReference<>();
+            context.getBeanFactory().registerSingleton("failing", new ReloadableResourceBundleMessageSource() {
+                @Override
+                public void clearCache() {
+                    if (reader.get() == null) {
+                        try {
+                            reader.set(source.pauseNextLookup(Locale.FRENCH));
+                        } catch (final InterruptedException interrupted) {
+                            throw new IllegalStateException(interrupted);
+                        }
+                        throw new IllegalStateException("simulated cache failure");
+                    }
+                    super.clearCache();
+                }
+            });
+
+            final EvictionOutcome outcome = fixture.evict(context, "rejected");
+            source.resume();
+
+            assertFalse(outcome.success());
+            assertFalse(outcome.terminal(), outcome::detail);
+            assertEquals("rejected", reader.get().get(10, TimeUnit.SECONDS), "the reader must hold the new bundle");
+            assertEquals("old", source.getMessage("greeting", null, Locale.FRENCH));
+        }
+    }
+
+    /** Two localized files that change together. */
+    private static final class BundleFixture {
+        private final Path root;
+        private final Path output;
+
+        private BundleFixture(final Path directory) throws IOException {
+            root = Files.createDirectories(directory.resolve("resources"));
+            output = Files.createDirectories(directory.resolve("output"));
+            for (final String name : List.of("messages.properties", "messages_fr.properties")) {
+                Files.writeString(output.resolve(name), "greeting=old\nformatted=Hi {0}\n");
+            }
+        }
+
+        private String published() throws IOException {
+            return Files.readString(output.resolve("messages_fr.properties")).lines().findFirst().orElseThrow()
+                .substring("greeting=".length());
+        }
+
+        private EvictionOutcome evict(final ConfigurableApplicationContext context, final String text) throws IOException {
+            final List<Path> changed = new ArrayList<>();
+            for (final String name : List.of("messages.properties", "messages_fr.properties")) {
+                changed.add(Files.writeString(root.resolve(name), "greeting=" + text + "\nformatted=Hi {0}\n"));
+            }
+            return new SpringResourceEvictionHandler(() -> context, List.of(root), output).evict(changed);
+        }
+    }
+
+    /** Stops one lookup after it read a bundle, and before the JDK or Spring stored it. */
+    static final class PausingBundleSource extends ResourceBundleMessageSource {
+        enum Stage { JDK, SPRING }
+
+        private final Stage stage;
+        private volatile Thread paused;
+        private volatile CountDownLatch loaded;
+        private volatile CountDownLatch released;
+
+        PausingBundleSource(final Stage stage) {
+            this.stage = stage;
+        }
+
+        private java.util.concurrent.Future<String> pauseNextLookup(final Locale locale) throws InterruptedException {
+            loaded = new CountDownLatch(1);
+            released = new CountDownLatch(1);
+            final java.util.concurrent.FutureTask<String> lookup = new java.util.concurrent.FutureTask<>(
+                () -> getMessage("greeting", null, locale));
+            paused = Thread.ofPlatform().unstarted(lookup);
+            paused.start();
+            assertTrue(loaded.await(10, TimeUnit.SECONDS), "the lookup must reach the cache write");
+            return lookup;
+        }
+
+        private void resume() {
+            released.countDown();
+        }
+
+        @Override
+        protected java.util.ResourceBundle doGetBundle(final String basename, final Locale locale) {
+            final java.util.ResourceBundle bundle = super.doGetBundle(basename, locale);
+            pause(Stage.SPRING);
+            return bundle;
+        }
+
+        /** The JDK closes the stream after parsing the bundle and before caching it. */
+        private URLClassLoader pausingLoader(final Path output) throws IOException {
+            return new URLClassLoader(new URL[] {output.toUri().toURL()}, null) {
+                @Override
+                public java.io.InputStream getResourceAsStream(final String name) {
+                    try (java.io.InputStream stream = super.getResourceAsStream(name)) {
+                        return stream == null ? null : new java.io.ByteArrayInputStream(stream.readAllBytes()) {
+                            @Override
+                            public void close() {
+                                if (name.contains("_fr")) {
+                                    pause(Stage.JDK);
+                                }
+                            }
+                        };
+                    } catch (final IOException failure) {
+                        throw new java.io.UncheckedIOException(failure);
+                    }
+                }
+            };
+        }
+
+        private void pause(final Stage reached) {
+            if (reached == stage && Thread.currentThread() == paused) {
+                loaded.countDown();
+                try {
+                    assertTrue(released.await(10, TimeUnit.SECONDS), "the test must resume the lookup");
+                } catch (final InterruptedException interrupted) {
+                    throw new IllegalStateException(interrupted);
+                }
+            }
+        }
+    }
+
+    @Test
+    void rejectsAnUnreachableMessageSourceBeforePublishing(@TempDir final Path directory) throws Exception {
+        final ResourceBundleMessageSource ownLoader = new ResourceBundleMessageSource() {
+            @Override
+            protected ClassLoader getBundleClassLoader() {
+                return SpringResourceEvictionHandlerTest.class.getClassLoader();
+            }
+        };
+        assertFalse(com.triumphinteractive.reload.engine.SpringMessageSourceCacheEvictor.canClear(ownLoader));
+        assertRejectedBeforePublishing(directory, ownLoader, "not accessible");
+    }
+
+    @Test
+    void supportedBeanDoesNotHideAnUnsupportedServingMessageSource(@TempDir final Path directory) throws Exception {
+        assertRejectedBeforePublishing(directory.resolve("primary"), new StaticMessageSource(), "StaticMessageSource");
+        final ResourceBundleMessageSource child = new ResourceBundleMessageSource();
+        child.setParentMessageSource(new StaticMessageSource());
+        assertRejectedBeforePublishing(directory.resolve("parent"), child, "StaticMessageSource");
+    }
+
+    private static void assertRejectedBeforePublishing(
+        final Path directory, final org.springframework.context.MessageSource serving, final String expected
+    ) throws Exception {
+        final Path root = Files.createDirectories(directory.resolve("resources"));
+        final Path output = Files.createDirectories(directory.resolve("output"));
+        Files.writeString(output.resolve("messages.properties"), "greeting=old");
+        final Path messages = Files.writeString(root.resolve("messages.properties"), "greeting=new");
+        final SpringResourceOutputPublisher publisher = new SpringResourceOutputPublisher(List.of(root), output,
+            target -> { throw new IOException("nothing may be published, so nothing may be rolled back"); });
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            final java.util.concurrent.atomic.AtomicInteger clears = new java.util.concurrent.atomic.AtomicInteger();
+            context.getBeanFactory().registerSingleton("messageSource", serving);
+            context.getBeanFactory().registerSingleton("unrelated", new ReloadableResourceBundleMessageSource() {
+                @Override
+                public void clearCache() {
+                    clears.incrementAndGet();
+                }
+            });
+            context.refresh();
+            final java.nio.file.attribute.FileTime written = Files.getLastModifiedTime(output.resolve("messages.properties"));
+
+            final EvictionOutcome outcome = new SpringResourceEvictionHandler(() -> context, publisher)
+                .evict(List.of(messages));
+
+            assertFalse(outcome.success());
+            assertFalse(outcome.terminal(), outcome::detail);
+            assertTrue(outcome.detail().contains(expected), outcome::detail);
+            assertEquals(0, clears.get());
+            assertEquals("greeting=old", Files.readString(output.resolve("messages.properties")));
+            assertEquals(written, Files.getLastModifiedTime(output.resolve("messages.properties")));
+        }
+    }
+
+    @Test
+    void clearsASupportedParentThatIsNotABean(@TempDir final Path directory) throws Exception {
+        final BundleFixture fixture = new BundleFixture(directory);
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {fixture.output.toUri().toURL()}, null);
+            AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            final ResourceBundleMessageSource parent = new ResourceBundleMessageSource();
+            parent.setBasename("messages");
+            parent.setBundleClassLoader(loader);
+            final ResourceBundleMessageSource child = new ResourceBundleMessageSource();
+            child.setParentMessageSource(parent);
+            context.getBeanFactory().registerSingleton("messageSource", child);
+            context.refresh();
+            assertEquals("old", context.getMessage("greeting", null, Locale.FRENCH));
+
+            final EvictionOutcome outcome = fixture.evict(context, "new");
+
+            assertTrue(outcome.success(), outcome::detail);
+            assertEquals(2, outcome.clearedCacheCount());
+            assertEquals("new", context.getMessage("greeting", null, Locale.FRENCH));
+        }
+    }
+
+    private static ResourceBundleMessageSource bundleSource(
+        final AnnotationConfigApplicationContext context,
+        final ClassLoader loader
+    ) {
+        final ResourceBundleMessageSource source = new ResourceBundleMessageSource();
+        configure(source, context, loader);
+        return source;
+    }
+
+    private static void configure(
+        final ResourceBundleMessageSource source,
+        final AnnotationConfigApplicationContext context,
+        final ClassLoader loader
+    ) {
+        source.setBasename("messages");
+        source.setBundleClassLoader(loader);
+        source.setFallbackToSystemLocale(false);
+        context.getBeanFactory().registerSingleton("messageSource", source);
+        context.refresh();
+    }
+
+    @Test
     void publishesTemplateAndClearsOptionalTemplateEngine(@TempDir final Path directory) throws IOException {
         final Path sourceRoot = Files.createDirectories(directory.resolve("src/main/resources"));
         final Path outputRoot = Files.createDirectories(directory.resolve("build/resources/main"));
@@ -461,13 +882,13 @@ final class SpringResourceEvictionHandlerTest {
         Files.writeString(output.resolve("templates/page.html"), "<h1>old</h1>");
         final java.util.Properties cached = new java.util.Properties();
         cached.setProperty("greeting", "cached-old");
-        final ResourceBundleMessageSource bundle = new ResourceBundleMessageSource();
-        bundle.setCommonMessages(cached);
-        assertEquals("cached-old", bundle.getMessage("greeting", null, Locale.ROOT));
+        final StaticMessageSource custom = new StaticMessageSource();
+        custom.setCommonMessages(cached);
+        assertEquals("cached-old", custom.getMessage("greeting", null, Locale.ROOT));
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             final RepopulatingTemplateEngine engine = new RepopulatingTemplateEngine(
                 output.resolve("templates/page.html"));
-            context.getBeanFactory().registerSingleton("messageSource", bundle);
+            context.getBeanFactory().registerSingleton("messageSource", custom);
             context.getBeanFactory().registerSingleton("templateEngine", engine);
             context.refresh();
 
@@ -476,9 +897,10 @@ final class SpringResourceEvictionHandlerTest {
 
             assertFalse(result.success());
             assertTrue(result.detail().contains("No ReloadableResourceBundleMessageSource"), result::detail);
-            assertEquals(2, engine.clears);
-            assertEquals("<h1>old</h1>", engine.cached);
-            assertEquals("cached-old", bundle.getMessage("greeting", null, Locale.ROOT));
+            // Nothing was published, so no cache needed to be cleared or restored.
+            assertEquals(0, engine.clears);
+            assertEquals("none", engine.cached);
+            assertEquals("cached-old", custom.getMessage("greeting", null, Locale.ROOT));
         }
         assertEquals("greeting=old", Files.readString(output.resolve("messages.properties")));
         assertEquals("<h1>old</h1>", Files.readString(output.resolve("templates/page.html")));
@@ -777,7 +1199,8 @@ final class SpringResourceEvictionHandlerTest {
         Files.writeString(unmapped, "message=changed");
 
         final EvictionOutcome outcome = new SpringResourceEvictionHandler(
-            AnnotationConfigApplicationContext::new, List.of(sourceRoot), outputDirectory).evict(List.of(unmapped));
+            SpringResourceEvictionHandlerTest::messageSourceContext, List.of(sourceRoot), outputDirectory)
+            .evict(List.of(unmapped));
 
         assertFalse(outcome.success());
         assertTrue(outcome.detail().contains("No runtime resource output mapping exists"), outcome::detail);
@@ -877,6 +1300,41 @@ final class SpringResourceEvictionHandlerTest {
     }
 
     @Test
+    void sameExceptionInstanceFromBothClearAttemptsIsTerminal(@TempDir final Path directory) throws IOException {
+        final Path sourceRoot = Files.createDirectories(directory.resolve("source"));
+        final Path outputDirectory = Files.createDirectories(directory.resolve("output"));
+        final Path source = sourceRoot.resolve("messages.properties");
+        Files.writeString(source, "message=new");
+        Files.writeString(outputDirectory.resolve("messages.properties"), "message=old");
+        final IllegalStateException reused = new IllegalStateException("reused failure");
+        final AtomicInteger clears = new AtomicInteger();
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean("reusing", ReloadableResourceBundleMessageSource.class,
+                () -> new ReusingMessageSource(reused, clears));
+            context.refresh();
+
+            final EvictionOutcome outcome = new SpringResourceEvictionHandler(
+                () -> context, List.of(sourceRoot), outputDirectory).evict(List.of(source));
+
+            assertEquals(2, clears.get(), "the failed clear must be reconciled once");
+            assertFalse(outcome.success());
+            assertTrue(outcome.terminal(), outcome::detail);
+            assertTrue(outcome.detail().contains("reused failure"), outcome::detail);
+            assertEquals(0, reused.getSuppressed().length);
+            assertEquals("message=old", Files.readString(outputDirectory.resolve("messages.properties")));
+        }
+    }
+
+    @Test
+    void diagnosticOfFailuresThatSuppressEachOtherEnds() {
+        final IllegalStateException first = new IllegalStateException("first");
+        final IllegalStateException second = new IllegalStateException("second");
+        first.addSuppressed(second);
+        second.addSuppressed(first);
+        assertEquals("first; additional rollback failure: second", SpringResourceOutputPublisher.diagnosticMessage(first));
+    }
+
+    @Test
     void reportsTerminalFailureWhenPartialEditPublicationCannotRollBack(@TempDir final Path directory)
         throws IOException {
         assertPartialPublicationRollbackFailure(directory, false);
@@ -942,7 +1400,7 @@ final class SpringResourceEvictionHandlerTest {
         final List<Path> resources = List.of(source, secondSource, unmapped);
 
         final EvictionOutcome outcome = new SpringResourceEvictionHandler(
-            AnnotationConfigApplicationContext::new, publisher).evict(resources);
+            SpringResourceEvictionHandlerTest::messageSourceContext, publisher).evict(resources);
 
         assertUncheckedRollbackTerminal(sourceRoot, outputDirectory, outcome, resources);
         assertTrue(outcome.detail().contains("No runtime resource output mapping exists"), outcome::detail);
@@ -951,10 +1409,11 @@ final class SpringResourceEvictionHandlerTest {
 
     private static void assertZeroCacheUncheckedRollbackFailure(final Path directory, final boolean deletion)
         throws IOException {
-        final Path sourceRoot = Files.createDirectories(directory.resolve("source"));
+        final Path sourceRoot = Files.createDirectories(directory.resolve("src/main/resources/static"));
         final Path outputDirectory = Files.createDirectories(directory.resolve("output"));
-        final Path source = sourceRoot.resolve("messages.properties");
-        final Path output = outputDirectory.resolve("messages.properties");
+        // Message bundles are rejected before publication, so this uses another properties file.
+        final Path source = sourceRoot.resolve("theme.properties");
+        final Path output = outputDirectory.resolve("theme.properties");
         final Path secondSource = sourceRoot.resolve("labels.properties");
         final Path secondOutput = outputDirectory.resolve("labels.properties");
         if (!deletion) {
@@ -1003,7 +1462,7 @@ final class SpringResourceEvictionHandlerTest {
         final SpringResourceOutputPublisher publisher = rollbackFailingPublisher(sourceRoot, outputDirectory);
 
         final SpringResourceEvictionHandler handler = new SpringResourceEvictionHandler(
-            AnnotationConfigApplicationContext::new, publisher);
+            SpringResourceEvictionHandlerTest::messageSourceContext, publisher);
         final List<Path> resources = List.of(source, unmapped);
         final EvictionOutcome outcome = handler.evict(resources);
 
@@ -1015,10 +1474,11 @@ final class SpringResourceEvictionHandlerTest {
     }
 
     private static void assertZeroCacheRollbackFailure(final Path directory, final boolean deletion) throws IOException {
-        final Path sourceRoot = Files.createDirectories(directory.resolve("source"));
+        final Path sourceRoot = Files.createDirectories(directory.resolve("src/main/resources/static"));
         final Path outputDirectory = Files.createDirectories(directory.resolve("output"));
-        final Path source = sourceRoot.resolve("messages.properties");
-        final Path output = outputDirectory.resolve("messages.properties");
+        // Message bundles are rejected before publication, so this uses another properties file.
+        final Path source = sourceRoot.resolve("theme.properties");
+        final Path output = outputDirectory.resolve("theme.properties");
         if (!deletion) {
             Files.writeString(source, "message=new");
         }
@@ -1184,6 +1644,22 @@ final class SpringResourceEvictionHandlerTest {
                     throw new IllegalStateException(exception);
                 }
             }
+        }
+    }
+
+    static final class ReusingMessageSource extends ReloadableResourceBundleMessageSource {
+        private final RuntimeException failure;
+        private final AtomicInteger clears;
+
+        ReusingMessageSource(final RuntimeException failure, final AtomicInteger clears) {
+            this.failure = failure;
+            this.clears = clears;
+        }
+
+        @Override
+        public void clearCache() {
+            clears.incrementAndGet();
+            throw failure;
         }
     }
 

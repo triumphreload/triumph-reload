@@ -10,6 +10,7 @@ import java.util.function.Consumer;
 
 import org.springframework.context.ConfigurableApplicationContext;
 import com.triumphinteractive.reload.browser.BrowserEndpoint;
+import com.triumphinteractive.reload.core.FatalErrors;
 
 /**
  * Replaces a Spring application context rather than attempting an unsupported second refresh.
@@ -63,14 +64,24 @@ public final class ContextRebuilder {
      * Closes the old context and refreshes a newly supplied context exactly once.
      *
      * @param request fresh-context factory and rebuild options
-     * @return a success or failure result, never an escaped exception
+     * @return a success or failure result; only an error that means the JVM is failing escapes
      */
     public RebuildResult rebuild(final RebuildRequest request) {
         final ReplacementAttempt replacement = replace(request);
         if (!replacement.recoveryRequired()) {
             return replacement.result();
         }
-        final RebuildResult recovery = recover(request, replacement.result().failureReason());
+        final RebuildResult recovery;
+        try {
+            recovery = recover(request, replacement.result().failureReason());
+        } catch (final Error failure) {
+            FatalErrors.rethrowAfterFailedRecovery(replacement.recoverableOverflow(), failure);
+            throw failure;
+        }
+        if (!recovery.success()) {
+            FatalErrors.rethrowAfterFailedRecovery(
+                    replacement.recoverableOverflow(), new IllegalStateException(recovery.failureReason()));
+        }
         return recovery.success()
                 ? RebuildResult.failure(recovery.duration(), replacement.result().cachedDefinitionSnapshotHit(),
                         replacement.result().failureReason() + "; rollback context recovered",
@@ -78,10 +89,11 @@ public final class ContextRebuilder {
                 : recovery;
     }
 
-    /** Attempts replacement without recovering the old context. */
+    /** Attempts replacement without recovering the old context. Only a fatal JVM error escapes. */
     public ReplacementAttempt replace(final RebuildRequest request) {
         final long startedAt = System.nanoTime();
         boolean cachedDefinitionSnapshotHit = false;
+        boolean startingApplication = false;
         ConfigurableApplicationContext candidate = null;
         try {
             if (request == null) {
@@ -94,13 +106,17 @@ public final class ContextRebuilder {
                         request.outputDirectories(), request.resourceDirectories(), request.dependencyInputs());
                 cachedDefinitionSnapshotHit = definitionCache.get(componentSetHash).isPresent();
             }
+            startingApplication = true;
             candidate = Objects.requireNonNull(
                     request.contextFactory().get(), "contextFactory returned null");
+            startingApplication = false;
             if (request.lazyInitialization()) {
                 candidate.addBeanFactoryPostProcessor(new LazyInitializationPostProcessor());
             }
             request.currentContext().close();
+            startingApplication = true;
             refreshWithContextClassLoader(candidate);
+            startingApplication = false;
             if (measureSnapshotCache) {
                 definitionCache.put(new BeanDefinitionSnapshot(
                         componentSetHash, List.of(candidate.getBeanDefinitionNames()), Instant.now()));
@@ -110,13 +126,18 @@ public final class ContextRebuilder {
                     elapsedSince(startedAt), candidate.getBeanDefinitionCount(),
                     cachedDefinitionSnapshotHit, measureSnapshotCache));
         } catch (final Throwable failure) {
-            closeQuietly(candidate, failure);
-            closeUnusedReloadClassLoader(candidate, failure);
+            final Throwable cleanupFailure = closeUnusedReloadClassLoader(candidate, closeQuietly(candidate, null));
+            final Throwable primary = FatalErrors.unwrap(failure);
+            // Endless recursion in a new bean is a mistake in the edit, not a failing JVM.
+            if (!startingApplication || cleanupFailure != null || !FatalErrors.isOnlyStackOverflow(failure)) {
+                FatalErrors.rethrow(FatalErrors.combine(primary, cleanupFailure));
+            }
             final RebuildResult result = RebuildResult.failure(
                 elapsedSince(startedAt), cachedDefinitionSnapshotHit,
                 describe(failure), measureSnapshotCache);
             return !request.currentContext().isActive()
-                    ? ReplacementAttempt.recoveryRequired(result)
+                    ? ReplacementAttempt.recoveryRequired(
+                            result, primary instanceof StackOverflowError overflow ? overflow : null)
                     : ReplacementAttempt.completed(result);
         }
     }
@@ -140,17 +161,33 @@ public final class ContextRebuilder {
             return RebuildResult.success(
                     elapsedSince(startedAt), recovery.getBeanDefinitionCount(), false, false);
         } catch (final Throwable recoveryFailure) {
-            closeQuietly(recovery, recoveryFailure);
+            FatalErrors.rethrow(closeQuietly(recovery, FatalErrors.unwrap(recoveryFailure)));
             return unmeasuredFailure(startedAt,
                     replacementFailure + "; rollback failed: " + describe(recoveryFailure)
                             + "; JVM restart required");
         }
     }
 
-    /** Typed result indicating whether output rollback must precede context recovery. */
-    public record ReplacementAttempt(RebuildResult result, boolean recoveryRequired) {
+    /**
+     * Typed result indicating whether output rollback must precede context recovery.
+     *
+     * @param result result of the replacement
+     * @param recoveryRequired whether the previous context must be recovered
+     * @param recoverableOverflow stack overflow of the application that required the recovery, or null. The
+     *     caller must throw it when the output rollback or the recovery fails.
+     */
+    public record ReplacementAttempt(
+            RebuildResult result, boolean recoveryRequired, StackOverflowError recoverableOverflow) {
         public ReplacementAttempt {
             Objects.requireNonNull(result, "result");
+            if (recoverableOverflow != null && !recoveryRequired) {
+                throw new IllegalArgumentException("Only an attempt that requires recovery can keep a stack overflow");
+            }
+        }
+
+        /** Creates an attempt that keeps no stack overflow. */
+        public ReplacementAttempt(final RebuildResult result, final boolean recoveryRequired) {
+            this(result, recoveryRequired, null);
         }
 
         public static ReplacementAttempt completed(final RebuildResult result) {
@@ -160,30 +197,39 @@ public final class ContextRebuilder {
         public static ReplacementAttempt recoveryRequired(final RebuildResult result) {
             return new ReplacementAttempt(result, true);
         }
+
+        /** Creates an attempt that keeps the stack overflow which required the recovery, or null. */
+        public static ReplacementAttempt recoveryRequired(
+                final RebuildResult result, final StackOverflowError recoverableOverflow) {
+            return new ReplacementAttempt(result, true, recoverableOverflow);
+        }
     }
 
-    private static void closeQuietly(final ConfigurableApplicationContext context, final Throwable failure) {
+    /** Closes a failed context and returns the primary failure. Only a fatal close replaces an ordinary one. */
+    private static Throwable closeQuietly(final ConfigurableApplicationContext context, final Throwable failure) {
         if (context == null) {
-            return;
+            return failure;
         }
         try {
             context.close();
+            return failure;
         } catch (final Throwable closeFailure) {
-            failure.addSuppressed(closeFailure);
+            return FatalErrors.combine(failure, FatalErrors.unwrap(closeFailure));
         }
     }
 
-    private static void closeUnusedReloadClassLoader(
+    private static Throwable closeUnusedReloadClassLoader(
         final ConfigurableApplicationContext candidate,
         final Throwable failure
     ) {
         if (candidate == null || !(candidate.getClassLoader() instanceof ReloadClassLoader loader)) {
-            return;
+            return failure;
         }
         try {
             loader.close();
-        } catch (final IOException closeFailure) {
-            failure.addSuppressed(closeFailure);
+            return failure;
+        } catch (final IOException | RuntimeException | Error closeFailure) {
+            return FatalErrors.combine(failure, closeFailure);
         }
     }
 

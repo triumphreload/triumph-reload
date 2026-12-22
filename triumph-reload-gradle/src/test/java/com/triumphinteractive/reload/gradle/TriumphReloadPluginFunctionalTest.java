@@ -4,6 +4,8 @@ import org.gradle.testkit.runner.GradleRunner;
 import org.gradle.testkit.runner.TaskOutcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -222,13 +224,19 @@ final class TriumphReloadPluginFunctionalTest {
         assertTrue(output.contains("Triumph Reload configuration:"));
         assertTrue(output.contains("port: 9191"));
         assertTrue(output.contains("agent jar:"));
-        assertTrue(output.contains("enhanced class redefinition:"));
+        assertTrue(output.contains("bootRun JVM vendor: JetBrains"), output);
+        assertTrue(output.contains("bootRun JVM version: 21"), output);
+        assertTrue(output.contains("bootRun JVM is JetBrains Runtime: true"), output);
+        assertTrue(output.contains("enhanced class redefinition: true"), output);
+        assertTrue(output.contains("Gradle daemon JVM (runs the build, not the application): "), output);
         assertFalse(output.contains("application main invoked"), "the informational task must not launch the application");
 
         final String runOutput = GradleRunner.create().withProjectDir(projectDirectory.toFile())
             .withArguments("triumphReloadRun", "--stacktrace").forwardOutput().build().getOutput();
         assertTrue(runOutput.contains("[triumph] watching source roots with the Gradle development launcher"));
         assertTrue(runOutput.contains("application main invoked"));
+        assertTrue(Path.of(reported(output, "bootRun JVM: ")).startsWith(reported(runOutput, "TESTKIT_JAVA_HOME=")),
+            "the info task must report the runtime that actually runs the application");
         assertTrue(runOutput.contains("TESTKIT_JAVA_VENDOR=JetBrains"), runOutput);
         assertTrue(runOutput.contains("TESTKIT_JAVA_VERSION=21"), runOutput);
         assertTrue(runOutput.contains("TESTKIT_ENHANCED_FLAG_COUNT=1"), runOutput);
@@ -372,6 +380,163 @@ final class TriumphReloadPluginFunctionalTest {
         assertTrue(firstOutput.contains("Configuration cache entry stored."));
         assertTrue(secondOutput.contains("Reusing configuration cache."));
         assertTrue(secondOutput.contains("main class: <not configured>"));
+        assertTrue(firstOutput.contains("bootRun JVM: "), firstOutput);
+        assertEquals(reported(firstOutput, "bootRun JVM: "), reported(secondOutput, "bootRun JVM: "));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void settingsRepositoriesResolveTheRuntimeWhenProjectRepositoriesAreForbidden(final boolean enabled)
+        throws IOException {
+        writeSettingsRepositoryConsumer("mavenCentral()", enabled);
+
+        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("resolveTriumphRuntime", "triumphReloadInfo", "--stacktrace").build().getOutput();
+
+        assertTrue(output.contains("triumph-reload-spring") || output.contains("triumph-reload-engine"), output);
+        assertEquals(enabled, output.contains("Triumph Reload configuration"), output);
+    }
+
+    @Test
+    void missingRepositoriesReportTheRealResolutionFailure() throws IOException {
+        writeSettingsRepositoryConsumer("", true);
+
+        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("resolveTriumphRuntime").buildAndFail().getOutput();
+
+        assertTrue(output.contains("because no repositories are defined"), output);
+        assertFalse(output.contains("Add `repositories"), output);
+    }
+
+    @Test
+    void infoTaskReportsAnUnresolvedBootRunRuntimeWithoutFailing() throws IOException {
+        writeSettingsRepositoryConsumer("mavenCentral()", true);
+        Files.writeString(projectDirectory.resolve("gradle.properties"), """
+            org.gradle.java.installations.auto-detect=false
+            org.gradle.java.installations.auto-download=false
+            """);
+        Files.writeString(projectDirectory.resolve("build.gradle"), """
+
+            triumphReload.jbrVersion = JavaLanguageVersion.of(25)
+            """, java.nio.file.StandardOpenOption.APPEND);
+
+        final String output = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("triumphReloadInfo", "--stacktrace").build().getOutput();
+
+        assertTrue(output.contains("bootRun JVM: not resolved: "), output);
+        assertTrue(output.contains("enhanced class redefinition: unknown"), output);
+        assertTrue(output.contains("Gradle daemon JVM (runs the build, not the application): "), output);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void infoTaskReportsTheFinalBootRunLauncher(final boolean realizeTasksEarly) throws IOException {
+        final String buildRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize().getParent()
+            .toString().replace("\\", "\\\\");
+        Files.writeString(projectDirectory.resolve("settings.gradle"), """
+            pluginManagement {
+                includeBuild('%s')
+                repositories {
+                    gradlePluginPortal()
+                    mavenCentral()
+                }
+            }
+            plugins {
+                id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+            }
+            includeBuild('%s')
+            rootProject.name = 'boot-run-launcher-override'
+            """.formatted(buildRoot, buildRoot));
+        Files.writeString(projectDirectory.resolve("build.gradle"), """
+            plugins {
+                id 'com.triumphinteractive.reload'
+                id 'org.springframework.boot' version '%s' apply false
+            }
+            if (%s) {
+                tasks.configureEach { }
+                tasks.getByName('triumphReloadInfo')
+            }
+            apply plugin: 'org.springframework.boot'
+            repositories {
+                mavenCentral()
+            }
+            if (providers.gradleProperty('overrideLauncher').isPresent()) {
+                gradle.projectsEvaluated {
+                    tasks.named('bootRun', JavaExec) {
+                        javaLauncher = javaToolchains.launcherFor {
+                            languageVersion = JavaLanguageVersion.of(25)
+                            vendor = JvmVendorSpec.JETBRAINS
+                        }
+                    }
+                }
+            }
+            """.formatted(property("springBootVersion"), realizeTasksEarly));
+        final Path sourceDirectory = Files.createDirectories(projectDirectory.resolve("src/main/java/example"));
+        Files.writeString(sourceDirectory.resolve("Application.java"), """
+            package example;
+            public class Application {
+                public static void main(String[] args) {
+                    System.out.println("TESTKIT_BOOT_JAVA_HOME=" + System.getProperty("java.home"));
+                }
+            }
+            """);
+
+        final String pluginLauncher = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("triumphReloadInfo", "--stacktrace").build().getOutput();
+        assertTrue(pluginLauncher.contains("bootRun JVM version: 21"), pluginLauncher);
+
+        final String stored = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("triumphReloadInfo", "-PoverrideLauncher=true", "--configuration-cache", "--stacktrace")
+            .build().getOutput();
+        final String reused = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("triumphReloadInfo", "-PoverrideLauncher=true", "--configuration-cache", "--stacktrace")
+            .build().getOutput();
+        assertTrue(reused.contains("Reusing configuration cache."), reused);
+        for (final String output : List.of(stored, reused)) {
+            assertTrue(output.contains("bootRun JVM version: 25"), output);
+            assertTrue(output.contains("enhanced class redefinition: true"), output);
+        }
+
+        final String run = GradleRunner.create().withProjectDir(projectDirectory.toFile())
+            .withArguments("bootRun", "-PoverrideLauncher=true", "--stacktrace").build().getOutput();
+        assertTrue(Path.of(reported(stored, "bootRun JVM: ")).startsWith(reported(run, "TESTKIT_BOOT_JAVA_HOME=")),
+            "the info task must report the runtime that actually runs bootRun");
+    }
+
+    private static String reported(final String output, final String label) {
+        return output.lines().map(String::strip).filter(line -> line.startsWith(label)).findFirst().orElseThrow()
+            .substring(label.length());
+    }
+
+    private void writeSettingsRepositoryConsumer(final String repositories, final boolean enabled)
+        throws IOException {
+        final String buildRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize().getParent()
+            .toString().replace("\\", "\\\\");
+        Files.writeString(projectDirectory.resolve("settings.gradle"), """
+            pluginManagement {
+                includeBuild('%s')
+            }
+            dependencyResolutionManagement {
+                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+                repositories { %s }
+            }
+            includeBuild('%s')
+            rootProject.name = 'settings-repositories-consumer'
+            """.formatted(buildRoot, repositories, buildRoot));
+        Files.writeString(projectDirectory.resolve("build.gradle"), """
+            plugins {
+                id 'java'
+                id 'com.triumphinteractive.reload'
+            }
+            triumphReload {
+                enabled = %s
+            }
+            tasks.register('resolveTriumphRuntime') {
+                doLast {
+                    configurations.triumphReloadRuntimeClasspath.files.each { println it.name }
+                }
+            }
+            """.formatted(enabled));
     }
 
     @Test

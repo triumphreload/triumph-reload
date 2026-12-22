@@ -5,11 +5,21 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.ResourceBundle;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
- * Clears the public and non-JVM-locale caches of a Spring reloadable message source.
+ * Clears the caches of a Spring reloadable or {@link ResourceBundle}-backed message source.
+ *
+ * <p>Spring Boot auto-configures a {@code ResourceBundleMessageSource}. It has no public cache
+ * control, and the JDK keeps a second cache of the same bundles. A request that already read the old
+ * file can store it in either cache after a plain clear. Each clear therefore starts a new generation:
+ * a fresh delegating class loader, which is part of the JDK cache key, and fresh per-bundle maps. A
+ * late lookup stores its result only in the generation it started in.</p>
  *
  * <p>Spring does not expose replacement of its private final custom-locale cache. On supported
  * classpath runtimes this helper performs that replacement reflectively and publishes it with a
@@ -20,6 +30,11 @@ public final class SpringMessageSourceCacheEvictor {
     private static final String RELOADABLE_MESSAGE_SOURCE =
         "org.springframework.context.support.ReloadableResourceBundleMessageSource";
     private static final String CUSTOM_LOCALE_PROPERTIES = "customLocaleProperties";
+    private static final String BUNDLE_MESSAGE_SOURCE =
+        "org.springframework.context.support.ResourceBundleMessageSource";
+    private static final String BUNDLE_CLASS_LOADER = "bundleClassLoader";
+    private static final String BUNDLES = "cachedResourceBundles";
+    private static final String BUNDLE_FORMATS = "cachedBundleMessageFormats";
 
     private SpringMessageSourceCacheEvictor() {
     }
@@ -28,10 +43,16 @@ public final class SpringMessageSourceCacheEvictor {
      * Clears all known caches while remaining compatible with Spring Framework versions before
      * {@code customLocaleProperties} was introduced.
      *
-     * @param messageSource a Spring reloadable message source or compatible test double
+     * @param messageSource a Spring reloadable or bundle message source, or a compatible test double
      */
     public static void clear(final Object messageSource) {
         final Object source = Objects.requireNonNull(messageSource, "messageSource");
+        final Class<?> bundleType = bundleMessageSourceType(source);
+        if (bundleType != null) {
+            // Read everything first, so an inaccessible member leaves every cache as it was.
+            bundleCaches(source, bundleType).startGeneration(source);
+            return;
+        }
         final Field customLocaleCache = findCustomLocaleCache(source.getClass());
         final Object duringClear = replacementCache(source, customLocaleCache);
         final Object afterClear = replacementCache(source, customLocaleCache);
@@ -47,6 +68,142 @@ public final class SpringMessageSourceCacheEvictor {
             throw clearFailure;
         }
         installReplacementCache(source, customLocaleCache, afterClear);
+    }
+
+    /**
+     * Returns whether {@link #clear(Object)} can reach every cache of this message source.
+     *
+     * <p>This proves both reading and writing the private members, by writing back the current values,
+     * so a caller can reject an edit before it publishes anything.</p>
+     *
+     * @param messageSource a Spring message source
+     * @return {@code false} when a required member is missing, overridden, or inaccessible
+     */
+    public static boolean canClear(final Object messageSource) {
+        final Object source = Objects.requireNonNull(messageSource, "messageSource");
+        final Class<?> bundleType = bundleMessageSourceType(source);
+        try {
+            if (bundleType != null) {
+                bundleCaches(source, bundleType);
+                return true;
+            }
+            source.getClass().getMethod("clearCache");
+            final Field customLocaleCache = findCustomLocaleCache(source.getClass());
+            if (customLocaleCache != null) {
+                replacementCache(source, customLocaleCache);
+                customLocaleCache.set(source, customLocaleCache.get(source));
+            }
+            return true;
+        } catch (final ReflectiveOperationException | RuntimeException inaccessible) {
+            return false;
+        }
+    }
+
+    private record BundleCaches(ClassLoader loader, Field loaderField, Field bundlesField, Map<?, ?> formats) {
+        private void startGeneration(final Object source) {
+            try {
+                // The loader comes first. A lookup that sees the new maps must not find old JDK entries.
+                final ClassLoader original = loader instanceof GenerationClassLoader previous
+                    ? previous.getParent() : loader;
+                if (original != null) {
+                    loaderField.set(source, new GenerationClassLoader(original));
+                    VarHandle.fullFence();
+                }
+                if (bundlesField.get(source) instanceof GenerationBundles bundles) {
+                    bundles.clear();
+                } else {
+                    bundlesField.set(source, new GenerationBundles());
+                    VarHandle.fullFence();
+                }
+                // Formats are keyed by bundle identity, so an old entry can never serve a new bundle.
+                formats.clear();
+                if (original != null) {
+                    ResourceBundle.clearCache(original);
+                    ResourceBundle.clearCache(loader);
+                }
+            } catch (final IllegalAccessException exception) {
+                throw new IllegalStateException("Cannot replace Spring message bundle caches", exception);
+            }
+        }
+    }
+
+    /** Separates the JDK bundle cache entries of one generation. It finds exactly what its parent finds. */
+    private static final class GenerationClassLoader extends ClassLoader {
+        private GenerationClassLoader(final ClassLoader original) {
+            super(original);
+        }
+
+        @Override
+        public java.io.InputStream getResourceAsStream(final String name) {
+            return getParent().getResourceAsStream(name);
+        }
+    }
+
+    /**
+     * Spring's cache of bundles by base name and locale.
+     *
+     * <p>Spring looks a base name up before loading a bundle and stores the bundle in the map that it
+     * found. This class always returns a map, so the store goes to the generation of the lookup, which
+     * {@link #clear()} detaches. Only a lookup that began in Spring's original map found nothing and
+     * calls {@link #computeIfAbsent}. Its bundle may be old, so it is not kept.</p>
+     */
+    private static final class GenerationBundles extends ConcurrentHashMap<String, Map<Locale, ResourceBundle>> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Map<Locale, ResourceBundle> get(final Object baseName) {
+            return super.computeIfAbsent((String) baseName, ignored -> new ConcurrentHashMap<>());
+        }
+
+        @Override
+        public Map<Locale, ResourceBundle> computeIfAbsent(final String baseName,
+            final Function<? super String, ? extends Map<Locale, ResourceBundle>> create) {
+            return create.apply(baseName);
+        }
+    }
+
+    private static Class<?> bundleMessageSourceType(final Object source) {
+        Class<?> type = source.getClass();
+        while (type != null && !BUNDLE_MESSAGE_SOURCE.equals(type.getName())) {
+            type = type.getSuperclass();
+        }
+        return type;
+    }
+
+    private static BundleCaches bundleCaches(final Object source, final Class<?> type) {
+        try {
+            for (Class<?> subclass = source.getClass(); subclass != type; subclass = subclass.getSuperclass()) {
+                for (final Method method : subclass.getDeclaredMethods()) {
+                    if (method.getName().equals("getBundleClassLoader") && method.getParameterCount() == 0) {
+                        throw new IllegalStateException(subclass.getName() + " chooses its own bundle class loader");
+                    }
+                }
+            }
+            final Method loader = type.getDeclaredMethod("getBundleClassLoader");
+            if (!loader.trySetAccessible()) {
+                throw new IllegalStateException("Cannot access the Spring message bundle class loader");
+            }
+            final Field loaderField = writableField(source, type, BUNDLE_CLASS_LOADER);
+            final Field bundles = writableField(source, type, BUNDLES);
+            final Field formats = writableField(source, type, BUNDLE_FORMATS);
+            if (!(bundles.get(source) instanceof Map<?, ?>) || !(formats.get(source) instanceof Map<?, ?> formatCache)) {
+                throw new IllegalStateException("Unexpected Spring message bundle cache type");
+            }
+            return new BundleCaches((ClassLoader) loader.invoke(source), loaderField, bundles, formatCache);
+        } catch (final ReflectiveOperationException exception) {
+            throw new IllegalStateException("Cannot read Spring message bundle caches", exception);
+        }
+    }
+
+    /** Opens a private member and proves that it can be written, without changing its value. */
+    private static Field writableField(final Object source, final Class<?> type, final String name)
+        throws ReflectiveOperationException {
+        final Field field = type.getDeclaredField(name);
+        if (!field.trySetAccessible()) {
+            throw new IllegalStateException("Cannot access Spring message bundle member " + name);
+        }
+        field.set(source, field.get(source));
+        return field;
     }
 
     private static Field findCustomLocaleCache(final Class<?> sourceType) {

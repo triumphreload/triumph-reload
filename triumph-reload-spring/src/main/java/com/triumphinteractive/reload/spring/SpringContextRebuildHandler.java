@@ -48,7 +48,7 @@ public final class SpringContextRebuildHandler implements TransactionalContextRe
         if (attempt.recoveryRequired()) {
             pendingRecovery = request;
             pendingReplacementFailure = attempt.result().failureReason();
-            return ContextReplacementOutcome.recoveryRequired(outcome);
+            return ContextReplacementOutcome.recoveryRequired(outcome, attempt.recoverableOverflow());
         }
         pendingRecovery = null;
         pendingReplacementFailure = null;

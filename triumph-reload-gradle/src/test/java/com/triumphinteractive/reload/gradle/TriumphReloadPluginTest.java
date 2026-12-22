@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -137,16 +138,34 @@ final class TriumphReloadPluginTest {
     }
 
     @Test
-    void reportsRepositoryRequirementWhenTheProjectHasNoRepositories() {
+    void evaluatesWithoutProjectRepositories() {
         final Project project = ProjectBuilder.builder().build();
         project.getPluginManager().apply(TriumphReloadPlugin.class);
 
-        final GradleException exception = assertThrows(GradleException.class,
-            () -> ((ProjectInternal) project).evaluate());
+        assertDoesNotThrow(() -> ((ProjectInternal) project).evaluate());
+        assertTrue(project.getRepositories().isEmpty());
+    }
 
-        assertNotNull(exception.getCause());
-        assertEquals("Triumph Reload requires a dependency repository for its runtime. "
-            + "Add `repositories { mavenCentral() }` to the consumer project.", exception.getCause().getMessage());
+    @Test
+    void describesWhetherTheBootRunRuntimeSupportsEnhancedRedefinition() {
+        final List<String> jbr = TriumphReloadInfoTask.describeRuntime(
+            "/jdks/jbr/bin/java", "JetBrains", "21.0.9+1-b1", 21);
+        assertEquals("bootRun JVM: /jdks/jbr/bin/java", jbr.get(0));
+        assertEquals("bootRun JVM vendor: JetBrains", jbr.get(1));
+        assertEquals("bootRun JVM version: 21.0.9+1-b1", jbr.get(2));
+        assertEquals("bootRun JVM is JetBrains Runtime: true", jbr.get(3));
+        assertTrue(jbr.get(4).startsWith("enhanced class redefinition: true"), jbr::toString);
+
+        final List<String> other = TriumphReloadInfoTask.describeRuntime(
+            "/jdks/other/bin/java", "Amazon Corretto", "21.0.9+1", 21);
+        assertEquals("bootRun JVM is JetBrains Runtime: false", other.get(3));
+        assertTrue(other.get(4).startsWith("enhanced class redefinition: false"), other::toString);
+
+        final List<String> unsupportedMajor = TriumphReloadInfoTask.describeRuntime(
+            "/jdks/jbr17/bin/java", "JetBrains", "17.0.9+1", 17);
+        assertEquals("bootRun JVM is JetBrains Runtime: true", unsupportedMajor.get(3));
+        assertTrue(unsupportedMajor.get(4).startsWith("enhanced class redefinition: false"),
+            unsupportedMajor::toString);
     }
 
     @Test

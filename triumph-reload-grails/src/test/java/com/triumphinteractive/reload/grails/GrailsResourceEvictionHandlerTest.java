@@ -2,6 +2,8 @@ package com.triumphinteractive.reload.grails;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -179,6 +181,78 @@ class GrailsResourceEvictionHandlerTest {
         assertEquals(1, rollbacks.get());
         assertEquals(2, messageCalls.get());
         assertEquals(2, templateCalls.get());
+    }
+
+    @Test
+    void linkageErrorInEvictionAndReconciliationIsTerminal() {
+        final AtomicInteger messageCalls = new AtomicInteger();
+        final AtomicInteger templateCalls = new AtomicInteger();
+        final AtomicInteger rollbacks = new AtomicInteger();
+        final GrailsRuntime runtime = mixedRuntime(messageCalls, templateCalls,
+            call -> { throw new NoClassDefFoundError("example/Messages" + call); },
+            call -> { throw new NoClassDefFoundError("example/Templates" + call); });
+
+        final EvictionOutcome outcome = new GrailsResourceEvictionHandler(runtime, paths -> publication(rollbacks))
+            .evict(List.of(Path.of("grails-app/i18n/messages.properties"), Path.of("grails-app/views/book/show.gsp")));
+
+        assertTrue(outcome.terminal(), outcome::detail);
+        assertTrue(outcome.detail().contains("example/Messages1"), outcome::detail);
+        assertTrue(outcome.detail().contains("message-source cache reconciliation failed: NoClassDefFoundError: "
+            + "example/Messages2"), outcome::detail);
+        assertTrue(outcome.detail().contains("template cache reconciliation failed: NoClassDefFoundError: "
+            + "example/Templates1"), outcome::detail);
+        assertEquals(1, rollbacks.get());
+    }
+
+    @Test
+    void linkageErrorInResourceRollbackIsTerminalAfterReconciliation() {
+        final AtomicInteger templateCalls = new AtomicInteger();
+        final GrailsRuntime runtime = mixedRuntime(new AtomicInteger(), templateCalls,
+            call -> GrailsOperationResult.completed(),
+            call -> call == 1 ? GrailsOperationResult.failed("template cache failed") : GrailsOperationResult.completed());
+
+        final EvictionOutcome outcome = new GrailsResourceEvictionHandler(runtime,
+            paths -> failingRollback(new NoClassDefFoundError("example/Rollback")))
+            .evict(List.of(Path.of("grails-app/views/book/show.gsp")));
+
+        assertTrue(outcome.terminal(), outcome::detail);
+        assertTrue(outcome.detail().contains("resource rollback failed: NoClassDefFoundError"), outcome::detail);
+        assertEquals(2, templateCalls.get(), "the caches must still be reconciled");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"eviction", "rollback", "reconciliation"})
+    void fatalErrorPropagatesFromEveryEvictionPhase(final String phase) {
+        final OutOfMemoryError fatal = new OutOfMemoryError("simulated in " + phase);
+        final AtomicInteger rollbacks = new AtomicInteger();
+        final GrailsRuntime runtime = mixedRuntime(new AtomicInteger(), new AtomicInteger(),
+            call -> GrailsOperationResult.completed(),
+            call -> {
+                if (phase.equals("eviction") || phase.equals("reconciliation") && call == 2) {
+                    throw fatal;
+                }
+                throw new NoClassDefFoundError("example/Templates");
+            });
+        final GrailsResourceEvictionHandler handler = new GrailsResourceEvictionHandler(runtime,
+            paths -> phase.equals("rollback") ? failingRollback(fatal) : publication(rollbacks));
+
+        assertSame(fatal, assertThrows(OutOfMemoryError.class,
+            () -> handler.evict(List.of(Path.of("grails-app/views/book/show.gsp")))));
+        assertEquals(phase.equals("rollback") ? 0 : 1, rollbacks.get(), "the rejected files must not stay published");
+        assertTrue(handler.lastOutcome().isEmpty());
+    }
+
+    private static ResourcePublisher.PublishedResources failingRollback(final Error failure) {
+        return new ResourcePublisher.PublishedResources() {
+            @Override
+            public void commit() {
+            }
+
+            @Override
+            public void rollback() {
+                throw failure;
+            }
+        };
     }
 
     @Test

@@ -23,6 +23,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import com.triumphinteractive.reload.agent.CapabilityDetector;
@@ -33,7 +34,9 @@ import com.triumphinteractive.reload.core.ChangeKind;
 import com.triumphinteractive.reload.core.ChangeSet;
 import com.triumphinteractive.reload.core.ClassShape;
 import com.triumphinteractive.reload.core.ClassShapeReader;
+import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.core.FileChange;
+import com.triumphinteractive.reload.core.InitializerComparator;
 import com.triumphinteractive.reload.core.ReloadDecision;
 import com.triumphinteractive.reload.core.ReloadListener;
 import com.triumphinteractive.reload.core.ReloadTier;
@@ -101,6 +104,8 @@ public final class ReloadEngine implements AutoCloseable {
     private boolean compilerBaselineAvailable;
     private final Set<Path> baselineSources = new LinkedHashSet<>();
     private final Set<Path> unpublishedFailedSources = new LinkedHashSet<>();
+    /** Deleted sources whose classes are still live because their batch failed. They cannot be compiled. */
+    private final Set<Path> pendingDeletedSources = new LinkedHashSet<>();
     private boolean pendingFailedBatch;
     private boolean baselineDiscoveryAvailable;
     private final GormCompileScope.SourceCache gormSourceCache = new GormCompileScope.SourceCache();
@@ -122,6 +127,8 @@ public final class ReloadEngine implements AutoCloseable {
     private boolean decisionPolicyAllowed;
     private String decisionDenyReason = ReloadDecision.DENY_NONE;
     private boolean lastMutationAttempted;
+    /** Verified classes of the sources that the current transaction deletes. */
+    private Map<Path, RetiredClasses> retiredClasses = Map.of();
 
     /**
      * Creates a reload engine.
@@ -629,15 +636,26 @@ public final class ReloadEngine implements AutoCloseable {
     private ReloadOutcome reloadExclusively(final List<Path> changedSources) {
         phases.reset();
         final SpeculativeSlot speculative = detachSpeculativeSlot();
+        Throwable primary = null;
         try {
             beginDecision();
             return reloadTransaction(changedSources, System.nanoTime(), true, speculative);
+        } catch (final RuntimeException | Error failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            drainSpeculative(speculative);
-            cancelPendingSnapshot();
-            finderBaseline = null;
-            isolatedBaselines.invalidate();
-            publishSpeculativeContext();
+            try {
+                drainSpeculative(speculative);
+                cancelPendingSnapshot();
+                finderBaseline = null;
+                isolatedBaselines.invalidate();
+                publishSpeculativeContext();
+            } catch (final RuntimeException | Error cleanupFailure) {
+                if (primary == null) {
+                    throw cleanupFailure;
+                }
+                suppress(primary, cleanupFailure);
+            }
         }
     }
 
@@ -651,11 +669,14 @@ public final class ReloadEngine implements AutoCloseable {
         final List<Path> changedSources, final long startedAt, final boolean tryPair,
         final SpeculativeSlot speculative
     ) {
-        final ClassLoader targetClassLoader = config.resolveTargetClassLoader();
         ReloadTier selectedTier = ReloadTier.CONTEXT_REBUILD;
+        retiredClasses = Map.of();
         try {
+            // A dynamic supplier runs application code, so its failure must be reported and retried too.
+            final ClassLoader targetClassLoader = config.resolveTargetClassLoader();
             final List<Path> changedPaths = copySources(changedSources);
-            final List<Path> sources = changedPaths.stream().filter(ReloadEngine::isCompilableSource).toList();
+            final List<Path> sources = withPendingDeletions(
+                changedPaths.stream().filter(ReloadEngine::isCompilableSource).toList());
             final List<Path> resources = changedPaths.stream().filter(path -> !isCompilableSource(path)).toList();
             if (sources.isEmpty()) {
                 drainAllSpeculativeBeforeMutation(speculative);
@@ -689,7 +710,8 @@ public final class ReloadEngine implements AutoCloseable {
                 sources.stream().filter(Files::exists).toList());
             final GormFinderRedefinition.Pair pair = tryPair && changedPaths.size() == 1
                 && decisionEnhancedSupported && contextRebuildHandler.isPresent() && postRedefinitionHandler.isPresent()
-                && !pendingFailedBatch && unpublishedFailedSources.isEmpty() && compilableSources.size() == 1
+                && !pendingFailedBatch && unpublishedFailedSources.isEmpty() && pendingDeletedSources.isEmpty()
+                && compilableSources.size() == 1
                 ? tryFinderPair(compilableSources, targetClassLoader, speculative) : null;
             if (pair == null) {
                 pendingSnapshot = beginSnapshotCompile(compilableSources, targetClassLoader);
@@ -714,8 +736,7 @@ public final class ReloadEngine implements AutoCloseable {
                     + String.join(System.lineSeparator(), compilation.diagnostics())
                     + compileDetail(compiledCount, applicationSourceCount, compileTime);
                 final ReloadOutcome outcome = outcome(ReloadTier.CONTEXT_REBUILD, false, detail, startedAt);
-                notifyFailure(ReloadTier.CONTEXT_REBUILD, new IllegalStateException(detail));
-                rememberUnpublishedFailures(compilableSources);
+                recordFailure(ReloadTier.CONTEXT_REBUILD, new IllegalStateException(detail), compilableSources);
                 return outcome;
             }
             final Set<String> compilationDiagnostics = new LinkedHashSet<>(compilation.diagnostics());
@@ -749,8 +770,9 @@ public final class ReloadEngine implements AutoCloseable {
             }
             final long classifyStartedAt = System.nanoTime();
             phases.beforeClassificationNanos = classifyStartedAt - startedAt;
+            final boolean retirementAmbiguous = !resolveRetiredClasses(sources);
             OwnershipResolution ownershipResolution = affectedClassNames(
-                ownershipSources, compilerPrevious, currentBytes);
+                ownershipSources, compilerPrevious, currentBytes).orAmbiguous(retirementAmbiguous);
             boolean ownershipConflict = hasOwnershipConflict(
                 ownershipSources, currentOwnership, previousBytes.keySet());
             Set<String> affectedNames = ownershipResolution.affectedNames();
@@ -763,9 +785,11 @@ public final class ReloadEngine implements AutoCloseable {
             List<FileChange> changes = new ArrayList<>(buildChanges(affectedNames, classificationPrevious, currentBytes));
             changes.addAll(resourceChanges(resources));
             ChangeSet changeSet = new ChangeSet(changes);
+            Predicate<FileChange> initializersUnchanged = initializersUnchanged(provenCompilerPrevious, compilerBytes);
             selectedTier = ownershipResolution.ambiguous() || ownershipConflict
                 ? ReloadTier.JVM_RESTART
-                : classifier.classify(changeSet);
+                : atLeastRebuild(!retiredClasses.isEmpty(), classifier.classify(
+                        changeSet, initializersUnchanged, classLookup(currentBytes, previousBytes)));
             final boolean handlerWillRebuild = contextRebuildHandler
                 .map(handler -> handler.requiresRebuild(sources))
                 .orElse(false);
@@ -903,8 +927,7 @@ public final class ReloadEngine implements AutoCloseable {
                         + String.join(System.lineSeparator(), compilation.diagnostics())
                         + compileDetail(compiledCount, applicationSourceCount, compileTime);
                     final ReloadOutcome outcome = outcome(ReloadTier.CONTEXT_REBUILD, false, detail, startedAt);
-                    notifyFailure(ReloadTier.CONTEXT_REBUILD, new IllegalStateException(detail));
-                    rememberUnpublishedFailures(compilationSources);
+                    recordFailure(ReloadTier.CONTEXT_REBUILD, new IllegalStateException(detail), compilationSources);
                     return outcome;
                 } else {
                     compilationDiagnostics.addAll(compilation.diagnostics());
@@ -945,7 +968,8 @@ public final class ReloadEngine implements AutoCloseable {
                     currentBytes = normalizeGroovyLiveDeclarations(
                         normalization.classBytes(), loadedClasses, provenCompilerPrevious);
                     compilerNormalizationComplete = normalization.complete();
-                    ownershipResolution = affectedClassNames(ownershipSources, previousBytes, currentBytes);
+                    ownershipResolution = affectedClassNames(ownershipSources, previousBytes, currentBytes)
+                        .orAmbiguous(retirementAmbiguous);
                     ownershipConflict = hasOwnershipConflict(
                         ownershipSources, currentOwnership, previousBytes.keySet());
                     affectedNames = ownershipResolution.affectedNames();
@@ -954,9 +978,11 @@ public final class ReloadEngine implements AutoCloseable {
                             missingLiveEvidence), currentBytes));
                     changes.addAll(resourceChanges(resources));
                     changeSet = new ChangeSet(changes);
+                    initializersUnchanged = initializersUnchanged(provenCompilerPrevious, compilerBytes);
                     selectedTier = ownershipResolution.ambiguous() || ownershipConflict
                         ? ReloadTier.JVM_RESTART
-                        : classifier.classify(changeSet);
+                        : atLeastRebuild(!retiredClasses.isEmpty(), classifier.classify(
+                        changeSet, initializersUnchanged, classLookup(currentBytes, previousBytes)));
                 }
             }
             final List<Path> lifecycleSources = affectedSources(ownershipSources, affectedNames, currentOwnership);
@@ -1054,7 +1080,7 @@ public final class ReloadEngine implements AutoCloseable {
                         && compilerHierarchyChanges.isEmpty()
                     ? enhancedRedefinitionChanges(
                         classifiedChangeSet, classifiedCompilationSources, finderOwnership.orElse(currentOwnership),
-                        previousBytes.keySet())
+                        previousBytes.keySet(), initializersUnchanged, classLookup(currentBytes, previousBytes))
                         .filter(ignored -> classifiedCompilerNormalizationComplete)
                     : Optional.empty();
             final Optional<EnhancedRedefinitionRequest> enhancedRequest = enhancedChanges
@@ -1102,7 +1128,8 @@ public final class ReloadEngine implements AutoCloseable {
             } else {
                 publicationRetained = retainedCompanions;
             }
-            final ClassPublication publication = new ClassPublication(currentBytes, affectedNames, publicationRetained);
+            final Set<String> publishedNames = publishedNames(affectedNames, ownershipSources, currentBytes);
+            final ClassPublication publication = new ClassPublication(currentBytes, publishedNames, publicationRetained);
             if (gormScope != null && gormScope.editKind() == GormCompileScope.EditKind.GORM_SERVICE_FINDER_ADD) {
                 phases.scopeReason += !finder ? ":finder-unproven:presented="
                     + presentedSources.stream().map(Path::getFileName).toList() : !closuresReady
@@ -1129,7 +1156,12 @@ public final class ReloadEngine implements AutoCloseable {
             } else if (selectedTier == ReloadTier.CONTEXT_REBUILD) {
                 if (contextRebuildHandler.isEmpty()) {
                     outcome = missingLiveEvidence.isEmpty()
-                        ? rebuildContext(lifecycleChangedPaths, startedAt)
+                        ? containsOnlyInitializerChanges(changeSet, initializersUnchanged,
+                            classLookup(currentBytes, previousBytes))
+                            ? outcome(ReloadTier.CONTEXT_REBUILD, false,
+                                "Class initializer or constructor change detected; rebuild the application context.",
+                                startedAt)
+                            : rebuildContext(lifecycleChangedPaths, startedAt)
                         : outcome(ReloadTier.CONTEXT_REBUILD, false,
                             "Affected class lacks proven prior bytes; rebuild the application context: "
                                 + String.join(", ", missingLiveEvidence), startedAt);
@@ -1178,12 +1210,15 @@ public final class ReloadEngine implements AutoCloseable {
                 }
                 commitCompilerBaseline(classifiedLifecycleSources, currentOwnership, classifiedCompilerBytes,
                     classifiedCompilationSources.size() == 1);
-                affectedNames.forEach(committedPublishedBytes::remove);
+                publishedNames.forEach(committedPublishedBytes::remove);
                 committedPublishedBytes.putAll(currentBytes);
                 commitOwnership(
                     classifiedLifecycleSources, currentOwnership, currentBytes.keySet(), classifiedSourceContent);
                 commitSourceContent(classifiedLifecycleSources, classifiedSourceContent);
                 commitRecoveredFailures(classifiedSourceContent);
+                sources.stream().map(source -> source.toAbsolutePath().normalize())
+                    .filter(source -> !classifiedSourceContent.containsKey(source))
+                    .forEach(pendingDeletedSources::remove);
             } else if (publication.published()) {
                 publication.rollback();
                 rememberUnpublishedFailures(sources);
@@ -1206,7 +1241,8 @@ public final class ReloadEngine implements AutoCloseable {
             }
             return outcome;
         } catch (final UnrecoverableOutputException exception) {
-            notifyFailure(selectedTier, exception);
+            final ReloadTier failedTier = selectedTier;
+            runFailureSteps(exception, List.of(() -> notifyFailure(failedTier, exception)));
             throw exception;
         } catch (final IOException | RuntimeException exception) {
             final String message = exception.getMessage() == null
@@ -1217,9 +1253,79 @@ public final class ReloadEngine implements AutoCloseable {
                 false,
                 "Reload pipeline failed and escalated to CONTEXT_REBUILD: " + message,
                 startedAt);
-            notifyFailure(selectedTier, exception);
-            rememberUnpublishedFailures(changedSources);
+            recordFailure(selectedTier, exception, changedSources);
             return outcome;
+        } catch (final Error error) {
+            // Application code and framework adapters run inside the transaction. Without this, a
+            // LinkageError would leave no failure event, and the edit would be lost until saved again.
+            if (isFatalError(error)) {
+                recordFailure(selectedTier, error, changedSources);
+                throw error;
+            }
+            final ReloadOutcome outcome = outcome(
+                ReloadTier.CONTEXT_REBUILD,
+                false,
+                "Reload pipeline failed and escalated to CONTEXT_REBUILD: " + describe(error),
+                startedAt);
+            recordFailure(selectedTier, error, changedSources);
+            return outcome;
+        }
+    }
+
+    /**
+     * Whether the JVM itself is failing, so no handler may turn this into an ordinary reload result.
+     */
+    static boolean isFatalError(final Throwable failure) {
+        return FatalErrors.isFatal(failure);
+    }
+
+    private static void rethrowFatal(final Throwable failure) {
+        FatalErrors.rethrow(failure);
+    }
+
+    /** Throws a failure that only declares {@link IOException} or is unchecked. */
+    private static void throwPrimary(final Throwable failure) throws IOException {
+        if (failure instanceof IOException exception) {
+            throw exception;
+        }
+        if (failure instanceof RuntimeException exception) {
+            throw exception;
+        }
+        throw (Error) failure;
+    }
+
+    private static void suppress(final Throwable primary, final Throwable secondary) {
+        if (secondary != primary) {
+            primary.addSuppressed(secondary);
+        }
+    }
+
+    /**
+     * Remembers the failed sources, then tells listeners. Neither step may prevent the other, and the
+     * failure that stopped the reload stays the primary one.
+     */
+    private void recordFailure(final ReloadTier tier, final Throwable failure, final List<Path> sources) {
+        runFailureSteps(failure, List.of(
+            () -> rememberUnpublishedFailures(sources), () -> notifyFailure(tier, failure)));
+    }
+
+    /** Runs every step. A fatal error in a step replaces an ordinary failure, but is never swallowed. */
+    private static void runFailureSteps(final Throwable failure, final List<Runnable> steps) {
+        Error fatal = isFatalError(failure) ? (Error) failure : null;
+        for (final Runnable step : steps) {
+            try {
+                step.run();
+            } catch (final RuntimeException | Error secondary) {
+                if (fatal == null && isFatalError(secondary)) {
+                    fatal = (Error) secondary;
+                    suppress(fatal, failure);
+                } else {
+                    suppress(fatal == null ? failure : fatal, secondary);
+                }
+            }
+        }
+        if (fatal != null && fatal != failure) {
+            throw fatal;
         }
     }
 
@@ -1407,6 +1513,24 @@ public final class ReloadEngine implements AutoCloseable {
         } catch (final Throwable failure) {
             committedSourceOwnership.clear();
             committedSourceOwnership.putAll(ownershipBefore);
+            if (isFatalError(failure)) {
+                try {
+                    abandonInPlace(publication, plan, sources, successTier, startedAt, failure,
+                        jvmPossiblyMutated, enhancedMutated, frameworkRefreshAttempted);
+                } catch (final Throwable cleanupFailure) {
+                    suppress(failure, cleanupFailure);
+                }
+                try {
+                    if (frameworkScope != null) {
+                        frameworkScope.close();
+                    }
+                } catch (final Throwable cleanupFailure) {
+                    suppress(failure, cleanupFailure);
+                } finally {
+                    frameworkScope = null;
+                }
+                throw (Error) failure;
+            }
             if (jvmPossiblyMutated
                 && !com.triumphinteractive.reload.agent.DefinedClassBytes.epochsMatch(plan.invalidationEpochs())) {
                 break frameworkTransaction;
@@ -1440,6 +1564,29 @@ public final class ReloadEngine implements AutoCloseable {
         return recoverForeignInvalidation(publication, plan, sources, resources, startedAt);
     }
 
+    /** Undoes an in-place reload that a fatal error stopped, or stops the engine where undo is impossible. */
+    private void abandonInPlace(
+        final ClassPublication publication,
+        final RedefinitionPlan plan,
+        final List<Path> sources,
+        final ReloadTier successTier,
+        final long startedAt,
+        final Throwable failure,
+        final boolean jvmPossiblyMutated,
+        final boolean enhancedMutated,
+        final boolean frameworkRefreshAttempted
+    ) throws IOException {
+        if (enhancedMutated || jvmPossiblyMutated
+            && !com.triumphinteractive.reload.agent.DefinedClassBytes.epochsMatch(plan.invalidationEpochs())) {
+            stopAfterTerminalFailure();
+            publication.rollback();
+            return;
+        }
+        rollbackThrownPostPublicationFailure(publication, jvmPossiblyMutated, plan, successTier, startedAt, failure);
+        reconcileFrameworkAfterRollback(sources, frameworkRefreshAttempted,
+            outcome(ReloadTier.CONTEXT_REBUILD, false, describe(failure), startedAt), startedAt);
+    }
+
     private ReloadOutcome rebuildRequestedContext(
         final ClassPublication publication,
         final RedefinitionPlan plan,
@@ -1470,16 +1617,30 @@ public final class ReloadEngine implements AutoCloseable {
             if (failure instanceof UnrecoverableOutputException unrecoverable) {
                 throw unrecoverable;
             }
+            if (isFatalError(failure)) {
+                try {
+                    if (enhancedMutated) {
+                        stopAfterTerminalFailure();
+                    } else {
+                        restoreGenerationAndOutput(plan, publication, startedAt);
+                    }
+                    if (publication.published()) {
+                        publication.rollback();
+                    }
+                    reconcileFrameworkAfterRollback(sources, frameworkRefreshAttempted,
+                        outcome(ReloadTier.CONTEXT_REBUILD, false, describe(failure), startedAt), startedAt);
+                } catch (final Throwable cleanupFailure) {
+                    suppress(failure, cleanupFailure);
+                }
+                throw failure;
+            }
             if (enhancedMutated) {
                 markUnrecoverable(
                     "Enhanced redefinition succeeded but context replacement failed. Added or changed field state "
                         + "cannot be restored by redefining old class bytes; restart the JVM.",
                     failure);
             }
-            restoreRejectedGeneration(plan, startedAt);
-            if (publication.published()) {
-                publication.rollback();
-            }
+            restoreGenerationAndOutput(plan, publication, startedAt);
             return reconcileFrameworkAfterRollback(sources, frameworkRefreshAttempted,
                 outcome(ReloadTier.CONTEXT_REBUILD, false,
                     "Context rebuild failed before the new generation could be kept; previous generation restored: "
@@ -1500,6 +1661,30 @@ public final class ReloadEngine implements AutoCloseable {
         return reconcileFrameworkAfterRollback(sources, frameworkRefreshAttempted, rebuilt, startedAt);
     }
 
+    /** Restores live classes and class files. A failure of the first step does not skip the second. */
+    private void restoreGenerationAndOutput(
+        final RedefinitionPlan plan,
+        final ClassPublication publication,
+        final long startedAt
+    ) throws IOException {
+        Throwable failure = null;
+        try {
+            restoreRejectedGeneration(plan, startedAt);
+        } catch (final RuntimeException | Error restoreFailure) {
+            failure = restoreFailure;
+        }
+        try {
+            if (publication.published()) {
+                publication.rollback();
+            }
+        } catch (final IOException | RuntimeException | Error rollbackFailure) {
+            failure = FatalErrors.combine(failure, rollbackFailure);
+        }
+        if (failure != null) {
+            throwPrimary(failure);
+        }
+    }
+
     private void restoreRejectedGeneration(final RedefinitionPlan plan, final long startedAt) {
         if (plan.previousReplacements().isEmpty()) {
             return;
@@ -1516,6 +1701,10 @@ public final class ReloadEngine implements AutoCloseable {
         } catch (final UnrecoverableOutputException exception) {
             throw exception;
         } catch (final Throwable exception) {
+            if (isFatalError(exception)) {
+                stopAfterTerminalFailure();
+                throw exception;
+            }
             markUnrecoverable(
                 "Context rebuild rejected the new generation but live classes could not be restored; restart the JVM.",
                 exception);
@@ -1590,13 +1779,13 @@ public final class ReloadEngine implements AutoCloseable {
         }
         try {
             publication.rollback();
-        } catch (final UnrecoverableOutputException filesystemFailure) {
-            if (runtimeFailure != null) {
-                filesystemFailure.addSuppressed(runtimeFailure);
-            }
-            throw filesystemFailure;
+        } catch (final UnrecoverableOutputException | Error filesystemFailure) {
+            throwPrimary(isFatalError(runtimeFailure) ? FatalErrors.combine(runtimeFailure, filesystemFailure)
+                : FatalErrors.combine(filesystemFailure, runtimeFailure));
         }
         if (runtimeFailure != null) {
+            stopAfterTerminalFailure();
+            rethrowFatal(runtimeFailure);
             markUnrecoverable(
                 "Runtime class restoration failed; live runtime may be inconsistent and the reload engine is unrecoverable.",
                 runtimeFailure);
@@ -1630,15 +1819,15 @@ public final class ReloadEngine implements AutoCloseable {
         }
         try {
             publication.rollback();
-        } catch (final UnrecoverableOutputException filesystemFailure) {
-            filesystemFailure.addSuppressed(originalFailure);
-            if (runtimeFailure != null) {
-                filesystemFailure.addSuppressed(runtimeFailure);
-            }
-            throw filesystemFailure;
+        } catch (final UnrecoverableOutputException | Error filesystemFailure) {
+            throwPrimary(isFatalError(runtimeFailure)
+                ? FatalErrors.combine(FatalErrors.combine(runtimeFailure, filesystemFailure), originalFailure)
+                : FatalErrors.combine(FatalErrors.combine(filesystemFailure, originalFailure), runtimeFailure));
         }
         if (runtimeFailure != null) {
-            runtimeFailure.addSuppressed(originalFailure);
+            suppress(runtimeFailure, originalFailure);
+            stopAfterTerminalFailure();
+            rethrowFatal(runtimeFailure);
             markUnrecoverable(
                 "Runtime class restoration failed; live runtime may be inconsistent and the reload engine is "
                     + "unrecoverable.",
@@ -1776,6 +1965,7 @@ public final class ReloadEngine implements AutoCloseable {
             return new ReloadOutcome(
                 ReloadTier.CONTEXT_REBUILD, rebuild.success(), rebuild.detail(), rebuild.duration());
         } catch (final Throwable exception) {
+            rethrowFatal(exception);
             final String message = exception.getMessage() == null
                 ? exception.getClass().getSimpleName()
                 : exception.getMessage();
@@ -1814,6 +2004,13 @@ public final class ReloadEngine implements AutoCloseable {
         } catch (final TransactionalResourcePublisher.PublicationException failure) {
             if (failure.rollbackFailed()) {
                 stopAfterTerminalFailure();
+            }
+            final Error fatal = fatalPublicationFailure(failure);
+            if (fatal != null) {
+                rollbackClassesAfterFatal(publication, fatal);
+                throw fatal;
+            }
+            if (failure.rollbackFailed()) {
                 return outcome(
                     ReloadTier.JVM_RESTART,
                     false,
@@ -1824,13 +2021,30 @@ public final class ReloadEngine implements AutoCloseable {
             throw failure;
         } catch (final Throwable failure) {
             if (resourcesPublished) {
-                rollbackResourcePublication(resourcePublication, failure);
+                try {
+                    rollbackResourcePublication(resourcePublication, failure);
+                } catch (final IOException | RuntimeException | Error rollbackFailure) {
+                    if (!isFatalError(failure)) {
+                        throw rollbackFailure;
+                    }
+                    suppress(failure, rollbackFailure);
+                }
+            } else if (isFatalError(failure)) {
+                // Only a PublicationException says whether the publisher restored its files.
+                stopAfterTerminalFailure();
+                rollbackClassesAfterFatal(publication, failure);
             }
             throw failure;
         }
         final ContextRebuildHandler handler = contextRebuildHandler.orElseThrow();
         if (!(handler instanceof TransactionalContextRebuildHandler transactional)) {
-            final ReloadOutcome outcome = rebuildContext(changedSources, startedAt);
+            final ReloadOutcome outcome;
+            try {
+                outcome = rebuildContext(changedSources, startedAt);
+            } catch (final Error fatal) {
+                rollbackAfterFatal(resourcePublication, publication, fatal);
+                throw fatal;
+            }
             if (outcome.applied()) {
                 commitContextPublications(resourcePublication, publication);
             } else {
@@ -1841,8 +2055,14 @@ public final class ReloadEngine implements AutoCloseable {
         final ContextReplacementOutcome replacement;
         try {
             replacement = Objects.requireNonNull(
-                transactional.replace(changedSources), "Transactional context replacement returned null");
+                transactional.replace(changedSources, retiredClasses),
+                "Transactional context replacement returned null");
         } catch (final Throwable failure) {
+            if (isFatalError(failure)) {
+                stopAfterTerminalFailure();
+                rollbackAfterFatal(resourcePublication, publication, failure);
+                throw failure;
+            }
             rollbackContextPublications(resourcePublication, publication, failure);
             stopAfterTerminalFailure();
             return outcome(
@@ -1851,6 +2071,13 @@ public final class ReloadEngine implements AutoCloseable {
                 "Context replacement escaped with framework state in an unknown state; JVM restart required: "
                     + describe(failure),
                 startedAt);
+        }
+        if (replacement.terminal()) {
+            rollbackContextPublications(resourcePublication, publication, null);
+            stopAfterTerminalFailure();
+            return outcome(ReloadTier.JVM_RESTART, false,
+                "Context replacement left application output inconsistent; JVM restart required: "
+                    + replacement.outcome().detail(), startedAt);
         }
         if (!replacement.recoveryRequired()) {
             final ReloadOutcome outcome = toReloadOutcome(replacement.outcome());
@@ -1861,16 +2088,22 @@ public final class ReloadEngine implements AutoCloseable {
             }
             return outcome;
         }
-        rollbackContextPublications(resourcePublication, publication, null);
-        if (rejectedPlan != null) {
-            restoreRejectedGeneration(rejectedPlan, startedAt);
+        try {
+            rollbackContextPublications(resourcePublication, publication, null);
+            if (rejectedPlan != null) {
+                restoreRejectedGeneration(rejectedPlan, startedAt);
+            }
+        } catch (final IOException | RuntimeException | Error rollbackFailure) {
+            stopAfterTerminalFailure();
+            FatalErrors.rethrowAfterFailedRecovery(replacement.recoverableOverflow(), rollbackFailure);
+            throw rollbackFailure;
         }
         final RebuildOutcome recovery;
         try {
-            recovery = Objects.requireNonNull(
-                transactional.recover(changedSources), "Transactional context recovery returned null");
+            recovery = replacement.recover(() -> transactional.recover(changedSources));
         } catch (final Throwable failure) {
             stopAfterTerminalFailure();
+            rethrowFatal(failure);
             return outcome(ReloadTier.JVM_RESTART, false,
                 "Context replacement failed and recovery failed; JVM restart required: " + describe(failure),
                 startedAt);
@@ -1883,6 +2116,28 @@ public final class ReloadEngine implements AutoCloseable {
         }
         return outcome(ReloadTier.CONTEXT_REBUILD, false,
             replacement.outcome().detail() + "; previous context recovered: " + recovery.detail(), startedAt);
+    }
+
+    /** Returns the fatal error that stopped a resource publication or its rollback, or null. */
+    private static Error fatalPublicationFailure(final TransactionalResourcePublisher.PublicationException failure) {
+        final List<Throwable> causes = new ArrayList<>(List.of(failure.getCause()));
+        causes.addAll(List.of(failure.getSuppressed()));
+        if (causes.stream().allMatch(cause -> FatalErrors.find(cause) == null)) {
+            return null;
+        }
+        Throwable primary = null;
+        for (final Throwable cause : causes) {
+            primary = FatalErrors.combine(primary, FatalErrors.unwrap(cause));
+        }
+        return (Error) primary;
+    }
+
+    private static void rollbackClassesAfterFatal(final ClassPublication classes, final Throwable fatal) {
+        try {
+            classes.rollback();
+        } catch (final IOException | RuntimeException | Error rollbackFailure) {
+            suppress(fatal, rollbackFailure);
+        }
     }
 
     private ReloadOutcome rebuildResourceContextTransaction(
@@ -1917,7 +2172,7 @@ public final class ReloadEngine implements AutoCloseable {
         classes.commit();
         try {
             resources.commit();
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final IOException | RuntimeException | Error failure) {
             markUnrecoverable("Resource publication commit failed; live output is committed but transaction state "
                 + "may be inconsistent.", failure);
         }
@@ -1929,8 +2184,8 @@ public final class ReloadEngine implements AutoCloseable {
     ) throws IOException {
         try {
             resources.rollback();
-        } catch (final IOException | RuntimeException rollbackFailure) {
-            rollbackFailure.addSuppressed(originalFailure);
+        } catch (final IOException | RuntimeException | Error rollbackFailure) {
+            suppress(rollbackFailure, originalFailure);
             markUnrecoverable("Resource-output rollback failed; live resources may be inconsistent and the reload "
                 + "engine is unrecoverable.", rollbackFailure);
         }
@@ -1944,34 +2199,54 @@ public final class ReloadEngine implements AutoCloseable {
         Throwable resourceFailure = null;
         try {
             resources.rollback();
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final IOException | RuntimeException | Error failure) {
             resourceFailure = failure;
         }
         Throwable classFailure = null;
         try {
             classes.rollback();
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final IOException | RuntimeException | Error failure) {
             classFailure = failure;
+        }
+        if (isFatalError(resourceFailure) || isFatalError(classFailure)) {
+            final Throwable fatal = FatalErrors.combine(resourceFailure, classFailure);
+            if (originalFailure != null) {
+                suppress(fatal, originalFailure);
+            }
+            terminalize();
+            throw (Error) fatal;
         }
         if (resourceFailure != null) {
             if (originalFailure != null) {
-                resourceFailure.addSuppressed(originalFailure);
+                suppress(resourceFailure, originalFailure);
             }
             if (classFailure != null) {
-                resourceFailure.addSuppressed(classFailure);
+                suppress(resourceFailure, classFailure);
             }
             markUnrecoverable("Resource-output rollback failed; live resources may be inconsistent and the reload "
                 + "engine is unrecoverable.", resourceFailure);
         }
         if (classFailure != null) {
             if (originalFailure != null) {
-                classFailure.addSuppressed(originalFailure);
+                suppress(classFailure, originalFailure);
             }
             if (classFailure instanceof UnrecoverableOutputException unrecoverableFailure) {
                 throw unrecoverableFailure;
             }
             markUnrecoverable("Class-output rollback failed; live output may be inconsistent and the reload engine "
                 + "is unrecoverable.", classFailure);
+        }
+    }
+
+    private void rollbackAfterFatal(
+        final TransactionalResourcePublisher.Publication resources,
+        final ClassPublication classes,
+        final Throwable fatal
+    ) {
+        try {
+            rollbackContextPublications(resources, classes, null);
+        } catch (final Throwable rollbackFailure) {
+            suppress(fatal, rollbackFailure);
         }
     }
 
@@ -2006,6 +2281,10 @@ public final class ReloadEngine implements AutoCloseable {
             }
             detail = reconciliation.detail();
         } catch (final Throwable reconciliationFailure) {
+            if (isFatalError(reconciliationFailure)) {
+                stopAfterTerminalFailure();
+                throw reconciliationFailure;
+            }
             detail = describe(reconciliationFailure);
         }
         stopAfterTerminalFailure();
@@ -2053,6 +2332,7 @@ public final class ReloadEngine implements AutoCloseable {
             return outcome(provisional.tier(), true,
                 provisional.detail() + " Framework refresh completed: " + refresh.detail(), startedAt);
         } catch (final Throwable exception) {
+            rethrowFatal(exception);
             final String message = exception.getMessage() == null
                 ? exception.getClass().getSimpleName() : exception.getMessage();
             return outcome(
@@ -2117,6 +2397,11 @@ public final class ReloadEngine implements AutoCloseable {
         } catch (final UnrecoverableOutputException exception) {
             throw exception;
         } catch (final Throwable exception) {
+            if (isFatalError(exception)) {
+                // The handler may have been publishing or restoring files when the JVM failed.
+                stopAfterTerminalFailure();
+                throw exception;
+            }
             final String message = exception.getMessage() == null
                 ? exception.getClass().getSimpleName()
                 : exception.getMessage();
@@ -2287,7 +2572,9 @@ public final class ReloadEngine implements AutoCloseable {
         final ChangeSet changeSet,
         final List<Path> compilationSources,
         final Map<Path, Set<String>> sourceOwnership,
-        final Set<String> previouslyPublishedNames
+        final Set<String> previouslyPublishedNames,
+        final Predicate<FileChange> initializersUnchanged,
+        final Function<String, byte[]> classBytes
     ) {
         boolean structuralChangeFound = false;
         final List<EnhancedRedefinitionRequest.ClassChange> allChanges = new ArrayList<>();
@@ -2348,6 +2635,10 @@ public final class ReloadEngine implements AutoCloseable {
                     .filter(normalizedCompilationSources::contains)
                     .toList();
                 if (owners.size() != 1) {
+                    return Optional.empty();
+                }
+                // Redefinition cannot apply new initializer code, whatever else changed in the class.
+                if (InitializerComparator.changed(change, classBytes) && !initializersUnchanged.test(change)) {
                     return Optional.empty();
                 }
                 if (delta.structural()) {
@@ -2535,6 +2826,7 @@ public final class ReloadEngine implements AutoCloseable {
                 ? ReloadDecision.DENY_NONE
                 : ReloadDecision.DENY_POLICY;
         } catch (final Throwable exception) {
+            rethrowFatal(exception);
             LOGGER.log(System.Logger.Level.WARNING, "Enhanced redefinition policy failed; denying request", exception);
             decisionPolicyAllowed = false;
             decisionDenyReason = ReloadDecision.DENY_POLICY_FAILED;
@@ -2642,13 +2934,9 @@ public final class ReloadEngine implements AutoCloseable {
             return;
         }
         if (reconciled.isEmpty()) {
-            final long startedAt = System.nanoTime();
-            final ChangeSet unchanged = new ChangeSet(List.of());
-            rememberClassification(ReloadTier.RESOURCE);
-            notifySafely(() -> listener.onClassified(unchanged, ReloadTier.RESOURCE));
-            notifySafely(() -> listener.onReloadStarted(ReloadTier.RESOURCE));
-            notifyCompleted(outcome(ReloadTier.RESOURCE, true,
-                "Watcher overflow reconciliation found no changed sources or resources.", startedAt));
+            // Nothing was reloaded, so listeners must not see an applied reload and refresh the browser.
+            LOGGER.log(System.Logger.Level.INFO,
+                "Watcher overflow reconciliation found no changed sources or resources.");
             return;
         }
         reloadExclusively(reconciled);
@@ -2812,6 +3100,64 @@ public final class ReloadEngine implements AutoCloseable {
             }
         }
         return false;
+    }
+
+    /** Requires a real initializer difference, because other rules can also force a body edit to rebuild. */
+    static boolean containsOnlyInitializerChanges(
+        final ChangeSet changes,
+        final Predicate<FileChange> initializersUnchanged,
+        final Function<String, byte[]> classBytes
+    ) {
+        if (containsModifiedStructuralClass(changes) || !changes.changes().stream().allMatch(change ->
+            change.kind() == ChangeKind.MODIFIED && change.previousBytes() != null && change.currentBytes() != null)) {
+            return false;
+        }
+        try {
+            return changes.changes().stream().anyMatch(change ->
+                InitializerComparator.changed(change, classBytes) && !initializersUnchanged.test(change));
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
+    }
+
+    private static Function<String, byte[]> classLookup(
+        final Map<String, byte[]> current,
+        final Map<String, byte[]> published
+    ) {
+        return name -> {
+            final byte[] bytes = current.get(name);
+            return bytes == null ? published.get(name) : bytes;
+        };
+    }
+
+    private static ReloadTier atLeastRebuild(final boolean required, final ReloadTier tier) {
+        return required && !tier.atLeast(ReloadTier.CONTEXT_REBUILD) ? ReloadTier.CONTEXT_REBUILD : tier;
+    }
+
+    /**
+     * Accepts a class whose initializer code is identical when one compiler built both the committed
+     * and the edited source.
+     *
+     * <p>Live bytes usually come from Gradle's compiler. It can emit equivalent generated initializer
+     * code, such as Groovy trait setup, in another order. That difference is not a source edit and
+     * must not force a context rebuild for an ordinary method body change.</p>
+     */
+    private Predicate<FileChange> initializersUnchanged(
+        final Map<String, byte[]> provenCompilerPrevious,
+        final Map<String, byte[]> compilerBytes
+    ) {
+        return change -> {
+            final String name = new ClassReader(change.currentBytes()).getClassName().replace('/', '.');
+            final Function<String, byte[]> previousClasses = type -> {
+                final byte[] proven = provenCompilerPrevious.get(type);
+                return proven == null && trustedCompilerBaselineOutputs.contains(type)
+                    ? committedCompilerBytes.get(type) : proven;
+            };
+            final byte[] before = previousClasses.apply(name);
+            final byte[] after = compilerBytes.get(name);
+            return before != null && after != null
+                && !InitializerComparator.possiblyChanged(before, previousClasses, after, compilerBytes::get);
+        };
     }
 
     private static Set<String> structuralNames(final ChangeSet changes) {
@@ -4200,6 +4546,84 @@ public final class ReloadEngine implements AutoCloseable {
         }
     }
 
+    /**
+     * Establishes which classes disappear with the deleted sources of this batch.
+     *
+     * <p>Startup provenance covers only the directory the engine publishes to. A Java source whose
+     * classes live in a sibling output therefore starts without any owned class, and deleting it would
+     * look like an empty change.</p>
+     *
+     * @return whether every deleted source has certain ownership
+     */
+    private boolean resolveRetiredClasses(final List<Path> sources) throws IOException {
+        final Map<Path, RetiredClasses> retired = new LinkedHashMap<>();
+        for (final Path source : sources) {
+            final Path normalized = source.toAbsolutePath().normalize();
+            if (Files.exists(normalized)) {
+                continue;
+            }
+            final SiblingClassOutputs.Attribution attribution = SiblingClassOutputs.attribute(
+                config.outputDirectory(), normalized, committedSourceContent, committedSourceOwnership);
+            if (attribution.ambiguity() != null) {
+                LOGGER.log(System.Logger.Level.WARNING,
+                    "Classes of the deleted source " + normalized + " are ambiguous: " + attribution.ambiguity());
+                return false;
+            }
+            // Sibling classes stay out of the committed ownership. Another build can give them a new owner,
+            // so a retry must verify them again.
+            final Set<String> published = new LinkedHashSet<>(
+                committedSourceOwnership.getOrDefault(normalized, Set.of()));
+            for (final String name : Stream.concat(List.copyOf(published).stream(), attribution.classes().keySet().stream())
+                .distinct().toList()) {
+                final Path classFile = classFile(name);
+                if (!Files.isRegularFile(classFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                final byte[] bytes = fileOperations.readAllBytes(classFile);
+                final String recorded = SiblingClassOutputs.sourceFile(bytes);
+                if (normalized.getFileName().toString().equals(recorded)) {
+                    published.add(name);
+                } else if (published.contains(name)
+                    && !Arrays.equals(bytes, committedPublishedBytes.get(name))) {
+                    // A class without a source file name proves no owner either, so the recorded one is stale.
+                    LOGGER.log(System.Logger.Level.WARNING, "Classes of the deleted source " + normalized
+                        + " are ambiguous: another build replaced " + classFile + " with a class "
+                        + (recorded == null ? "that does not name its source file" : "of " + recorded));
+                    return false;
+                }
+            }
+            retired.put(normalized, new RetiredClasses(published, attribution.classes()));
+        }
+        retiredClasses = Map.copyOf(retired);
+        return true;
+    }
+
+    /**
+     * Returns the classes whose files in the engine's own output this batch may replace or remove.
+     *
+     * <p>A class that a deleted source left only in a sibling output still makes the batch a rebuild. A file
+     * of the same name in the engine's output then belongs to another source and must stay, unless this batch
+     * compiled it or a source of this batch is known to own it.</p>
+     */
+    private Set<String> publishedNames(
+        final Set<String> affectedNames,
+        final List<Path> sources,
+        final Map<String, byte[]> currentBytes
+    ) {
+        final Set<String> siblingOnly = new LinkedHashSet<>();
+        retiredClasses.values().forEach(retired -> siblingOnly.addAll(retired.siblings().keySet()));
+        retiredClasses.values().forEach(retired -> siblingOnly.removeAll(retired.published()));
+        siblingOnly.removeAll(currentBytes.keySet());
+        sources.forEach(source -> siblingOnly.removeAll(
+            committedSourceOwnership.getOrDefault(source.toAbsolutePath().normalize(), Set.of())));
+        if (siblingOnly.isEmpty()) {
+            return affectedNames;
+        }
+        final Set<String> published = new LinkedHashSet<>(affectedNames);
+        published.removeAll(siblingOnly);
+        return published;
+    }
+
     private OwnershipResolution affectedClassNames(
         final List<Path> sources,
         final Map<String, byte[]> previousBytes,
@@ -4217,6 +4641,10 @@ public final class ReloadEngine implements AutoCloseable {
             final Set<String> ownedNames = committedSourceOwnership.get(normalizedSource);
             if (ownedNames != null) {
                 affected.addAll(ownedNames);
+                final RetiredClasses retired = retiredClasses.get(normalizedSource);
+                if (retired != null) {
+                    affected.addAll(retired.names());
+                }
             } else if (!Files.exists(source)) {
                 // A deleted source has no compilable declaration from which exact ownership can be
                 // recovered. Its path is not evidence of its declared package, so inferred names
@@ -4836,10 +5264,11 @@ public final class ReloadEngine implements AutoCloseable {
             synchronized (speculativeLock) {
                 speculativeContext = closing || closed || unrecoverable ? null : next;
             }
-        } catch (final RuntimeException unavailable) {
+        } catch (final RuntimeException | Error unavailable) {
             synchronized (speculativeLock) {
                 speculativeContext = null;
             }
+            rethrowFatal(unavailable);
         }
     }
 
@@ -5271,6 +5700,9 @@ public final class ReloadEngine implements AutoCloseable {
             final Path normalized = source.toAbsolutePath().normalize();
             replacedOutputs.addAll(committedSourceOwnership.getOrDefault(normalized, Set.of()));
             replacedOutputs.addAll(sourceOwnership.getOrDefault(normalized, Set.of()));
+            if (retiredClasses.containsKey(normalized)) {
+                replacedOutputs.addAll(retiredClasses.get(normalized).names());
+            }
         }
         replacedOutputs.forEach(committedCompilerBytes::remove);
         trustedCompilerBaselineOutputs.removeAll(replacedOutputs);
@@ -5314,12 +5746,39 @@ public final class ReloadEngine implements AutoCloseable {
             }
         }
         for (final Path source : tracked) {
+            unpublishedFailedSources.remove(source);
+            pendingDeletedSources.remove(source);
             if (diskDiffersFromCommitted(source)) {
-                unpublishedFailedSources.add(source);
-            } else {
-                unpublishedFailedSources.remove(source);
+                (Files.exists(source) ? unpublishedFailedSources : pendingDeletedSources).add(source);
             }
         }
+    }
+
+    /**
+     * Adds every deleted source whose classes an earlier failed batch left behind.
+     *
+     * <p>Nothing reports the deletion again, so the next source change must complete it.</p>
+     */
+    private List<Path> withPendingDeletions(final List<Path> requested) {
+        if (requested.isEmpty()) {
+            return requested;
+        }
+        // A pending source can come back, and a source with a failed edit can be deleted afterward.
+        for (final Path source : Stream.concat(
+            pendingDeletedSources.stream(), unpublishedFailedSources.stream()).toList()) {
+            final Set<Path> expected = Files.exists(source) ? unpublishedFailedSources : pendingDeletedSources;
+            if (!expected.contains(source)) {
+                unpublishedFailedSources.remove(source);
+                pendingDeletedSources.remove(source);
+                if (diskDiffersFromCommitted(source)) {
+                    expected.add(source);
+                }
+            }
+        }
+        final Set<Path> known = requested.stream().map(source -> source.toAbsolutePath().normalize())
+            .collect(java.util.stream.Collectors.toSet());
+        return Stream.concat(requested.stream(),
+            pendingDeletedSources.stream().filter(source -> !known.contains(source))).toList();
     }
 
     private boolean diskDiffersFromCommitted(final Path source) {
@@ -5619,7 +6078,8 @@ public final class ReloadEngine implements AutoCloseable {
         final byte[] committed = committedCompilerBytes.get(name);
         final byte[] published = committedPublishedBytes.get(name);
         if (committed != null || published != null || diskBytes.containsKey(name)
-            || committedSourceOwnership.values().stream().anyMatch(names -> names.contains(name))) {
+            || committedSourceOwnership.values().stream().anyMatch(names -> names.contains(name))
+            || retiredClasses.values().stream().anyMatch(retired -> retired.names().contains(name))) {
             if (committed == null || published == null || !Arrays.equals(published, diskBytes.get(name))) {
                 missingLiveEvidence.add(name);
             }
@@ -5686,11 +6146,15 @@ public final class ReloadEngine implements AutoCloseable {
                     }
                 }
                 published = true;
-            } catch (final IOException | RuntimeException failure) {
+            } catch (final IOException | RuntimeException | Error failure) {
                 try {
                     rollbackMutations();
-                } catch (final IOException | RuntimeException rollbackFailure) {
-                    rollbackFailure.addSuppressed(failure);
+                } catch (final IOException | RuntimeException | Error rollbackFailure) {
+                    if (isFatalError(failure) || isFatalError(rollbackFailure)) {
+                        terminalize();
+                        throw (Error) FatalErrors.combine(failure, rollbackFailure);
+                    }
+                    suppress(rollbackFailure, failure);
                     markUnrecoverable(
                         "Class-output rollback failed; live output may be inconsistent and the reload engine "
                             + "is unrecoverable.",
@@ -5746,8 +6210,16 @@ public final class ReloadEngine implements AutoCloseable {
                     }
                     mutations.add(new ClassMutation(target, replacement, backup));
                 }
-            } catch (final IOException | RuntimeException failure) {
-                cleanupArtifacts();
+            } catch (final IOException | RuntimeException | Error failure) {
+                try {
+                    cleanupArtifacts();
+                } catch (final IOException | RuntimeException | Error cleanupFailure) {
+                    if (!isFatalError(failure)) {
+                        suppress(cleanupFailure, failure);
+                        throw cleanupFailure;
+                    }
+                    suppress(failure, cleanupFailure);
+                }
                 throw failure;
             }
         }
@@ -5763,7 +6235,7 @@ public final class ReloadEngine implements AutoCloseable {
         private void commit() {
             try {
                 cleanupArtifacts();
-            } catch (final IOException | RuntimeException cleanupFailure) {
+            } catch (final IOException | RuntimeException | Error cleanupFailure) {
                 markUnrecoverable(
                     "Class transaction artifact cleanup failed; live output is committed but the reload engine "
                         + "is unrecoverable.",
@@ -5779,7 +6251,7 @@ public final class ReloadEngine implements AutoCloseable {
                     // An unchecked failure here, such as a SecurityException from a file move, must never
                     // escape as an ordinary recoverable failure: that would mask the original error and
                     // leave new or mixed bytes installed while the reload reports applied=false.
-                } catch (final IOException | RuntimeException rollbackFailure) {
+                } catch (final IOException | RuntimeException | Error rollbackFailure) {
                     markUnrecoverable(
                         "Class-output rollback failed; live output may be inconsistent and the reload engine "
                             + "is unrecoverable.",
@@ -5789,8 +6261,9 @@ public final class ReloadEngine implements AutoCloseable {
             }
         }
 
+        /** Tries every file, even after one fails. */
         private void rollbackMutations() throws IOException {
-            IOException failure = null;
+            Throwable failure = null;
             for (int index = mutations.size() - 1; index >= 0; index--) {
                 final ClassMutation mutation = mutations.get(index);
                 try {
@@ -5800,17 +6273,13 @@ public final class ReloadEngine implements AutoCloseable {
                     } else if (mutation.installed) {
                         fileOperations.deleteIfExists(mutation.target());
                     }
-                } catch (final IOException exception) {
-                    if (failure == null) {
-                        failure = exception;
-                    } else {
-                        failure.addSuppressed(exception);
-                    }
+                } catch (final IOException | RuntimeException | Error exception) {
+                    failure = FatalErrors.combine(failure, exception);
                 }
             }
             published = false;
             if (failure != null) {
-                throw failure;
+                throwPrimary(failure);
             }
             cleanupArtifactsQuietly();
         }
@@ -5849,8 +6318,10 @@ public final class ReloadEngine implements AutoCloseable {
 
     }
 
+    /** Stops the engine. A fatal JVM error stays the primary failure instead of becoming a cause. */
     private void markUnrecoverable(final String message, final Throwable failure) {
         terminalize();
+        rethrowFatal(failure);
         throw new UnrecoverableOutputException(message, failure);
     }
 
@@ -5893,6 +6364,10 @@ public final class ReloadEngine implements AutoCloseable {
     private record OwnershipResolution(Set<String> affectedNames, boolean ambiguous) {
         private OwnershipResolution {
             affectedNames = Set.copyOf(affectedNames);
+        }
+
+        private OwnershipResolution orAmbiguous(final boolean other) {
+            return new OwnershipResolution(affectedNames, ambiguous || other);
         }
     }
 
@@ -6092,8 +6567,9 @@ public final class ReloadEngine implements AutoCloseable {
             try {
                 final ClassLoader nextLoader = config.resolveTargetClassLoader();
                 workerStillEligible = worker.enabledFor(nextLoader, config.outputDirectory());
-            } catch (final RuntimeException ignored) {
+            } catch (final RuntimeException | Error ignored) {
                 // Treat any inspection/traversal failure as worker ineligibility without failing the applied rebuild.
+                rethrowFatal(ignored);
             }
             if (!workerStillEligible) {
                 worker.disable();
@@ -6140,7 +6616,8 @@ public final class ReloadEngine implements AutoCloseable {
     private static void notifySafely(final Runnable callback) {
         try {
             callback.run();
-        } catch (final RuntimeException exception) {
+        } catch (final RuntimeException | Error exception) {
+            rethrowFatal(exception);
             LOGGER.log(System.Logger.Level.ERROR, "Reload listener failed; continuing reload work.", exception);
         }
     }

@@ -5884,8 +5884,7 @@ final class ReloadEngineTest {
             engine.handleWatchBatch(fixture.overflowBatch());
 
             assertEquals(0, fixture.listener().failedReloads.get());
-            assertEquals(1, fixture.listener().completedReloads.get());
-            assertTrue(fixture.listener().completedDetail.contains("no changed sources"));
+            assertEquals(0, fixture.listener().completedReloads.get(), "nothing was reloaded");
             assertFalse(Files.exists(fixture.output().resolve("Broken.class")));
         }
     }

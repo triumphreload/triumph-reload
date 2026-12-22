@@ -9,9 +9,11 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -20,8 +22,10 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.context.ConfigurableApplicationContext;
+import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.engine.ContextReplacementOutcome;
 import com.triumphinteractive.reload.engine.RebuildOutcome;
+import com.triumphinteractive.reload.engine.RetiredClasses;
 
 /**
  * Preflights a replacement through Grails' normal bootstrap lifecycle, then replaces the serving
@@ -160,7 +164,7 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
         if (!replacement.recoveryRequired()) {
             return replacement.outcome();
         }
-        final RebuildOutcome recovery = recover(changedSources);
+        final RebuildOutcome recovery = replacement.recover(() -> recover(changedSources));
         final String recoveryDetail = recovery.success()
             ? "; previous context recovered: "
             : "; context recovery failed: ";
@@ -175,6 +179,24 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
 
     @Override
     public synchronized ContextReplacementOutcome replacePhase(final List<Path> changedSources, final Runnable afterReplacement) {
+        return replaceOutput(changedSources, null, afterReplacement);
+    }
+
+    @Override
+    public synchronized ContextReplacementOutcome replacePhase(
+        final List<Path> changedSources,
+        final Map<Path, RetiredClasses> retiredClasses,
+        final Runnable afterReplacement
+    ) {
+        return replaceOutput(changedSources, Map.copyOf(Objects.requireNonNull(retiredClasses, "retiredClasses")),
+            afterReplacement);
+    }
+
+    private ContextReplacementOutcome replaceOutput(
+        final List<Path> changedSources,
+        final Map<Path, RetiredClasses> retiredClasses,
+        final Runnable afterReplacement
+    ) {
         Objects.requireNonNull(afterReplacement, "afterReplacement");
         final List<Path> sources = List.copyOf(Objects.requireNonNull(changedSources, "changedSources"));
         final long startedAt = System.nanoTime();
@@ -183,8 +205,11 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
         ConfigurableApplicationContext current = null;
         GrailsReloadClassLoader previousLoader = null;
         boolean servingContextClosed = false;
+        boolean startingApplication = false;
         Integer servingPort = null;
+        final RetiredJavaClasses retiredJavaClasses = new RetiredJavaClasses();
         try {
+            retiredJavaClasses.retire(sources, retiredClasses, outputDirectories);
             startLifecycleThread();
             current = Objects.requireNonNull(context.get(), "active context");
             previousLoader = reloadClassLoader.get();
@@ -194,8 +219,10 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
             replacementLoader = GrailsReloadClassLoader.forReplacement(
                 applicationUrls, baseClassLoader, applicationPackagePrefixes);
             final GrailsReloadClassLoader activeLoader = replacementLoader;
+            startingApplication = true;
             final PreparedApplication prepared = applicationPreparer.prepare(
                 applicationClassName, activeLoader, outputDirectories, sources);
+            startingApplication = false;
             final boolean exclusiveUrlMappingsHandoff = requiresExclusiveUrlMappingsHandoff(sources);
             final boolean exclusiveBootstrapHandoff = requiresExclusiveBootstrapHandoff(sources);
             // A context rebuild replaces the SessionFactory even when the changed source
@@ -219,9 +246,12 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
                 }
                 closedAt = System.nanoTime();
                 startAt = closedAt;
+                startingApplication = true;
                 replacementContext = start(prepared, activeLoader,
                     portHolder == null ? arguments.clone() : withInternalBind(arguments, 0));
+                startingApplication = false;
                 activeAt = System.nanoTime();
+                retiredJavaClasses.requireAbsent();
                 if (portHolder != null) {
                     if (!replacementContext.isActive()) {
                         throw new IllegalStateException("Replacement Grails context did not remain active");
@@ -232,8 +262,12 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
                 }
             } else {
                 startAt = preparedAt;
+                startingApplication = true;
                 replacementContext = start(prepared, activeLoader, withInternalBind(arguments, 0));
+                startingApplication = false;
                 activeAt = System.nanoTime();
+                // The previous context still serves here, so a conflict found now causes no outage.
+                retiredJavaClasses.requireAbsent();
                 if (!replacementContext.isActive()) {
                     throw new IllegalStateException("Replacement Grails context did not remain active");
                 }
@@ -253,9 +287,12 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
             }
             context.set(replacementContext);
             afterReplacement.run();
+            // Discarding the backups below would make a class that came back permanent.
+            retiredJavaClasses.requireAbsent();
             reloadClassLoader.set(replacementLoader);
             closeLoader(previousLoader);
             pendingRecovery = null;
+            retiredJavaClasses.discard();
             return ContextReplacementOutcome.completed(RebuildOutcome.success(elapsed(startedAt),
                 handoffDetail(replacementContext.getBeanDefinitionCount(),
                     exclusiveGormHandoff, exclusiveUrlMappingsHandoff, exclusiveBootstrapHandoff)
@@ -263,22 +300,45 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
                     + " contextClose=" + Duration.ofNanos(closedAt - closeAt).toMillis() + "ms"
                     + " contextStart=" + Duration.ofNanos(activeAt - startAt).toMillis() + "ms"));
         } catch (final Throwable failure) {
+            // No cleanup failure may prevent the next step or hide the original one, unless it is fatal.
+            Throwable cleanupFailure = null;
             if (portHolder != null && servingPort != null && current != null && current.isActive()) {
-                failBackQuietly(servingPort);
+                final int port = servingPort;
+                cleanupFailure = cleanUp(cleanupFailure,
+                    () -> portHolder.failOverTo(GrailsLoopbackPortHandoff.LOOPBACK_HOST, port));
             }
             if (replacementContext != null) {
-                try {
-                    replacementContext.close();
-                } catch (final RuntimeException ignored) {
-                    // The failed candidate must not prevent fail-back or recovery reporting.
-                }
+                cleanupFailure = cleanUp(cleanupFailure, replacementContext::close);
             }
-            closeLoader(replacementLoader);
+            final GrailsReloadClassLoader failedLoader = replacementLoader;
+            cleanupFailure = cleanUp(cleanupFailure, () -> closeLoader(failedLoader));
+            final List<String> unrestored = new ArrayList<>();
+            cleanupFailure = cleanUp(cleanupFailure, () -> unrestored.addAll(retiredJavaClasses.restore()));
+            final Throwable primary = FatalErrors.combine(FatalErrors.unwrap(failure), cleanupFailure);
+            // Endless recursion in a new bean is a mistake in the edit, not a failing JVM.
+            final boolean recoverableOverflow = startingApplication && cleanupFailure == null
+                && unrestored.isEmpty() && FatalErrors.isOnlyStackOverflow(failure);
+            if (FatalErrors.isFatal(primary) && !recoverableOverflow) {
+                pendingRecovery = null;
+                if (!unrestored.isEmpty()) {
+                    primary.addSuppressed(new IOException(
+                        "class output restoration is incomplete: " + String.join("; ", unrestored)));
+                }
+                throw (Error) primary;
+            }
+            if (!unrestored.isEmpty()) {
+                // Neither the previous nor the new application matches the output, so no context may start from it.
+                pendingRecovery = null;
+                return ContextReplacementOutcome.terminal(RebuildOutcome.failure(elapsed(startedAt),
+                    "Grails context rebuild failed: " + describe(failure) + "; class output restoration is incomplete: "
+                        + String.join("; ", unrestored) + ". Run a Gradle build and restart the JVM."));
+            }
             if (servingContextClosed) {
                 pendingRecovery = new PendingRecovery(previousLoader, describe(failure), servingPort);
                 return ContextReplacementOutcome.recoveryRequired(RebuildOutcome.failure(elapsed(startedAt),
                     "Grails context rebuild failed after port release: " + describe(failure)
-                        + "; output rollback and context recovery required."));
+                        + "; output rollback and context recovery required."),
+                    primary instanceof StackOverflowError overflow ? overflow : null);
             }
             pendingRecovery = null;
             return ContextReplacementOutcome.completed(RebuildOutcome.failure(elapsed(startedAt),
@@ -355,24 +415,21 @@ public final class GrailsContextRebuilder implements GrailsContextReplacement, A
                 "Grails context rebuild failed after port release: " + replacementFailure
                     + "; rollback context recovered after a brief unavailability window.");
         } catch (final Throwable rollbackFailure) {
-            if (restored != null) {
-                try {
-                    restored.close();
-                } catch (final RuntimeException ignored) {
-                    // Recovery already failed; keep the original rollback error.
-                }
-            }
+            final Throwable unwrapped = FatalErrors.unwrap(rollbackFailure);
+            FatalErrors.rethrow(restored == null ? unwrapped : cleanUp(unwrapped, restored::close));
             return RebuildOutcome.failure(elapsed(startedAt),
                 "Grails context rebuild failed after port release: " + replacementFailure
                     + "; rollback failed: " + describe(rollbackFailure) + "; JVM restart required.");
         }
     }
 
-    private void failBackQuietly(final int servingPort) {
+    /** Runs one cleanup step and returns the primary failure. Only a fatal step replaces an ordinary one. */
+    private static Throwable cleanUp(final Throwable primary, final Runnable step) {
         try {
-            portHolder.failOverTo(GrailsLoopbackPortHandoff.LOOPBACK_HOST, servingPort);
-        } catch (final RuntimeException ignored) {
-            // Fail-back is best-effort so a routing error cannot hide the original replacement failure.
+            step.run();
+            return primary;
+        } catch (final RuntimeException | Error failure) {
+            return FatalErrors.combine(primary, FatalErrors.unwrap(failure));
         }
     }
 

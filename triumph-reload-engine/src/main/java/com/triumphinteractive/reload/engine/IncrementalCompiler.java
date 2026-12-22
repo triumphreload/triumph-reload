@@ -821,11 +821,12 @@ public final class IncrementalCompiler implements AutoCloseable {
             return null;
         }
         final String simpleName = fileName.substring(0, fileName.length() - 7);
-        final String packageName = groovyPackageName(Files.readString(source, StandardCharsets.UTF_8));
+        final String packageName = packageName(Files.readString(source, StandardCharsets.UTF_8));
         return packageName.isEmpty() ? simpleName : packageName + "." + simpleName;
     }
 
-    private static String groovyPackageName(final String source) {
+    /** Returns the declared package of a Java or Groovy source, or an empty string. */
+    static String packageName(final String source) {
         int index = 0;
         while (index < source.length()) {
             index = skipWhitespaceAndComments(source, index);

@@ -9,8 +9,15 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Locale;
 import java.util.function.Supplier;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.HierarchicalMessageSource;
+import org.springframework.context.MessageSource;
+import org.springframework.context.support.AbstractApplicationContext;
+import org.springframework.context.support.DelegatingMessageSource;
 import org.springframework.context.support.ReloadableResourceBundleMessageSource;
+import org.springframework.context.support.ResourceBundleMessageSource;
+import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
 import com.triumphinteractive.reload.engine.ResourceEvictionHandler;
 import com.triumphinteractive.reload.engine.SpringMessageSourceCacheEvictor;
@@ -20,6 +27,8 @@ import com.triumphinteractive.reload.engine.SpringMessageSourceCacheEvictor;
  */
 public final class SpringResourceEvictionHandler implements ResourceEvictionHandler {
     private static final Object RESOURCE_PUBLICATION_MONITOR = new Object();
+    private static final String NO_MESSAGE_SOURCE = "No ReloadableResourceBundleMessageSource or "
+        + "ResourceBundleMessageSource cache is exposed by the active Spring context.";
     private final Supplier<ConfigurableApplicationContext> contextSupplier;
     private final SpringResourceOutputPublisher resourceOutputPublisher;
     private SpringResourceOutputPublisher.InputSnapshot classifiedInputs;
@@ -88,7 +97,8 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
     }
 
     /**
-     * Clears exposed {@link ReloadableResourceBundleMessageSource} caches and optional template caches.
+     * Clears exposed {@link ReloadableResourceBundleMessageSource} and {@link ResourceBundleMessageSource}
+     * caches and optional template caches.
      *
      * @param changedResources immutable, non-null resource paths in the reload batch
      * @return a non-null result with the number of cleared caches
@@ -140,33 +150,47 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
         } catch (final IOException failure) {
             return EvictionOutcome.failure(0, Duration.ofNanos(System.nanoTime() - startedAt), failure.getMessage());
         }
-        final SpringResourceOutputPublisher.Publication publication;
-        try {
-            publication = resourceOutputPublisher.publish(resources, inputs);
-        } catch (final SpringResourceOutputPublisher.PublicationFailure failure) {
-            final Duration duration = Duration.ofNanos(System.nanoTime() - startedAt);
-            if (failure.restoreFailed()) {
-                return EvictionOutcome.terminalFailure(0, duration, failure.diagnosticMessage());
-            }
-            return EvictionOutcome.failure(0, duration, failure.diagnosticMessage());
-        } catch (final IOException | RuntimeException failure) {
-            return EvictionOutcome.failure(0, Duration.ofNanos(System.nanoTime() - startedAt), failure.getMessage());
-        }
-        Map<String, ReloadableResourceBundleMessageSource> messageSources = Map.of();
+        // Find every cache that must be cleared before publishing. A request may cache the new files right
+        // away, so an unreachable cache cannot be handled afterward without serving mixed content.
+        final List<Object> messageSources;
         final List<Object> clearedResources = new ArrayList<>(resourceCaches);
-        boolean loggingApplied = false;
         try {
-            // Discover owning caches before logging initialization: requests may cache the new files
-            // even when logging fails before the normal cache-clearing phase.
             if (resources.stream().anyMatch(SpringResourceEvictionHandler::isTemplate)) {
                 clearedResources.addAll(TemplateCacheEvictor.targets(context.getBeanFactory()));
             }
-            messageSources = context.getBeansOfType(ReloadableResourceBundleMessageSource.class);
+            messageSources = resources.stream().anyMatch(SpringResourceEvictionHandler::isLocalizationResource)
+                ? localizationSources(context)
+                : messageSources(context).stream().filter(SpringMessageSourceCacheEvictor::canClear).toList();
+        } catch (final RuntimeException failure) {
+            return EvictionOutcome.failure(0, Duration.ofNanos(System.nanoTime() - startedAt),
+                String.valueOf(failure.getMessage()));
+        }
+        final SpringResourceOutputPublisher.Publication publication;
+        try {
+            publication = resourceOutputPublisher.publish(resources, inputs);
+        } catch (final IOException | RuntimeException | Error failure) {
+            // The files are restored, but a request may have cached one that was published before the failure.
+            final Throwable reconciliationFailure = reconcileCaches(messageSources, clearedResources);
+            FatalErrors.rethrow(FatalErrors.combine(failure, reconciliationFailure));
+            final Duration duration = Duration.ofNanos(System.nanoTime() - startedAt);
+            final boolean restoreFailed = failure instanceof SpringResourceOutputPublisher.PublicationFailure publicationFailure
+                && publicationFailure.restoreFailed();
+            final String detail = failure instanceof SpringResourceOutputPublisher.PublicationFailure publicationFailure
+                ? publicationFailure.diagnosticMessage() : failure.getMessage();
+            if (reconciliationFailure != null) {
+                return EvictionOutcome.terminalFailure(0, duration, detail + "; cache reconciliation failed: "
+                    + SpringResourceOutputPublisher.diagnosticMessage(reconciliationFailure));
+            }
+            return restoreFailed ? EvictionOutcome.terminalFailure(0, duration, detail)
+                : EvictionOutcome.failure(0, duration, detail);
+        }
+        boolean loggingApplied = false;
+        try {
             loggingSession.apply();
             loggingApplied = loggingSession.active();
-        } catch (final RuntimeException failure) {
+        } catch (final RuntimeException | Error failure) {
             return rollbackAndReconcile(
-                publication, loggingSession, List.copyOf(messageSources.values()), clearedResources, 0, startedAt, failure);
+                publication, loggingSession, messageSources, clearedResources, 0, startedAt, failure);
         }
         int clearedMessageCaches = 0;
         int clearedResourceCaches = 0;
@@ -175,31 +199,19 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
                 clearResourceCache(resourceCache);
                 clearedResourceCaches++;
             }
-            for (final ReloadableResourceBundleMessageSource messageSource : messageSources.values()) {
+            for (final Object messageSource : messageSources) {
                 SpringMessageSourceCacheEvictor.clear(messageSource);
                 clearedMessageCaches++;
             }
-        } catch (final RuntimeException failure) {
+        } catch (final RuntimeException | Error failure) {
             return rollbackAndReconcile(
-                publication, loggingSession, List.copyOf(messageSources.values()), clearedResources,
+                publication, loggingSession, messageSources, clearedResources,
                 clearedMessageCaches + clearedResourceCaches, startedAt, failure);
         }
         final Duration duration = Duration.ofNanos(System.nanoTime() - startedAt);
         int clearedCacheCount = clearedMessageCaches + clearedResourceCaches;
         if (loggingApplied) {
             clearedCacheCount++;
-        }
-        if (resources.stream().anyMatch(SpringResourceEvictionHandler::isLocalizationResource)
-            && clearedMessageCaches == 0) {
-            return rollbackAndReconcile(
-                publication,
-                loggingSession,
-                List.copyOf(messageSources.values()),
-                clearedResources,
-                clearedCacheCount,
-                startedAt,
-                new IllegalStateException(
-                    "No ReloadableResourceBundleMessageSource cache is exposed by the active Spring context."));
         }
         if (clearedCacheCount == 0) {
             if (resources.stream().allMatch(path -> isWebResource(path) || isTemplate(path))) {
@@ -209,8 +221,7 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
                 return EvictionOutcome.success(0, duration,
                     "Published Spring resources and logging configuration; no level changed for the active profiles.");
             }
-            final String noCacheFailure =
-                "No ReloadableResourceBundleMessageSource cache is exposed by the active Spring context.";
+            final String noCacheFailure = NO_MESSAGE_SOURCE;
             try {
                 publication.rollback();
             } catch (final IOException | RuntimeException failure) {
@@ -227,6 +238,67 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
             ? "Reconfigured logging. Cleared " + (clearedCacheCount - 1) + " Spring resource cache(s)."
             : "Cleared " + clearedCacheCount + " Spring resource cache(s).";
         return EvictionOutcome.success(clearedCacheCount, duration, detail);
+    }
+
+    private static List<Object> messageSources(final ConfigurableApplicationContext context) {
+        final List<Object> sources = new ArrayList<>();
+        sources.addAll(context.getBeansOfType(ReloadableResourceBundleMessageSource.class).values());
+        sources.addAll(context.getBeansOfType(ResourceBundleMessageSource.class).values());
+        return sources;
+    }
+
+    /**
+     * Returns every message source that must be cleared for a localization edit.
+     *
+     * @throws IllegalStateException when a cache is missing or out of reach, so the edit must be rejected
+     */
+    private static List<Object> localizationSources(final ConfigurableApplicationContext context) {
+        final java.util.Set<Object> sources = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        sources.addAll(messageSources(context));
+        final String unsupported = addServingSources(context, sources);
+        if (sources.isEmpty()) {
+            throw new IllegalStateException(NO_MESSAGE_SOURCE);
+        }
+        if (unsupported != null) {
+            throw new IllegalStateException("The application message source " + unsupported
+                + " cannot be refreshed. Restart to apply messages.");
+        }
+        if (!sources.stream().allMatch(SpringMessageSourceCacheEvictor::canClear)) {
+            throw new IllegalStateException(
+                "The Spring message source caches are not accessible in this JVM. Restart to apply messages.");
+        }
+        // Keep the discovery order of the beans, then add parents that are not beans themselves.
+        final List<Object> ordered = new ArrayList<>(messageSources(context));
+        sources.stream().filter(source -> ordered.stream().noneMatch(known -> known == source)).forEach(ordered::add);
+        return ordered;
+    }
+
+    /**
+     * Follows the message source that serves the application, and its parents.
+     *
+     * <p>Another supported bean must not hide that this one cannot be refreshed.</p>
+     *
+     * @return the type name of the first message source of an unknown kind, or null
+     */
+    private static String addServingSources(final ApplicationContext context, final java.util.Set<Object> sources) {
+        final String name = AbstractApplicationContext.MESSAGE_SOURCE_BEAN_NAME;
+        if (!context.containsBean(name)) {
+            return null;
+        }
+        final java.util.Set<Object> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        MessageSource source = context.getBean(name, MessageSource.class);
+        while (source != null && visited.add(source)) {
+            if (source instanceof ApplicationContext parent) {
+                return parent == context ? null : addServingSources(parent, sources);
+            }
+            if (source instanceof ReloadableResourceBundleMessageSource || source instanceof ResourceBundleMessageSource) {
+                sources.add(source);
+            } else if (source.getClass() != DelegatingMessageSource.class) {
+                return source.getClass().getName();
+            }
+            source = source instanceof HierarchicalMessageSource child ? child.getParentMessageSource() : null;
+        }
+        return null;
     }
 
     private static boolean isWebResource(final Path path) {
@@ -381,55 +453,39 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
     private static EvictionOutcome rollbackAndReconcile(
         final SpringResourceOutputPublisher.Publication publication,
         final LoggingConfigurationReloader.Session loggingSession,
-        final List<ReloadableResourceBundleMessageSource> messageSources,
+        final List<Object> messageSources,
         final List<Object> clearedResources,
         final int clearedCacheCount,
         final long startedAt,
-        final RuntimeException originalFailure
+        final Throwable originalFailure
     ) {
         Throwable rollbackFailure = null;
         try {
             publication.rollback();
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final IOException | RuntimeException | Error failure) {
             rollbackFailure = failure;
         }
         if (rollbackFailure == null) {
             try {
                 loggingSession.restore();
-            } catch (final RuntimeException failure) {
+            } catch (final RuntimeException | Error failure) {
                 rollbackFailure = failure;
             }
         }
-        Throwable reconciliationFailure = null;
-        for (final ReloadableResourceBundleMessageSource messageSource : messageSources) {
-            try {
-                SpringMessageSourceCacheEvictor.clear(messageSource);
-            } catch (final RuntimeException failure) {
-                if (reconciliationFailure == null) {
-                    reconciliationFailure = failure;
-                } else {
-                    reconciliationFailure.addSuppressed(failure);
+        final Throwable reconciliationFailure = reconcileCaches(messageSources, clearedResources);
+        for (final Throwable failure : new Throwable[] {originalFailure, rollbackFailure, reconciliationFailure}) {
+            if (FatalErrors.isFatal(failure)) {
+                for (final Throwable other : new Throwable[] {originalFailure, rollbackFailure, reconciliationFailure}) {
+                    FatalErrors.combine(failure, other);
                 }
-            }
-        }
-        for (final Object resourceCache : clearedResources) {
-            try {
-                clearResourceCache(resourceCache);
-            } catch (final RuntimeException failure) {
-                if (reconciliationFailure == null) {
-                    reconciliationFailure = failure;
-                } else {
-                    reconciliationFailure.addSuppressed(failure);
-                }
+                throw (Error) failure;
             }
         }
         final Duration duration = Duration.ofNanos(System.nanoTime() - startedAt);
         if (rollbackFailure != null || reconciliationFailure != null) {
-            final Throwable terminalFailure = rollbackFailure != null ? rollbackFailure : reconciliationFailure;
-            terminalFailure.addSuppressed(originalFailure);
-            if (rollbackFailure != null && reconciliationFailure != null) {
-                terminalFailure.addSuppressed(reconciliationFailure);
-            }
+            // A cache may throw the same exception again, which must not suppress itself.
+            final Throwable terminalFailure = FatalErrors.combine(
+                FatalErrors.combine(rollbackFailure, originalFailure), reconciliationFailure);
             return EvictionOutcome.terminalFailure(
                 clearedCacheCount,
                 duration,
@@ -441,6 +497,26 @@ public final class SpringResourceEvictionHandler implements ResourceEvictionHand
                 duration,
                 "Spring resource cache eviction failed; output and caches were restored: "
                         + originalFailure.getMessage());
+    }
+
+    /** Clears every cache, even after one fails, and returns the combined failure or null. */
+    private static Throwable reconcileCaches(final List<Object> messageSources, final List<Object> clearedResources) {
+        Throwable combined = null;
+        for (final Object messageSource : messageSources) {
+            try {
+                SpringMessageSourceCacheEvictor.clear(messageSource);
+            } catch (final RuntimeException | Error failure) {
+                combined = FatalErrors.combine(combined, failure);
+            }
+        }
+        for (final Object resourceCache : clearedResources) {
+            try {
+                clearResourceCache(resourceCache);
+            } catch (final RuntimeException | Error failure) {
+                combined = FatalErrors.combine(combined, failure);
+            }
+        }
+        return combined;
     }
 
 }

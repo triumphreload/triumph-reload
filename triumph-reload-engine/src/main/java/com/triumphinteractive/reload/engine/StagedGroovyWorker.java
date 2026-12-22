@@ -2,6 +2,7 @@ package com.triumphinteractive.reload.engine;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
@@ -11,6 +12,11 @@ import java.io.PrintStream;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -148,6 +154,7 @@ final class StagedGroovyWorker implements AutoCloseable {
 
     private static final Map<String, String> LAUNCH_STATIC_PROPERTIES = parseLaunchStaticProperties();
     private static volatile boolean staticCompilerPropertyDivergedObserved;
+    private volatile boolean unlaunchableReported;
 
     private static Map<String, String> parseLaunchStaticProperties() {
         final Set<String> tracked = Set.copyOf(STATIC_INIT_PROPERTIES);
@@ -395,12 +402,13 @@ final class StagedGroovyWorker implements AutoCloseable {
 
     boolean enabledFor(final ClassLoader loader, final Path published) {
         return !closed && !disabled && !staticCompilerPropertiesDiverged()
-            && workerLoader(mode, loader, published, autoCertificate);
+            && workerLoader(mode, loader, published, autoCertificate)
+            && launchable(published);
     }
 
     private boolean eligibleForThis(final List<Path> sources, final Path published, final Path output,
                                     final ClassLoader loader) {
-        return eligible(mode, sources, published, output, loader, autoCertificate);
+        return eligible(mode, sources, published, output, loader, autoCertificate) && launchable(published);
     }
 
     private static boolean isActiveMode(final String mode) {
@@ -1067,9 +1075,13 @@ final class StagedGroovyWorker implements AutoCloseable {
         final String classpath = String.join(File.pathSeparator, dependencies);
         final Path arguments = Files.createTempFile("triumph-groovy-", ".args");
         try {
-            Files.writeString(arguments, "-cp \"" + classpath.replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n");
+            final Charset charset = launcherCharset();
             command.addAll(List.of("@" + arguments, StagedGroovyWorker.class.getName(),
                 published.toString()));
+            for (final String argument : command) {
+                encode(argument, charset);
+            }
+            Files.write(arguments, classpathArguments(classpath, charset));
             final Process process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             return new Connection(process, new DataInputStream(new BufferedInputStream(process.getInputStream())),
                 new DataOutputStream(new BufferedOutputStream(process.getOutputStream())), published, arguments, properties);
@@ -1077,6 +1089,103 @@ final class StagedGroovyWorker implements AutoCloseable {
             deleteArguments(arguments);
             throw failure;
         }
+    }
+
+    /**
+     * Returns the charset the {@code java} launcher uses to decode its arguments and argument files.
+     *
+     * <p>The launcher decodes both with the platform's native charset, on Windows the ANSI code page.
+     * {@code file.encoding} is UTF-8 there and does not describe it.</p>
+     */
+    static Charset launcherCharset() {
+        for (final String property : List.of("sun.jnu.encoding", "native.encoding")) {
+            final String name = System.getProperty(property);
+            try {
+                if (name != null && Charset.isSupported(name)) {
+                    return Charset.forName(name);
+                }
+            } catch (final IllegalArgumentException unusable) {
+                // Try the next property.
+            }
+        }
+        return Charset.defaultCharset();
+    }
+
+    /**
+     * Encodes a launcher argument that the launcher decodes back to the same text.
+     *
+     * <p>An encoder that reports unmappable characters is not enough. Some code pages map two characters
+     * to one byte: windows-31j encodes the yen sign as a backslash, so the launcher would receive another
+     * path without any error.</p>
+     */
+    private static byte[] encode(final String argument, final Charset charset) throws CharacterCodingException {
+        final ByteBuffer encoded = charset.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .encode(CharBuffer.wrap(argument));
+        final byte[] bytes = new byte[encoded.remaining()];
+        encoded.get(bytes);
+        if (!charset.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().equals(argument)) {
+            throw new CharacterCodingException();
+        }
+        return bytes;
+    }
+
+    /**
+     * Encodes a quoted {@code -cp} option for a launcher argument file.
+     *
+     * <p>The launcher unescapes the file byte by byte before decoding it. Escaping the encoded bytes
+     * therefore also protects double-byte characters whose second byte is a backslash.</p>
+     *
+     * @throws CharacterCodingException if the charset cannot represent the classpath
+     */
+    static byte[] classpathArguments(final String classpath, final Charset charset) throws CharacterCodingException {
+        final ByteArrayOutputStream file = new ByteArrayOutputStream(classpath.length() + 64);
+        file.writeBytes(encode("-cp \"", charset));
+        for (final byte value : encode(classpath, charset)) {
+            if (value == '\\' || value == '"') {
+                file.write('\\');
+            }
+            file.write(value);
+        }
+        file.writeBytes(encode("\"\n", charset));
+        return file.toByteArray();
+    }
+
+    /** Returns whether the launcher can receive every path and property a worker process needs. */
+    static boolean launchable(final Path published, final Charset charset) {
+        final List<String> values = new ArrayList<>(snapshotCompilerProperties().values());
+        values.add(System.getProperty("java.class.path", ""));
+        values.add(System.getProperty("java.home", ""));
+        values.add(System.getProperty("java.io.tmpdir", ""));
+        values.add(published.toAbsolutePath().toString());
+        try {
+            // The worker is launched with the resolved path, which a link can take out of the charset.
+            values.add(published.toRealPath().toString());
+        } catch (final IOException unresolved) {
+            // The launch resolves the path again and reports the failure.
+        }
+        return values.stream().allMatch(value -> isLossless(value, charset));
+    }
+
+    private static boolean isLossless(final String value, final Charset charset) {
+        try {
+            encode(value, charset);
+            return true;
+        } catch (final CharacterCodingException lossy) {
+            return false;
+        }
+    }
+
+    private boolean launchable(final Path published) {
+        final boolean launchable = launchable(published, launcherCharset());
+        if (!launchable && !unlaunchableReported) {
+            unlaunchableReported = true;
+            LOGGER.log(System.Logger.Level.INFO, "Groovy worker disabled: the " + launcherCharset()
+                + " launcher charset cannot represent a classpath entry, path, or property. "
+                + "Compiling Groovy in the application process.");
+        }
+        return launchable;
     }
 
     private static void deleteArguments(final Path arguments) {

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.charset.StandardCharsets;
@@ -136,6 +137,77 @@ final class SpringContextRebuildHandlerTest {
             assertArrayEquals(originalOutput, Files.readAllBytes(output.resolve("example/Reloadable.class")));
         } finally {
             oldContext.close();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"nothing", "rollback", "recovery"})
+    void stackOverflowIsRecoverableOnlyWhenRollbackAndRecoverySucceed(final String failing) throws Exception {
+        final Path sourceRoot = temporaryDirectory.resolve("overflow-src");
+        final Path source = sourceRoot.resolve("example/Reloadable.java");
+        final Path output = temporaryDirectory.resolve("overflow-classes");
+        Files.createDirectories(source.getParent());
+        writeSource(source, false);
+        compile(source, output);
+        final byte[] originalOutput = Files.readAllBytes(output.resolve("example/Reloadable.class"));
+        final AnnotationConfigApplicationContext oldContext = refreshedContext();
+        final StackOverflowError overflow = new StackOverflowError("simulated in the application");
+        final AnnotationConfigApplicationContext replacement = new AnnotationConfigApplicationContext() {
+            @Override
+            public void refresh() {
+                if (failing.equals("rollback")) {
+                    deleteClassBackups(output.resolve("example"));
+                }
+                throw overflow;
+            }
+        };
+        final AnnotationConfigApplicationContext recovery = failing.equals("recovery")
+            ? new FailingRefreshContext() : unrefreshedContext();
+        final SpringContextRebuildHandler handler = new SpringContextRebuildHandler(
+            new ContextRebuilder(),
+            changedSources -> new ContextRebuilder.RebuildRequest(
+                oldContext, () -> replacement, () -> recovery, List.of(output), false, ignored -> { }));
+        final EngineConfig config = new EngineConfig(
+            List.of(sourceRoot), output, Duration.ofMillis(10), Duration.ofMillis(10), getClass().getClassLoader());
+
+        try (ReloadEngine engine = new ReloadEngine(config, new ReloadListener() { }, handler)) {
+            writeSource(source, true);
+            if (failing.equals("nothing")) {
+                final ReloadOutcome outcome = engine.reloadNow(List.of(source));
+
+                assertEquals(ReloadTier.CONTEXT_REBUILD, outcome.tier(), outcome::detail);
+                assertFalse(outcome.applied());
+                assertTrue(outcome.detail().contains("StackOverflowError"), outcome::detail);
+                assertTrue(outcome.detail().contains("previous context recovered"), outcome::detail);
+                assertEquals(0, overflow.getSuppressed().length);
+            } else {
+                assertSame(overflow, assertThrows(StackOverflowError.class, () -> engine.reloadNow(List.of(source))));
+                assertTrue(overflow.getSuppressed()[0].getMessage().contains(
+                    failing.equals("rollback") ? "Class-output rollback failed" : "replacement refresh failed"),
+                    overflow.getSuppressed()[0]::getMessage);
+                assertThrows(IllegalStateException.class, () -> engine.reloadNow(List.of(source)));
+            }
+            assertFalse(oldContext.isActive());
+            assertEquals(failing.equals("nothing"), recovery.isActive());
+            if (!failing.equals("rollback")) {
+                assertArrayEquals(originalOutput, Files.readAllBytes(output.resolve("example/Reloadable.class")));
+            }
+        } finally {
+            recovery.close();
+        }
+    }
+
+    /** Removes the files that the engine needs to restore the previous class output. */
+    private static void deleteClassBackups(final Path directory) {
+        try (var files = Files.newDirectoryStream(directory, ".triumph-reload-backup-*")) {
+            int deleted = 0;
+            for (final Path backup : files) {
+                Files.delete(backup);
+                deleted++;
+            }
+            assertTrue(deleted > 0, "the engine must have kept a backup");
+        } catch (final java.io.IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
         }
     }
 

@@ -1,5 +1,6 @@
 package com.triumphinteractive.reload.grails;
 
+import com.triumphinteractive.reload.core.FatalErrors;
 import grails.config.Config;
 import grails.core.GrailsApplication;
 import grails.plugins.GrailsPlugin;
@@ -853,6 +854,7 @@ public final class GrailsPluginChangeBridge {
                 }
                 return null;
             } catch (final Throwable failure) {
+                FatalErrors.rethrow(failure);
                 return pluginName(plugin) + " onChange failed for " + file + ": " + describe(failure);
             }
         }

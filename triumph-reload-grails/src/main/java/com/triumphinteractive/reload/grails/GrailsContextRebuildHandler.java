@@ -3,10 +3,12 @@ package com.triumphinteractive.reload.grails;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import com.triumphinteractive.reload.engine.ContextReplacementOutcome;
 import com.triumphinteractive.reload.engine.RebuildOutcome;
+import com.triumphinteractive.reload.engine.RetiredClasses;
 import com.triumphinteractive.reload.engine.TransactionalContextRebuildHandler;
 
 /**
@@ -106,6 +108,27 @@ public final class GrailsContextRebuildHandler implements TransactionalContextRe
      */
     @Override
     public ContextReplacementOutcome replace(final List<Path> changedSources) {
+        return replaceContext(changedSources, null);
+    }
+
+    /**
+     * Reports the Grails rebuild boundary for a batch with deleted sources.
+     *
+     * <p>A removed class can only leave a running application with its class loader, so the context is
+     * replaced even when the artefact policies would allow an in-place refresh.</p>
+     */
+    @Override
+    public ContextReplacementOutcome replace(
+        final List<Path> changedSources,
+        final Map<Path, RetiredClasses> retiredClasses
+    ) {
+        return replaceContext(changedSources, Map.copyOf(Objects.requireNonNull(retiredClasses, "retiredClasses")));
+    }
+
+    private ContextReplacementOutcome replaceContext(
+        final List<Path> changedSources,
+        final Map<Path, RetiredClasses> retiredClasses
+    ) {
         final long startedAt = System.nanoTime();
         final List<Path> sources = List.copyOf(Objects.requireNonNull(changedSources, "changedSources"));
         final List<GrailsRefreshSequencer.ChangedArtefact> artefacts = List.copyOf(
@@ -117,14 +140,19 @@ public final class GrailsContextRebuildHandler implements TransactionalContextRe
             return ContextReplacementOutcome.completed(
                 RebuildOutcome.failure(duration, "Grails reload requires JVM restart."));
         }
-        if (report.contextRebuildRequired()) {
-            final ContextReplacementOutcome outcome = Objects.requireNonNull(
-                contextReplacement.replacePhase(sources, () -> {
-                    final GrailsOperationResult plugins = pluginChanges.notifyRebuiltConfig(sources);
-                    if (!plugins.successful()) {
-                        throw new IllegalStateException("Grails plugin refresh failed: " + String.join("; ", plugins.failures()));
-                    }
-                }), "contextReplacement result");
+        final boolean classesRetired = retiredClasses != null
+            && retiredClasses.values().stream().anyMatch(retired -> !retired.names().isEmpty());
+        if (report.contextRebuildRequired() || classesRetired) {
+            final Runnable afterReplacement = () -> {
+                final GrailsOperationResult plugins = pluginChanges.notifyRebuiltConfig(sources);
+                if (!plugins.successful()) {
+                    throw new IllegalStateException("Grails plugin refresh failed: " + String.join("; ", plugins.failures()));
+                }
+            };
+            final ContextReplacementOutcome outcome = Objects.requireNonNull(retiredClasses == null
+                ? contextReplacement.replacePhase(sources, afterReplacement)
+                : contextReplacement.replacePhase(sources, retiredClasses, afterReplacement),
+                "contextReplacement result");
             if (outcome.outcome().success()
                 && DefaultGrailsRuntime.liveMessageRereadRequested()
                 && runtime instanceof DefaultGrailsRuntime grailsRuntime) {
