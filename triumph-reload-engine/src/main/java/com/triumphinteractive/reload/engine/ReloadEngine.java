@@ -67,6 +67,7 @@ public final class ReloadEngine implements AutoCloseable {
     private final Optional<ContextRebuildHandler> contextRebuildHandler;
     private final Optional<ResourceEvictionHandler> resourceEvictionHandler;
     private final Optional<PostRedefinitionHandler> postRedefinitionHandler;
+    private final WatcherConfig watcherConfig;
     private final Optional<TransactionalResourcePublisher> transactionalResourcePublisher;
     private final java.util.concurrent.locks.ReentrantLock reloadLock = new java.util.concurrent.locks.ReentrantLock();
     private final StagedGroovyWorker worker = new StagedGroovyWorker(
@@ -358,6 +359,7 @@ public final class ReloadEngine implements AutoCloseable {
         final FileOperations fileOperations
     ) {
         this.config = Objects.requireNonNull(config, "config");
+        this.watcherConfig = watcherConfig(config);
         this.listener = Objects.requireNonNull(listener, "listener");
         this.contextRebuildHandler = Objects.requireNonNull(contextRebuildHandler, "contextRebuildHandler");
         this.resourceEvictionHandler = Objects.requireNonNull(resourceEvictionHandler, "resourceEvictionHandler");
@@ -381,7 +383,7 @@ public final class ReloadEngine implements AutoCloseable {
         referenceThread.setDaemon(true);
         referenceThread.start();
         this.sourceWatcher = new SourceWatcher(
-            new LinkedHashSet<>(config.sourceRoots()), watcherConfig(config), this::handleWatchBatch,
+            new LinkedHashSet<>(config.sourceRoots()), watcherConfig, this::handleWatchBatch,
             config.quietPeriod().equals(WatcherConfig.defaults().quietPeriod())
                 && !"false".equalsIgnoreCase(System.getProperty("triumph.reload.fastResources"))
                 ? ReloadEngine::isolatedGrailsResource : ignored -> false,
@@ -2974,7 +2976,7 @@ public final class ReloadEngine implements AutoCloseable {
      */
     private Set<Path> changedDirectories(final WatchBatch batch) {
         final Set<Path> configuredRoots = configuredRoots();
-        final WatcherConfig watched = watcherConfig(config);
+        final WatcherConfig watched = watcherConfig;
         final Set<Path> directories = new LinkedHashSet<>();
         for (final var file : batch.files()) {
             final Path path = normalized(file.path());
@@ -3209,7 +3211,7 @@ public final class ReloadEngine implements AutoCloseable {
      * because no publisher accepts a file behind one.
      */
     private List<Path> discoverWatchedResources(final Set<Path> directories) throws IOException {
-        final WatcherConfig watched = watcherConfig(config);
+        final WatcherConfig watched = watcherConfig;
         final Set<Path> resources = new LinkedHashSet<>();
         for (final Path root : configuredRoots()) {
             for (final Path start : discoveryStarts(root, directories)) {
@@ -3279,7 +3281,6 @@ public final class ReloadEngine implements AutoCloseable {
             && watched.includedExtensions().contains(name.substring(separator + 1).toLowerCase(Locale.ROOT));
     }
 
-
     private static WatcherConfig watcherConfig(final EngineConfig config) {
         final WatcherConfig defaults = WatcherConfig.defaults();
         return new WatcherConfig(
@@ -3287,7 +3288,7 @@ public final class ReloadEngine implements AutoCloseable {
             config.quietPeriod(),
             defaults.includedExtensions(),
             defaults.excludedDirectoryNames(),
-            defaults.maxBatchSize());
+            defaults.maxBatchSize()).withAdditionalExtensions(WatcherConfig.configuredAdditionalExtensions());
     }
 
     private static List<Path> copySources(final List<Path> changedSources) {
@@ -3916,10 +3917,6 @@ public final class ReloadEngine implements AutoCloseable {
         return Files.exists(classFile);
     }
 
-    /**
-     * A compiler-generated closure or inner class has no source of its own. Compiling the source that
-     * owns its enclosing class regenerates it, so that source is the referencer's owner.
-     */
     private static boolean removesFieldOrConstructor(final byte[] previous, final byte[] current) {
         if (previous == null || current == null) {
             return false;
@@ -3941,6 +3938,10 @@ public final class ReloadEngine implements AutoCloseable {
             || reason.startsWith("method access flags changed: <");
     }
 
+    /**
+     * A compiler-generated closure or inner class has no source of its own. Compiling the source that
+     * owns its enclosing class regenerates it, so that source is the referencer's owner.
+     */
     private static Path ownerOfEnclosingClass(
         final String binaryName,
         final Map<String, Set<Path>> owners,
@@ -4149,7 +4150,7 @@ public final class ReloadEngine implements AutoCloseable {
     }
 
     private List<Path> compilableSourcesBelow(final Path directory) throws IOException {
-        final WatcherConfig watched = watcherConfig(config);
+        final WatcherConfig watched = watcherConfig;
         return SourceTree.files(Objects.requireNonNull(owningRoot(directory), "owning source root"), directory,
             path -> excludedFromWatch(path, watched), ReloadEngine::isCompilableSource);
     }

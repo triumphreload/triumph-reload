@@ -871,6 +871,57 @@ class SourceWatcherTest {
     }
 
     @Test
+    void additionalExtensionsExtendTheDefaultsAndAreReported() throws Exception {
+        final WatcherConfig defaults = WatcherConfig.defaults();
+        final WatcherConfig config = defaults.withAdditionalExtensions(List.of(".JSON", " sql ", "txt", "css", ""));
+        assertTrue(config.includedExtensions().containsAll(defaults.includedExtensions()));
+        assertEquals(defaults.includedExtensions().size() + 3, config.includedExtensions().size());
+        assertEquals(defaults.excludedDirectoryNames(), config.excludedDirectoryNames());
+        assertEquals(defaults, defaults.withAdditionalExtensions(List.of()));
+
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(temporaryDirectory), config, batches::add)) {
+            watcher.start();
+            final Path ignored = Files.writeString(temporaryDirectory.resolve("data.csv"), "ignored");
+            for (final String name : List.of("data.json", "schema.SQL", "notes.txt", "site.css")) {
+                final Path file = Files.writeString(temporaryDirectory.resolve(name), "content");
+                await(() -> containsChange(batches, file, WatchEventKind.CREATED));
+            }
+            assertFalse(containsPath(batches, ignored));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tar.gz", "*", "a/b", ".", "..json", "kt", ".KTS", "scala", "class", "jar"})
+    void rejectsAdditionalExtensionsThatCannotWork(final String extension) {
+        final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            () -> WatcherConfig.defaults().withAdditionalExtensions(List.of("json", extension)));
+        assertTrue(failure.getMessage().contains("Triumph Reload can't watch")
+            || failure.getMessage().contains("is not a file extension"), failure.getMessage());
+    }
+
+    @Test
+    void readsAdditionalExtensionsFromTheSystemProperty() {
+        final String previous = System.getProperty(WatcherConfig.ADDITIONAL_EXTENSIONS);
+        try {
+            System.clearProperty(WatcherConfig.ADDITIONAL_EXTENSIONS);
+            assertEquals(Set.of(), WatcherConfig.configuredAdditionalExtensions());
+            System.setProperty(WatcherConfig.ADDITIONAL_EXTENSIONS, "json, .sql,,TXT,json");
+            assertEquals(Set.of("json", "sql", "txt"), WatcherConfig.configuredAdditionalExtensions());
+            System.setProperty(WatcherConfig.ADDITIONAL_EXTENSIONS, "json,kt");
+            final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                WatcherConfig::configuredAdditionalExtensions);
+            assertTrue(failure.getMessage().startsWith(WatcherConfig.ADDITIONAL_EXTENSIONS), failure.getMessage());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(WatcherConfig.ADDITIONAL_EXTENSIONS);
+            } else {
+                System.setProperty(WatcherConfig.ADDITIONAL_EXTENSIONS, previous);
+            }
+        }
+    }
+
+    @Test
     void reportsAPresentationFileUsingDefaultExtensions() throws Exception {
         final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
         final Path html = temporaryDirectory.resolve("index.html");

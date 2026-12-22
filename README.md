@@ -79,6 +79,8 @@ plugins {
 
 The plugin selects JBR for `bootRun` (leaving your compilation JDK unchanged), attaches `-XX:+AllowEnhancedClassRedefinition` and the Triumph `-javaagent`, adds the matching Grails or Spring adapter, and configures source roots and watch defaults. Select JBR 25 with `-Ptriumph.reload.jbr-version=25`, or inspect the active setup with `./gradlew triumphReloadInfo`.
 
+Triumph watches Java and Groovy sources, views, configuration, and common web assets. Add other file types, such as `json` or `sql`, with `triumphReload.additionalWatchedExtensions = ['json', 'sql']`. The [configuration guide](docs-site/modules/ROOT/pages/configuration.adoc) lists the default extensions.
+
 ### Multi-project builds
 
 Apply the plugin to the runnable application module only. Triumph watches that project's own source roots, not the projects it depends on. After a change in a sibling project, restart `bootRun`: Gradle rebuilds the sibling and the application picks it up.

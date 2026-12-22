@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -246,6 +247,58 @@ final class ReloadEngineWatcherLifecycleTest {
         assertEquals(0, process.exitValue(), () -> "forked JVM failed: " + output);
         assertEquals(List.of("replace daemon=false", "rollback daemon=false", "recover daemon=false"),
             Files.readAllLines(marker, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void reloadsFilesWithAdditionalWatchedExtensions() throws Exception {
+        final Path root = Files.createDirectories(temporaryDirectory.resolve("additional"));
+        final Path ignored = Files.writeString(root.resolve("data.csv"), "before");
+        final Path json = Files.writeString(root.resolve("data.json"), "{}");
+        final Path text = Files.writeString(root.resolve("notes.txt"), "before");
+        final Path sql = root.resolve("schema.sql");
+        final java.util.concurrent.BlockingQueue<List<Path>> rebuilds = new java.util.concurrent.LinkedBlockingQueue<>();
+        final ContextRebuildHandler handler = changedSources -> {
+            rebuilds.add(changedSources);
+            return RebuildOutcome.success(Duration.ZERO, "rebuilt");
+        };
+        final String property = com.triumphinteractive.reload.watch.WatcherConfig.ADDITIONAL_EXTENSIONS;
+        final String previous = System.getProperty(property);
+        System.setProperty(property, "json,.SQL,txt");
+        try (ReloadEngine engine = engine(root.resolve("application.yml"), handler, noOpPublisher())) {
+            // The engine keeps the extensions that it was created with.
+            System.clearProperty(property);
+            engine.start();
+            Files.writeString(ignored, "after");
+            for (final Path changed : List.of(json, sql, text)) {
+                Files.writeString(changed, "after");
+                assertEquals(Set.of(changed), awaitRebuild(rebuilds, Set.of(changed)));
+            }
+
+            // A rescan covers the same files as watching does.
+            engine.handleWatchBatch(new WatchBatch(
+                List.of(new WatchedFile(root, WatchEventKind.MODIFIED, Instant.now())), Instant.now()));
+            assertEquals(Set.of(json, sql, text), awaitRebuild(rebuilds, Set.of(json, sql, text)));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
+    }
+
+    /** Skips repeated events for earlier writes and returns the first rebuild that covers all expected files. */
+    private static Set<Path> awaitRebuild(
+        final java.util.concurrent.BlockingQueue<List<Path>> rebuilds, final Set<Path> expected
+    ) throws InterruptedException {
+        final long deadline = System.nanoTime() + TIMEOUT.toNanos();
+        while (true) {
+            final List<Path> rebuilt = rebuilds.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            assertTrue(rebuilt != null, () -> "no rebuild for " + expected);
+            if (rebuilt.containsAll(expected)) {
+                return Set.copyOf(rebuilt);
+            }
+        }
     }
 
     private Path configurationFile(final String directory) throws IOException {

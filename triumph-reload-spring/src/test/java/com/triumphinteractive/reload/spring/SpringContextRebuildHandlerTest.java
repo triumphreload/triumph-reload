@@ -43,7 +43,7 @@ final class SpringContextRebuildHandlerTest {
         final RebuildOutcome outcome = handler.rebuild(List.of(Path.of("Changed.java")));
 
         assertTrue(outcome.success(), outcome::detail);
-        assertTrue(outcome.detail().contains("bean-definition snapshot cache not measured"), outcome::detail);
+        assertTrue(outcome.detail().endsWith(" bean definition(s)."), outcome::detail);
     }
 
     @Test

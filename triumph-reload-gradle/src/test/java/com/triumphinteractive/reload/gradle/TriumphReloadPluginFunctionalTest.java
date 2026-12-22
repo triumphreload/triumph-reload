@@ -181,6 +181,10 @@ final class TriumphReloadPluginFunctionalTest {
             triumphReload {
                 mainClass = 'example.Application'
                 port = 9191
+                additionalWatchedExtensions = ['txt', '.JSON', 'sql']
+            }
+            if (providers.gradleProperty('invalidExtension').isPresent()) {
+                triumphReload.additionalWatchedExtensions.add('kt')
             }
             tasks.register('verifySingleAgentArtifact') {
                 doLast {
@@ -201,6 +205,8 @@ final class TriumphReloadPluginFunctionalTest {
                     System.out.println("TESTKIT_JAVA_HOME=" + System.getProperty("java.home"));
                     System.out.println("TESTKIT_JAVA_VENDOR=" + System.getProperty("java.vendor"));
                     System.out.println("TESTKIT_JAVA_VERSION=" + Runtime.version().feature());
+                    System.out.println("TESTKIT_EXTENSIONS="
+                        + System.getProperty("triumph.reload.additionalWatchedExtensions"));
                     System.out.println("TESTKIT_ENHANCED_FLAG_COUNT=" + inputArguments.stream()
                         .filter("-XX:+AllowEnhancedClassRedefinition"::equals).count());
                     System.out.println("TESTKIT_AGENT_COUNT=" + inputArguments.stream()
@@ -215,6 +221,8 @@ final class TriumphReloadPluginFunctionalTest {
 
         assertTrue(output.contains("Triumph Reload configuration:"));
         assertTrue(output.contains("port: 9191"));
+        assertTrue(output.contains("watched extensions: [css, ftl, "), output);
+        assertTrue(output.contains(" json, map, "), output);
         assertTrue(output.contains("agent jar:"));
         assertTrue(output.contains("bootRun JVM vendor: JetBrains"), output);
         assertTrue(output.contains("bootRun JVM version: 21"), output);
@@ -227,6 +235,11 @@ final class TriumphReloadPluginFunctionalTest {
             "triumphReloadRun", "--stacktrace").forwardOutput().build().getOutput();
         assertTrue(runOutput.contains("[triumph] watching source roots with the Gradle development launcher"));
         assertTrue(runOutput.contains("application main invoked"));
+        assertTrue(runOutput.contains("TESTKIT_EXTENSIONS=json,sql,txt"), runOutput);
+        final String invalidOutput = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadRun", "-PinvalidExtension=true").buildAndFail().getOutput();
+        assertTrue(invalidOutput.contains("triumphReload.additionalWatchedExtensions: Triumph Reload can't watch .kt files"),
+            invalidOutput);
         assertTrue(Path.of(reported(output, "bootRun JVM: ")).startsWith(reported(runOutput, "TESTKIT_JAVA_HOME=")),
             "the info task must report the runtime that actually runs the application");
         assertTrue(runOutput.contains("TESTKIT_JAVA_VENDOR=JetBrains"), runOutput);
@@ -277,6 +290,15 @@ final class TriumphReloadPluginFunctionalTest {
             }
             triumphReload {
                 enabled = !providers.gradleProperty('disableReload').isPresent()
+                if (providers.gradleProperty('extensionWins').isPresent()) {
+                    additionalWatchedExtensions = ['sql']
+                }
+            }
+            tasks.named('bootRun') {
+                systemProperty 'triumph.reload.additionalWatchedExtensions', 'webp,.JSON'
+                if (providers.gradleProperty('argumentWins').isPresent()) {
+                    jvmArgs '-Dtriumph.reload.additionalWatchedExtensions=csv'
+                }
             }
             if (providers.gradleProperty('stripReloadArguments').isPresent()) {
                 gradle.projectsEvaluated {
@@ -297,6 +319,8 @@ final class TriumphReloadPluginFunctionalTest {
                     final var inputArguments = ManagementFactory.getRuntimeMXBean().getInputArguments();
                     System.out.println("TESTKIT_BOOT_MAIN_INVOKED=example.Application");
                     System.out.println("TESTKIT_BOOT_JAVA_HOME=" + System.getProperty("java.home"));
+                    System.out.println("TESTKIT_BOOT_EXTENSIONS="
+                        + System.getProperty("triumph.reload.additionalWatchedExtensions"));
                     System.out.println("TESTKIT_BOOT_JAVA_VENDOR=" + System.getProperty("java.vendor"));
                     System.out.println("TESTKIT_BOOT_JAVA_VERSION=" + Runtime.version().feature());
                     System.out.println("TESTKIT_BOOT_ENHANCED_FLAG_COUNT=" + inputArguments.stream()
@@ -320,6 +344,26 @@ final class TriumphReloadPluginFunctionalTest {
         assertFalse(bootOutput.contains("-XX:HotswapAgent"), bootOutput);
         assertTrue(Files.isDirectory(projectDirectory.resolve("build/resources/main")),
             "a resource that is added while the application runs needs an output directory on the class path");
+        assertTrue(bootOutput.contains("TESTKIT_BOOT_EXTENSIONS=webp,.JSON"), bootOutput);
+
+        for (final String cacheState : List.of("Configuration cache entry stored.", "Reusing configuration cache.")) {
+            final String info = ConsumerBuild.runner(projectDirectory,
+                "triumphReloadInfo", "--configuration-cache", "--stacktrace").build().getOutput();
+            assertTrue(info.contains(cacheState), info);
+            final String watched = reported(info, "watched extensions: ");
+            assertTrue(watched.contains(" json, ") && watched.contains(" webp, "), info);
+        }
+        final String argumentInfo = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "bootRun", "-PargumentWins=true", "--stacktrace").build().getOutput();
+        assertTrue(argumentInfo.contains("TESTKIT_BOOT_EXTENSIONS=csv"), argumentInfo);
+        final String fromArgument = reported(argumentInfo, "watched extensions: ");
+        assertTrue(fromArgument.contains(" csv, ") || fromArgument.startsWith("[csv, "), argumentInfo);
+        assertFalse(fromArgument.contains("webp"), argumentInfo);
+        final String extensionInfo = ConsumerBuild.runner(projectDirectory,
+            "triumphReloadInfo", "bootRun", "-PextensionWins=true", "-PargumentWins=true", "--stacktrace").build().getOutput();
+        assertTrue(extensionInfo.contains("TESTKIT_BOOT_EXTENSIONS=sql"), extensionInfo);
+        final String watched = reported(extensionInfo, "watched extensions: ");
+        assertTrue(watched.contains(" sql, ") && !watched.contains("webp"), extensionInfo);
 
         final String jbr25 = ConsumerBuild.runner(projectDirectory,
             "bootRun", "-Ptriumph.reload.jbr-version=25", "--stacktrace")

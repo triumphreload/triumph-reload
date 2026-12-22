@@ -1109,9 +1109,17 @@ class BrowserFeedbackTest {
             };
 
             @Override public java.io.PrintWriter getWriter() { return disconnected; }
+
+            @Override public jakarta.servlet.ServletOutputStream getOutputStream() {
+                throw new IllegalStateException("A filter already uses the writer");
+            }
         };
-        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> servlet.service(request, response));
-        assertEquals(200, response.getStatus());
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> serveUntilTheStreamEnds(servlet, request, response));
+            assertEquals(200, response.getStatus());
+        } finally {
+            servlet.destroy();
+        }
     }
 
     @ParameterizedTest
@@ -1146,7 +1154,7 @@ class BrowserFeedbackTest {
             }
         };
         try {
-            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> servlet.service(request, response));
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> serveUntilTheStreamEnds(servlet, request, response));
         } finally {
             servlet.closeStreams();
         }
@@ -1183,7 +1191,7 @@ class BrowserFeedbackTest {
                 }
             }
         };
-        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> servlet.service(request, response));
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> serveUntilTheStreamEnds(servlet, request, response));
         final List<String> ids = response.getContentAsString().lines()
             .filter(line -> line.startsWith("id: ")).map(line -> line.substring(4)).toList();
         assertEquals(List.of("2", "3"), ids, response.getContentAsString());
@@ -1200,6 +1208,16 @@ class BrowserFeedbackTest {
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> servlet.service(request, response));
         assertEquals(200, response.getStatus());
         assertEquals("text/event-stream", response.getContentType().split(";", 2)[0]);
+    }
+
+    /** The request thread returns before the first write, so this also waits for the completion of the request. */
+    private static void serveUntilTheStreamEnds(final BrowserEventsServlet servlet, final MockHttpServletRequest request,
+        final MockHttpServletResponse response) throws Exception {
+        servlet.service(request, response);
+        while (request.isAsyncStarted()) {
+            Thread.sleep(5);
+        }
+        assertEquals(0, servlet.openStreams());
     }
 
     private static String contentAsStringUnchecked(final MockHttpServletResponse response) {

@@ -93,7 +93,7 @@ public class SpringSampleApplication {
                     () -> recoveryContext(previousContext, previousApplicationClass),
                     List.of(outputDirectory),
                     List.of(resourceOutputDirectory),
-                    com.triumphinteractive.reload.spring.ComponentSetHasher.runtimeClasspathDependencies(),
+                    List.of(),
                     true,
                     replacement -> {
                         final ReloadClassLoader previousLoader = reloadClassLoader.get();

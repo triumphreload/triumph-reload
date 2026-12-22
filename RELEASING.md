@@ -52,7 +52,6 @@ or uninterrupted availability. GORM closes before replacement registration, caus
 unavailability. Neither a bound loopback port nor the H2 create-drop application establishes
 zero-downtime, in-flight preservation, in-place GORM identity, or schema migration. The loopback
 holder's lack of connection admission limits remains a local resource-exhaustion concern.
-Snapshot cache hits are observational, not a component-scan bypass.
 
 Publication configuration covers eight modules plus the plugin marker, sources/Javadoc, POM
 metadata, in-memory signing, Nmcp Central aggregation, and Gradle Plugin Publish. The Maven group

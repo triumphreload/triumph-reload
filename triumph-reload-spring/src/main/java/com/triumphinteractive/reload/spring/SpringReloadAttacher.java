@@ -54,7 +54,6 @@ public final class SpringReloadAttacher {
     private static final String APPLICATION_MAIN_CLASS = "triumph.reload.application-main-class";
     private static final String POLL_INTERVAL_MILLIS = "triumph.reload.poll-interval-ms";
     private static final String QUIET_PERIOD_MILLIS = "triumph.reload.quiet-period-ms";
-    private static final String MEASURE_SNAPSHOT_CACHE = "triumph.reload.measure-snapshot-cache";
     /** Defers application beans during a rebuild. Off by default, because it hides broken beans until first use. */
     static final String LAZY_INITIALIZATION = "triumph.reload.spring.lazyInitialization";
     private static final String SERVLET_CONTEXT =
@@ -152,9 +151,8 @@ public final class SpringReloadAttacher {
         final boolean lazyInitialization = Boolean.getBoolean(LAZY_INITIALIZATION);
         final String applicationClassName = requiredProperty(APPLICATION_MAIN_CLASS);
         final Set<String> packagePrefixes = packagePrefixes(applicationClassName);
-        final boolean measureSnapshotCache = Boolean.getBoolean(MEASURE_SNAPSHOT_CACHE);
         final SpringContextRebuildHandler springHandler = new SpringContextRebuildHandler(
-            new ContextRebuilder(new BeanDefinitionCache(), measureSnapshotCache),
+            new ContextRebuilder(),
             changedSources -> {
                 final ConfigurableApplicationContext previousContext = context.get();
                 // The first context has no class loader of its own and would answer with the caller's.
@@ -182,7 +180,7 @@ public final class SpringReloadAttacher {
                     recoveryFactory,
                     List.of(outputDirectory),
                     List.of(resourceOutputDirectory),
-                    measureSnapshotCache ? ComponentSetHasher.runtimeClasspathDependencies() : List.of(),
+                    List.of(),
                     lazyInitialization,
                     replacement -> {
                         if (replacement.getClassLoader() instanceof ReloadClassLoader nextLoader) {

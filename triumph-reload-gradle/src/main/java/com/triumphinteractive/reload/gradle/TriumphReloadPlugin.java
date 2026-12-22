@@ -28,12 +28,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import com.triumphinteractive.reload.engine.CompilationProvenance;
+import com.triumphinteractive.reload.watch.WatcherConfig;
 
 /**
  * Adds convention-based Triumph Reload development tasks to a Java application project.
@@ -77,6 +81,7 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
             configuration -> configuration.extendsFrom(runtime)).get();
         project.getDependencies().add(RUNTIME_CONFIGURATION, engineDependency(project));
         final Provider<JavaLauncher> jbrLauncher = requiredJbrLauncher(project, extension);
+        final AtomicBoolean reporting = new AtomicBoolean(false);
         final AtomicBoolean grailsConfigured = new AtomicBoolean(false);
         for (final String grailsPluginId : GRAILS_APP_PLUGINS) {
             project.getPluginManager().withPlugin(grailsPluginId, ignored -> {
@@ -87,7 +92,7 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         }
         project.getPluginManager().withPlugin("org.springframework.boot", ignored -> {
             configureBootRun(project, extension, agentClasspath, runtimeClasspath, agentJarPath(project, agentClasspath),
-                jbrLauncher);
+                jbrLauncher, reporting);
             project.afterEvaluate(evaluated -> {
                 if (!hasGrailsAppPlugin(evaluated)) {
                     configureSpringConventions(evaluated, extension);
@@ -123,6 +128,8 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
                 .getAbsolutePath()));
             task.getPollInterval().set(extension.getPollInterval());
             task.getQuietPeriod().set(extension.getQuietPeriod());
+            task.getAdditionalWatchedExtensions().set(project.getProviders().provider(
+                () -> effectiveWatchedExtensions(project, extension, reporting)));
             task.getPort().set(extension.getPort());
             task.getMainClass().set(extension.getMainClass());
             task.getFramework().set(extension.getFramework());
@@ -132,8 +139,8 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
             task.getReloadRuntime().set(project.getProviders().provider(() -> {
                 try {
                     // The build script can replace the launcher that the plugin set on bootRun.
-                    final JavaLauncher launcher = project.getTasks().findByName("bootRun") instanceof JavaExec bootRun
-                        ? bootRun.getJavaLauncher().get() : jbrLauncher.get();
+                    final JavaExec bootRun = bootRunForReport(project, reporting);
+                    final JavaLauncher launcher = bootRun == null ? jbrLauncher.get() : bootRun.getJavaLauncher().get();
                     return TriumphReloadInfoTask.describeRuntime(launcher);
                 } catch (final GradleException | IllegalStateException unresolved) {
                     // Diagnostics matter most when the runtime cannot be resolved, so report and continue.
@@ -143,6 +150,46 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
             task.onlyIf(ignored -> extension.getEnabled().get());
         });
         project.afterEvaluate(ignored -> requireAlignedCoordinates(project));
+    }
+
+    /**
+     * Finds {@code bootRun} for the report, or null. This can create the task after the task graph is complete.
+     * Its main class then depends on a task that doesn't run, so it must not become that of the extension, which
+     * the report reads too.
+     */
+    private static JavaExec bootRunForReport(final Project project, final AtomicBoolean reporting) {
+        reporting.set(true);
+        try {
+            return project.getTasks().findByName("bootRun") instanceof JavaExec bootRun ? bootRun : null;
+        } finally {
+            reporting.set(false);
+        }
+    }
+
+    /**
+     * Resolves the additional extensions as the application JVM does. The argument from the extension comes last on
+     * its command line, after {@code jvmArgs}, and those after {@code systemProperties}. Other argument providers can
+     * depend on task outputs, so they aren't asked.
+     */
+    private static Set<String> effectiveWatchedExtensions(
+        final Project project,
+        final TriumphReloadExtension extension,
+        final AtomicBoolean reporting
+    ) {
+        final Set<String> configured = extension.getAdditionalWatchedExtensions().get();
+        if (configured.stream().anyMatch(name -> !name.isBlank())) {
+            return configured;
+        }
+        final JavaExec bootRun = bootRunForReport(project, reporting);
+        final JavaExec run = bootRun != null ? bootRun
+            : project.getTasks().named("triumphReloadRun", JavaExec.class).get();
+        final Object property = run.getSystemProperties().get(WatcherConfig.ADDITIONAL_EXTENSIONS);
+        final String argument = "-D" + WatcherConfig.ADDITIONAL_EXTENSIONS + "=";
+        final List<String> arguments = run.getJvmArgs() == null ? List.of() : run.getJvmArgs();
+        final String value = arguments.stream().filter(candidate -> candidate.startsWith(argument))
+            .map(candidate -> candidate.substring(argument.length())).reduce((first, last) -> last)
+            .orElse(property == null ? "" : property.toString());
+        return value.isBlank() ? Set.of() : new TreeSet<>(Arrays.asList(value.split(",")));
     }
 
     private static void configureCompilationProvenance(
@@ -324,7 +371,8 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
         final Configuration agentClasspath,
         final Configuration runtimeClasspath,
         final Provider<String> agentJarPath,
-        final Provider<JavaLauncher> jbrLauncher
+        final Provider<JavaLauncher> jbrLauncher,
+        final AtomicBoolean reporting
     ) {
         project.afterEvaluate(ignored -> {
             if (!extension.getEnabled().get()) {
@@ -335,7 +383,9 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
                     task.dependsOn(agentClasspath, runtimeClasspath);
                     task.classpath(runtimeClasspath);
                     task.getJavaLauncher().set(jbrLauncher);
-                    extension.getMainClass().convention(task.getMainClass());
+                    if (!reporting.get()) {
+                        extension.getMainClass().convention(task.getMainClass());
+                    }
                     final Provider<String> resourceOutput = resourceOutput(project);
                     task.getJvmArgumentProviders().add(
                         new ReloadArgumentProvider(extension, agentJarPath, resourceOutput));
@@ -622,7 +672,7 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
     ) implements CommandLineArgumentProvider {
         @Override
         public Iterable<String> asArguments() {
-            return List.of(
+            final List<String> arguments = new ArrayList<>(List.of(
                 ENHANCED_REDEFINITION_FLAG,
                 "-javaagent:" + agentJarPath.get(),
                 "-Dtriumph.reload.source-roots=" + extension.getSourceRoots().get().stream()
@@ -635,7 +685,21 @@ public final class TriumphReloadPlugin implements Plugin<Project> {
                 "-Dtriumph.reload.application-main-class=" + extension.getMainClass().get(),
                 "-Dtriumph.reload.framework=" + extension.getFramework().get(),
                 "-Dtriumph.reload.attach=" + extension.getAttach().get(),
-                "-Dtriumph.reload.resource-output-directory=" + resourceOutputDirectory.get());
+                "-Dtriumph.reload.resource-output-directory=" + resourceOutputDirectory.get()));
+            final Set<String> extensions = additionalWatchedExtensions(extension);
+            if (!extensions.isEmpty()) {
+                // Left out otherwise, so that a system property set on the task itself keeps working.
+                arguments.add("-D" + WatcherConfig.ADDITIONAL_EXTENSIONS + "=" + String.join(",", extensions));
+            }
+            return arguments;
+        }
+
+        private static Set<String> additionalWatchedExtensions(final TriumphReloadExtension extension) {
+            try {
+                return new TreeSet<>(WatcherConfig.normalizeExtensions(extension.getAdditionalWatchedExtensions().get()));
+            } catch (final IllegalArgumentException invalid) {
+                throw new GradleException("triumphReload.additionalWatchedExtensions: " + invalid.getMessage() + ".", invalid);
+            }
         }
     }
 }

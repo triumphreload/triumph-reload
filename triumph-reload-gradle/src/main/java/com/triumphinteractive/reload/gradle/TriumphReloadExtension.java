@@ -4,6 +4,7 @@ import org.gradle.api.file.Directory;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
+import org.gradle.api.provider.SetProperty;
 import org.gradle.jvm.toolchain.JavaLanguageVersion;
 
 import java.time.Duration;
@@ -59,6 +60,15 @@ public abstract class TriumphReloadExtension {
      * @return the quiet period
      */
     public abstract Property<Duration> getQuietPeriod();
+
+    /**
+     * File extensions to watch in addition to the default ones, such as {@code json} or {@code sql}. A leading
+     * dot is optional. Defaults to none. A change to such a file rebuilds the application context, unless the
+     * file is in a {@code static}, {@code public}, {@code templates}, {@code views}, or {@code assets} directory.
+     *
+     * @return the additional file extensions
+     */
+    public abstract SetProperty<String> getAdditionalWatchedExtensions();
 
     /**
      * Application port passed to the reload launcher. Defaults to {@code 8080}.

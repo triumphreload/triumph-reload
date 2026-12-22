@@ -2,7 +2,6 @@ package com.triumphinteractive.reload.spring;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -22,46 +21,12 @@ import com.triumphinteractive.reload.core.FatalErrors;
  * again through its own {@code SpringApplication} instead, so nothing that Spring Boot does at startup
  * is missing after a rebuild.</p>
  *
- * <p>When explicitly enabled, a {@code cachedDefinitionSnapshotHit} result means a matching cached definition
- * snapshot was found using {@link ComponentSetHasher}. It is observational: the hit does not alter how the
- * replacement context is created or refreshed, and it is not used to bypass component scanning.</p>
- *
- * <p>Using it to skip scanning is deliberately not attempted. {@link ComponentSetHasher} keys on
- * each class's binary name, access flags, declared superclass and ordered interface names,
- * type-level annotations including bytecode-present attribute values, annotated methods (access,
- * name, descriptor, and their annotations including attribute values), annotation-default values,
- * and {@code META-INF/spring} discovery resources plus explicitly supplied dependency files, so a {@code @Bean} method added to a
- * {@code @Configuration} class, a change to a {@code @Bean}/{@code @Component} name attribute, a
- * changed declared supertype name, a class access-flag change, an annotation-default change, or a
- * discovery-resource or dependency change changes the digest. Property sources, active profiles,
- * and evaluated condition outcomes remain outside the key.
- * {@link BeanDefinitionSnapshot} records bean names rather than reusable definitions.
- * A bypass gated on this key could therefore still publish a context that does not match what
- * a fresh scan would produce. Any future attempt needs an explicit input-invalidation contract
- * and a measured scan cost first.</p>
+ * <p>Every rebuild scans components again. {@link RebuildResult} still has the components that described a
+ * bean-definition snapshot cache, but no rebuild measures one.</p>
  */
 public final class ContextRebuilder {
-    private final BeanDefinitionCache definitionCache;
-    private final boolean measureSnapshotCache;
-
-    /** Creates a fast rebuilder with observational hashing disabled. */
+    /** Creates a rebuilder. */
     public ContextRebuilder() {
-        this(new BeanDefinitionCache());
-    }
-
-    /**
-     * Creates a rebuilder using the supplied cache.
-     *
-     * @param definitionCache cache of definition metadata
-     */
-    public ContextRebuilder(final BeanDefinitionCache definitionCache) {
-        this(definitionCache, false);
-    }
-
-    /** Enables observational hashing explicitly; fast rebuilds skip hashing by default. */
-    public ContextRebuilder(final BeanDefinitionCache definitionCache, final boolean measureSnapshotCache) {
-        this.definitionCache = Objects.requireNonNull(definitionCache, "definitionCache");
-        this.measureSnapshotCache = measureSnapshotCache;
     }
 
     /**
@@ -87,16 +52,14 @@ public final class ContextRebuilder {
                     replacement.recoverableOverflow(), new IllegalStateException(recovery.failureReason()));
         }
         return recovery.success()
-                ? RebuildResult.failure(recovery.duration(), replacement.result().cachedDefinitionSnapshotHit(),
-                        replacement.result().failureReason() + "; rollback context recovered",
-                        replacement.result().cachedDefinitionSnapshotMeasured())
+                ? RebuildResult.failure(recovery.duration(), false,
+                        replacement.result().failureReason() + "; rollback context recovered", false)
                 : recovery;
     }
 
     /** Attempts replacement without recovering the old context. Only a fatal JVM error escapes. */
     public ReplacementAttempt replace(final RebuildRequest request) {
         final long startedAt = System.nanoTime();
-        boolean cachedDefinitionSnapshotHit = false;
         boolean startingApplication = false;
         Throwable startCleanupFailure = null;
         final AtomicBoolean closingCurrent = new AtomicBoolean();
@@ -105,12 +68,6 @@ public final class ContextRebuilder {
             if (request == null) {
                 return ReplacementAttempt.completed(RebuildResult.failure(
                     elapsedSince(startedAt), false, "Rebuild request must not be null", false));
-            }
-            String componentSetHash = null;
-            if (measureSnapshotCache) {
-                componentSetHash = ComponentSetHasher.hash(
-                        request.outputDirectories(), request.resourceDirectories(), request.dependencyInputs());
-                cachedDefinitionSnapshotHit = definitionCache.get(componentSetHash).isPresent();
             }
             // A context without a class loader of its own answers with the one of the thread that asks. That must
             // not be a thread of the replacement.
@@ -140,14 +97,9 @@ public final class ContextRebuilder {
                 refreshWithContextClassLoader(candidate);
                 startingApplication = false;
             }
-            if (measureSnapshotCache) {
-                definitionCache.put(new BeanDefinitionSnapshot(
-                        componentSetHash, List.of(candidate.getBeanDefinitionNames()), Instant.now()));
-            }
             request.contextPublisher().accept(candidate);
             return ReplacementAttempt.completed(RebuildResult.success(
-                    elapsedSince(startedAt), candidate.getBeanDefinitionCount(),
-                    cachedDefinitionSnapshotHit, measureSnapshotCache));
+                    elapsedSince(startedAt), candidate.getBeanDefinitionCount(), false, false));
         } catch (final Throwable failure) {
             final Throwable cleanupFailure = closeUnusedReloadClassLoader(
                     candidate, closeQuietly(candidate, startCleanupFailure));
@@ -156,9 +108,7 @@ public final class ContextRebuilder {
             if (!startingApplication || cleanupFailure != null || !FatalErrors.isOnlyStackOverflow(failure)) {
                 FatalErrors.rethrow(FatalErrors.combine(primary, cleanupFailure));
             }
-            final RebuildResult result = RebuildResult.failure(
-                elapsedSince(startedAt), cachedDefinitionSnapshotHit,
-                describe(failure), measureSnapshotCache);
+            final RebuildResult result = unmeasuredFailure(startedAt, describe(failure));
             // A context stays active until it is closed completely, but it is of no use from the first step on.
             return !request.currentContext().isActive()
                     || failure instanceof RestartCancelledException && closingCurrent.get()
@@ -328,9 +278,9 @@ public final class ContextRebuilder {
      * @param currentContext currently running context to close
      * @param contextFactory factory for an unrefreshed replacement context
      * @param recoveryContextFactory factory for an unrefreshed rollback context, or {@code null}
-     * @param outputDirectories application output directories inspected for the metadata cache key
-     * @param resourceDirectories application resource output directories inspected in precedence order
-     * @param dependencyInputs dependency files inspected in runtime classpath order
+     * @param outputDirectories application output directories. Kept for compatibility; a rebuild doesn't read them
+     * @param resourceDirectories application resource output directories. Kept for compatibility, like the above
+     * @param dependencyInputs dependency files. Kept for compatibility, like the above
      * @param lazyInitialization whether to defer singletons whose definition does not ask for either mode
      * @param contextPublisher publishes the replacement only after refresh succeeds
      * @param currentClassLoader class loader of the classes in the current context, which its beans see as the
@@ -380,7 +330,7 @@ public final class ContextRebuilder {
             this(currentContext, contextFactory, null, outputDirectories, List.of(), List.of(), lazyInitialization, contextPublisher);
         }
 
-        /** Creates a request with rollback support and class-only hashing for source compatibility. */
+        /** Creates a request with rollback support for source compatibility. */
         public RebuildRequest(
                 final ConfigurableApplicationContext currentContext,
                 final Supplier<ConfigurableApplicationContext> contextFactory,

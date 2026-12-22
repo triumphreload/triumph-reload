@@ -4,6 +4,7 @@ import org.gradle.api.DefaultTask;
 import org.gradle.api.file.Directory;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
+import org.gradle.api.provider.SetProperty;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.Optional;
 import org.gradle.api.tasks.TaskAction;
@@ -13,6 +14,8 @@ import org.gradle.work.DisableCachingByDefault;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.TreeSet;
+import com.triumphinteractive.reload.watch.WatcherConfig;
 
 /**
  * Prints the resolved Triumph Reload configuration and JVM redefinition capability diagnostics.
@@ -50,6 +53,17 @@ public abstract class TriumphReloadInfoTask extends DefaultTask {
      */
     @Input
     public abstract Property<Duration> getQuietPeriod();
+
+    /**
+     * File extensions that the application watches in addition to the default ones. They come from the
+     * {@code triumphReload} extension or, when it names none, from the system property
+     * {@code triumph.reload.additionalWatchedExtensions} of {@code bootRun}, or of {@code triumphReloadRun} in a
+     * project without {@code bootRun}.
+     *
+     * @return the additional file extensions
+     */
+    @Input
+    public abstract SetProperty<String> getAdditionalWatchedExtensions();
 
     /**
      * Configured application port.
@@ -122,6 +136,8 @@ public abstract class TriumphReloadInfoTask extends DefaultTask {
         getLogger().lifecycle("  output directory: {}", getOutputDirectory().get());
         getLogger().lifecycle("  poll interval: {}", getPollInterval().get());
         getLogger().lifecycle("  quiet period: {}", getQuietPeriod().get());
+        getLogger().lifecycle("  watched extensions: {}", new TreeSet<>(WatcherConfig.defaults()
+            .withAdditionalExtensions(getAdditionalWatchedExtensions().get()).includedExtensions()));
         getLogger().lifecycle("  port: {}", getPort().get());
         getLogger().lifecycle("  main class: {}", getMainClass().getOrElse("<not configured>"));
         getLogger().lifecycle("  framework: {}", getFramework().getOrElse("java"));

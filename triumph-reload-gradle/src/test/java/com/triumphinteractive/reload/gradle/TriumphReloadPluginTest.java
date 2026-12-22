@@ -13,10 +13,13 @@ import org.gradle.jvm.toolchain.JavaLanguageVersion;
 import org.gradle.testfixtures.ProjectBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,6 +43,7 @@ final class TriumphReloadPluginTest {
                 .replace('\\', '/')).toList());
         assertEquals(Duration.ofMillis(300), extension.getPollInterval().get());
         assertEquals(Duration.ofMillis(75), extension.getQuietPeriod().get());
+        assertEquals(Set.of(), extension.getAdditionalWatchedExtensions().get());
         assertEquals(8080, extension.getPort().get());
         assertEquals("java", extension.getFramework().get());
         assertEquals("launcher", extension.getAttach().get());
@@ -215,6 +219,7 @@ final class TriumphReloadPluginTest {
         extension.getOutputDirectory().set(customOutput);
         extension.getPollInterval().set(Duration.ofSeconds(1));
         extension.getQuietPeriod().set(Duration.ofMillis(50));
+        extension.getAdditionalWatchedExtensions().addAll("json", ".SQL");
         extension.getPort().set(9090);
         extension.getMainClass().set("example.Application");
 
@@ -224,12 +229,35 @@ final class TriumphReloadPluginTest {
         assertEquals(customOutput.getAsFile().getAbsolutePath(), infoTask.getOutputDirectory().get());
         assertEquals(Duration.ofSeconds(1), infoTask.getPollInterval().get());
         assertEquals(Duration.ofMillis(50), infoTask.getQuietPeriod().get());
+        assertEquals(Set.of("json", ".SQL"), infoTask.getAdditionalWatchedExtensions().get());
         assertEquals(9090, infoTask.getPort().get());
         assertEquals("example.Application", infoTask.getMainClass().get());
         assertEquals("java", infoTask.getFramework().get());
         assertEquals("launcher", infoTask.getAttach().get());
         final JavaExec runTask = project.getTasks().named("triumphReloadRun", JavaExec.class).get();
         assertEquals(TriumphReloadLauncher.class.getName(), runTask.getMainClass().get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bootRun", "triumphReloadRun"})
+    void infoTaskReportsTheWatchedExtensionsOfTheTaskThatRunsTheApplication(final String taskName) {
+        final Project project = ProjectBuilder.builder().build();
+        project.getPluginManager().apply(TriumphReloadPlugin.class);
+        final TriumphReloadExtension extension = project.getExtensions().getByType(TriumphReloadExtension.class);
+        final JavaExec other = project.getTasks().named("triumphReloadRun", JavaExec.class).get();
+        other.systemProperty("triumph.reload.additionalWatchedExtensions", "other");
+        final JavaExec runTask = project.getTasks().maybeCreate(taskName, JavaExec.class);
+        final TriumphReloadInfoTask infoTask = (TriumphReloadInfoTask) project.getTasks()
+            .getByName("triumphReloadInfo");
+
+        runTask.systemProperty("triumph.reload.additionalWatchedExtensions", "json,.SQL");
+        assertEquals(Set.of("json", ".SQL"), infoTask.getAdditionalWatchedExtensions().get());
+        runTask.jvmArgs("-Dtriumph.reload.additionalWatchedExtensions=webp");
+        assertEquals(Set.of("webp"), infoTask.getAdditionalWatchedExtensions().get());
+
+        extension.getAdditionalWatchedExtensions().add("txt");
+        assertEquals(Set.of("txt"), infoTask.getAdditionalWatchedExtensions().get(),
+            "the argument from the extension replaces the property of the task");
     }
 
     @Test

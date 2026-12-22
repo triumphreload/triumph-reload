@@ -89,16 +89,13 @@ public final class SpringContextRebuildHandler implements TransactionalContextRe
     }
 
     private static RebuildOutcome map(final RebuildResult result) {
-        final String cacheDetail = result.cachedDefinitionSnapshotMeasured()
-            ? "bean-definition snapshot cache hit=" + result.cachedDefinitionSnapshotHit()
-            : "bean-definition snapshot cache not measured";
         if (result.success()) {
             return RebuildOutcome.success(
                 result.duration(),
-                "Rebuilt Spring context with " + result.beanDefinitionCount() + " bean definition(s); " + cacheDetail + '.');
+                "Rebuilt Spring context with " + result.beanDefinitionCount() + " bean definition(s).");
         }
         return RebuildOutcome.failure(
             result.duration(),
-            "Spring context rebuild failed; " + cacheDetail + ": " + result.failureReason());
+            "Spring context rebuild failed: " + result.failureReason());
     }
 }
