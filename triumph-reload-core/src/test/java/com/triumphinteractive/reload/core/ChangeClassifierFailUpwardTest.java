@@ -76,6 +76,54 @@ class ChangeClassifierFailUpwardTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
+        "src/main/resources/templates/mail.yml",
+        "src/main/resources/static/routes.yml",
+        "src/main/resources/templates/mail.yaml",
+        "src/main/resources/static/site.properties",
+        "src/main/resources/public/beans.xml",
+        "src/main/resources/assets/settings.json",
+        "src/main/resources/static/catalog.toml",
+        "grails-app/views/book/Helper.groovy",
+        "src/main/resources/templates/Generated.java",
+        "src/main/resources/templates/Generated.kt",
+        "src/main/resources/static/build.kts",
+        "templates/mail.yml",
+        "static/routes.yml"
+    })
+    @DisplayName("configuration and source in a presentation directory still rebuild the context")
+    void configurationInPresentationDirectoriesEscalates(final String path) {
+        assertEquals(ReloadTier.CONTEXT_REBUILD, classifyPath(path));
+        assertEquals(ReloadTier.CONTEXT_REBUILD, classifyAbsolute(path));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "src/main/resources/templates/layout.html",
+        "src/main/resources/templates/mail/welcome.txt",
+        "src/main/resources/templates/mail/welcome.thymeleaf",
+        "src/main/resources/templates/home.ftl",
+        "src/main/resources/templates/home.mustache",
+        "src/main/resources/static/site.css",
+        "src/main/resources/static/app.js",
+        "src/main/resources/static/logo.svg",
+        "src/main/resources/static/photo.webp",
+        "src/main/resources/public/font.otf",
+        "src/main/resources/assets/robots.txt",
+        "grails-app/views/book/index.gsp",
+        "grails-app/views/book/show.gson",
+        "src/main/resources/static/messages.properties",
+        "src/main/resources/templates/i18n/mail.properties",
+        "src/main/resources/static/messages/app.properties",
+        "grails-app/i18n/messages_fr.properties"
+    })
+    @DisplayName("presentation files and message bundles in a presentation directory stay resources")
+    void presentationFilesInPresentationDirectoriesStayResources(final String path) {
+        assertEquals(ReloadTier.RESOURCE, classifyPath(path));
+        assertEquals(ReloadTier.RESOURCE, classifyAbsolute(path));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
         "static",
         "public",
         "templates",

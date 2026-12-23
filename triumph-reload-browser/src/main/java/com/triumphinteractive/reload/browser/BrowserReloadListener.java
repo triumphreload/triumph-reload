@@ -3,7 +3,6 @@ package com.triumphinteractive.reload.browser;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -14,6 +13,7 @@ import com.triumphinteractive.reload.core.ChangeSet;
 import com.triumphinteractive.reload.core.FileChange;
 import com.triumphinteractive.reload.core.ReloadListener;
 import com.triumphinteractive.reload.core.ReloadTier;
+import com.triumphinteractive.reload.core.SourceRootsProperty;
 
 /**
  * Publishes browser events only from terminal reload callbacks.
@@ -24,8 +24,8 @@ import com.triumphinteractive.reload.core.ReloadTier;
  * refresh before the new code or resources are served.</p>
  */
 public final class BrowserReloadListener implements ReloadListener {
-    /** Source roots of the running application, set by the Gradle plugin and read by the attachers too. */
-    static final String SOURCE_ROOTS = "triumph.reload.source-roots";
+    /** Plain source roots of the running application, for launches that don't use the Gradle plugin. */
+    static final String SOURCE_ROOTS = SourceRootsProperty.NAME;
     // The lookbehind leaves the separator unconsumed, so directly nested roots are all found.
     private static final Pattern GRAILS_ASSET_ROOT = Pattern.compile("(?<=^|/)grails-app/assets/[^/]+/");
     private static final Pattern WEBAPP_ROOT = Pattern.compile("(?<=^|/)src/main/webapp/");
@@ -150,9 +150,9 @@ public final class BrowserReloadListener implements ReloadListener {
         return Optional.of(names);
     }
 
-    private static List<Path> sourceRoots() {
-        return Arrays.stream(System.getProperty(SOURCE_ROOTS, "").split(";"))
-            .filter(root -> !root.isBlank())
+    /** The roots that the attachers watch. {@link SourceRootsProperty} never returns a blank one. */
+    static List<Path> sourceRoots() {
+        return SourceRootsProperty.configured().orElse(List.of()).stream()
             .map(root -> Path.of(root).toAbsolutePath().normalize())
             .toList();
     }

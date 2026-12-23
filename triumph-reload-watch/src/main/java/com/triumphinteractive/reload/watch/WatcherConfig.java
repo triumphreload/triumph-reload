@@ -17,14 +17,18 @@ import java.util.regex.Pattern;
  * @param includedExtensions lower-case source and resource extensions to report, without dots
  * @param excludedDirectoryNames directory names to skip recursively
  * @param maxBatchSize the maximum number of individual changes before a full rebuild signal
+ * @param maxWait the longest a pending batch waits for a quiet period before it is delivered anyway
  */
 public record WatcherConfig(
     Duration pollInterval,
     Duration quietPeriod,
     Set<String> includedExtensions,
     Set<String> excludedDirectoryNames,
-    int maxBatchSize
+    int maxBatchSize,
+    Duration maxWait
 ) {
+    /** The default {@link #maxWait()} is this many quiet periods. */
+    public static final int DEFAULT_MAX_WAIT_QUIET_PERIODS = 10;
     /** System property with extensions to watch in addition to the defaults, separated by commas. */
     public static final String ADDITIONAL_EXTENSIONS = "triumph.reload.additionalWatchedExtensions";
     private static final Pattern EXTENSION = Pattern.compile("[\\p{L}\\p{N}_+#~-]+");
@@ -50,9 +54,13 @@ public record WatcherConfig(
         if (maxBatchSize < 1) {
             throw new IllegalArgumentException("maxBatchSize must be at least 1");
         }
+        if (maxWait == null || maxWait.compareTo(quietPeriod) < 0) {
+            throw new IllegalArgumentException("maxWait must not be shorter than quietPeriod");
+        }
 
         pollInterval = Duration.ofNanos(pollInterval.toNanos());
         quietPeriod = Duration.ofNanos(quietPeriod.toNanos());
+        maxWait = Duration.ofNanos(maxWait.toNanos());
         includedExtensions = Set.copyOf(includedExtensions.stream()
             .map(extension -> Objects.requireNonNull(extension, "includedExtensions must not contain null"))
             .map(extension -> extension.toLowerCase(Locale.ROOT))
@@ -61,6 +69,36 @@ public record WatcherConfig(
             .map(directory -> Objects.requireNonNull(directory, "excludedDirectoryNames must not contain null"))
             .map(directory -> directory.toLowerCase(Locale.ROOT))
             .toList());
+    }
+
+    /**
+     * Creates settings whose {@link #maxWait()} is {@value #DEFAULT_MAX_WAIT_QUIET_PERIODS} quiet periods.
+     *
+     * <p>A file that is rewritten more often than the quiet period, for example by a generator or a
+     * tool that saves continuously, would otherwise hold back its batch, and every other change in it,
+     * for as long as the rewriting goes on.</p>
+     */
+    public WatcherConfig(
+        final Duration pollInterval,
+        final Duration quietPeriod,
+        final Set<String> includedExtensions,
+        final Set<String> excludedDirectoryNames,
+        final int maxBatchSize
+    ) {
+        this(pollInterval, quietPeriod, includedExtensions, excludedDirectoryNames, maxBatchSize,
+            defaultMaxWait(quietPeriod));
+    }
+
+    /** Null and non-positive quiet periods are rejected by the canonical constructor, with their own message. */
+    private static Duration defaultMaxWait(final Duration quietPeriod) {
+        if (quietPeriod == null || quietPeriod.isZero() || quietPeriod.isNegative()) {
+            return quietPeriod;
+        }
+        try {
+            return quietPeriod.multipliedBy(DEFAULT_MAX_WAIT_QUIET_PERIODS);
+        } catch (final ArithmeticException overflow) {
+            return quietPeriod;
+        }
     }
 
     /**
@@ -102,7 +140,7 @@ public record WatcherConfig(
         }
         final Set<String> all = new LinkedHashSet<>(includedExtensions);
         all.addAll(added);
-        return new WatcherConfig(pollInterval, quietPeriod, all, excludedDirectoryNames, maxBatchSize);
+        return new WatcherConfig(pollInterval, quietPeriod, all, excludedDirectoryNames, maxBatchSize, maxWait);
     }
 
     /**

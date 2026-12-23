@@ -29,8 +29,8 @@ import java.util.regex.Pattern;
 
 /**
  * Verifies that every Groovy/Grails AST transform, annotation processor, extension module, and
- * Grails factory on the target classloader originates from a certified Grails 8.x/9.x or Groovy
- * 5.x/6.x distribution JAR listed in {@code certified-distributions.txt}. Any unknown,
+ * Grails factory on the target classloader originates from a certified Grails 9.x or Groovy
+ * 6.x distribution JAR listed in {@code certified-distributions.txt}. Any unknown,
  * loose-directory, or shadowed provider fails closed.
  */
 final class GormTransformCertificate {
@@ -378,7 +378,7 @@ final class GormTransformCertificate {
     /**
      * Discovers all provider-bearing distribution JARs on {@code loader} and returns their
      * canonical paths mapped to SHA-1 digests, matching the exact discovery rules of
-     * {@link #capture(ClassLoader)} so new Grails 8.x/9.x or Groovy 5.x/6.x releases can be
+     * {@link #capture(ClassLoader)} so new Grails 9.x or Groovy 6.x releases can be
      * audited and appended to {@code certified-distributions.txt} after proof verification.
      */
     static Map<Path, String> discoverProviderJarHashes(final ClassLoader loader)

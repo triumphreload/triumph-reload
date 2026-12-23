@@ -40,10 +40,7 @@ public final class TriumphReloadGrailsApplicationRunListener implements SpringAp
     @Override
     public void starting(final ConfigurableBootstrapContext bootstrapContext) {
         if (isGrailsApplication(application)) {
-            final boolean active = GrailsReloadAttacher.autoAttachEnabled()
-                || GrailsLoopbackPortHandoff.sampleRewriteEnabled()
-                || ("launcher".equalsIgnoreCase(System.getProperty("triumph.reload.attach", "launcher"))
-                    && System.getProperty("triumph.reload.source-roots") != null);
+            final boolean active = ownsReload();
             GrailsNativeReloadOwnership.configure(active);
             if (active) {
                 // A launcher may own main(). Prefer the Grails application source over the launcher.
@@ -54,6 +51,20 @@ public final class TriumphReloadGrailsApplicationRunListener implements SpringAp
                 GrailsRequestExecution.install(source);
             }
         }
+    }
+
+    /**
+     * Returns whether Triumph reloads this JVM, and so takes the reloading of Grails itself out of it.
+     *
+     * <p>A launcher start is recognized by its source roots. A property that names no root, such as
+     * {@code ;;;} or a blank value, is no reload launch: the engine could not start on it, and the
+     * application would be left without any reloading.</p>
+     */
+    static boolean ownsReload() {
+        return GrailsReloadAttacher.autoAttachEnabled()
+            || GrailsLoopbackPortHandoff.sampleRewriteEnabled()
+            || ("launcher".equalsIgnoreCase(System.getProperty("triumph.reload.attach", "launcher"))
+                && com.triumphinteractive.reload.core.SourceRootsProperty.isSet());
     }
 
     @Override

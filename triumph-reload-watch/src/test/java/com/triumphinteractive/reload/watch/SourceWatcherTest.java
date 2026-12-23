@@ -549,6 +549,92 @@ class SourceWatcherTest {
         assertEquals(1, batches.getFirst().files().stream().filter(file -> file.path().equals(normalize(source))).count());
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {0, 400})
+    void aFileRewrittenFasterThanTheQuietPeriodIsDeliveredAtTheLongestWait(final long configuredMaxWaitMillis)
+        throws Exception {
+        final long quietNanos = Duration.ofMillis(250).toNanos();
+        final long rewriteNanos = Duration.ofMillis(100).toNanos();
+        final WatcherConfig defaults = new WatcherConfig(
+            Duration.ofMillis(300), Duration.ofMillis(250), Set.of("java"), Set.of("build"), 100);
+        final WatcherConfig config = configuredMaxWaitMillis == 0 ? defaults : new WatcherConfig(
+            defaults.pollInterval(), defaults.quietPeriod(), defaults.includedExtensions(),
+            defaults.excludedDirectoryNames(), defaults.maxBatchSize(), Duration.ofMillis(configuredMaxWaitMillis));
+        final long maxWaitNanos = config.maxWait().toNanos();
+        assertEquals(configuredMaxWaitMillis == 0 ? 10 * quietNanos : Duration.ofMillis(400).toNanos(), maxWaitNanos);
+        final Path source = Files.writeString(temporaryDirectory.resolve("Busy.java"), "class Busy {}");
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        final List<Long> deliveredAt = new CopyOnWriteArrayList<>();
+        final List<Long> timeouts = new CopyOnWriteArrayList<>();
+        final AtomicLong now = new AtomicLong(1_000_000_000L);
+        final long firstEvent = now.get() + rewriteNanos;
+
+        try (SourceWatcher watcher = new SourceWatcher(
+            Set.of(temporaryDirectory),
+            config,
+            batch -> {
+                deliveredAt.add(now.get());
+                batches.add(batch);
+            },
+            now::get,
+            (service, timeoutNanos) -> {
+                // The file changes again before any quiet period can end, for as long as the watcher runs.
+                timeouts.add(timeoutNanos);
+                now.addAndGet(rewriteNanos);
+                return scriptedKey(temporaryDirectory, StandardWatchEventKinds.ENTRY_MODIFY, Path.of("Busy.java"));
+            },
+            null
+        )) {
+            watcher.start();
+            await(() -> batches.size() >= 2);
+            watcher.requestStop();
+        }
+
+        assertEquals(maxWaitNanos, deliveredAt.get(0) - firstEvent,
+            "the batch must be delivered exactly when its first event reaches the longest wait");
+        assertEquals(maxWaitNanos + rewriteNanos, deliveredAt.get(1) - deliveredAt.get(0),
+            "the next event starts a new batch with a wait of its own");
+        final int deliveringPoll = (int) (maxWaitNanos / rewriteNanos);
+        assertEquals(rewriteNanos, timeouts.get(deliveringPoll),
+            "the poll before the delivery must not sleep past the longest wait");
+        for (final WatchBatch batch : batches) {
+            assertEquals(List.of(normalize(source)), batch.files().stream().map(WatchedFile::path).toList());
+        }
+    }
+
+    @Test
+    void aFileThatIsRewrittenContinuouslyOnDiskStillProducesABatch() throws Exception {
+        final List<WatchBatch> batches = new CopyOnWriteArrayList<>();
+        final Path source = Files.writeString(temporaryDirectory.resolve("Rewritten.java"), "class Rewritten {}");
+        final WatcherConfig config = new WatcherConfig(
+            Duration.ofMillis(25), Duration.ofMillis(200), Set.of("java"), Set.of("build"), 100, Duration.ofMillis(600));
+        final java.util.concurrent.atomic.AtomicBoolean writing = new java.util.concurrent.atomic.AtomicBoolean(true);
+        final Thread writer = Thread.ofPlatform().daemon(true).unstarted(() -> {
+            int revision = 0;
+            while (writing.get()) {
+                final int current = revision++;
+                unchecked(() -> Files.writeString(source, "class Rewritten { int revision = " + current + "; }"));
+                try {
+                    Thread.sleep(20);
+                } catch (final InterruptedException interrupted) {
+                    return;
+                }
+            }
+        });
+
+        try (SourceWatcher watcher = new SourceWatcher(Set.of(temporaryDirectory), config, batches::add)) {
+            watcher.start();
+            writer.start();
+            try {
+                await(() -> containsPath(batches, source));
+                assertTrue(writer.isAlive(), "the batch must arrive while the file is still being rewritten");
+            } finally {
+                writing.set(false);
+                writer.join(AWAIT_TIMEOUT.toMillis());
+            }
+        }
+    }
+
     @Test
     void resourceThenClassThirtyMillisecondsLaterStaysInOneBatch() throws Exception {
         final long classQuiet = Duration.ofMillis(250).toNanos();
@@ -1019,6 +1105,22 @@ class SourceWatcherTest {
         assertInvalidConfig(Duration.ofMillis(1), Duration.ofMillis(1), null, Set.of(), 1, "includedExtensions");
         assertInvalidConfig(Duration.ofMillis(1), Duration.ofMillis(1), Set.of(), Set.of(), 1, "includedExtensions");
         assertInvalidConfig(Duration.ofMillis(1), Duration.ofMillis(1), Set.of("java"), Set.of(), 0, "maxBatchSize");
+    }
+
+    @Test
+    void theLongestWaitDefaultsToTenQuietPeriodsAndIsNeverShorterThanOne() {
+        assertEquals(Duration.ofMillis(750), WatcherConfig.defaults().maxWait());
+        final WatcherConfig custom = new WatcherConfig(
+            Duration.ofMillis(1), Duration.ofMillis(10), Set.of("java"), Set.of(), 1, Duration.ofMillis(10));
+        assertEquals(Duration.ofMillis(10), custom.maxWait());
+        assertEquals(Duration.ofMillis(10), custom.withAdditionalExtensions(Set.of("json")).maxWait(),
+            "adding extensions must keep the configured wait");
+        for (final Duration invalid : new Duration[] {null, Duration.ofMillis(9), Duration.ZERO}) {
+            final IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> new WatcherConfig(
+                    Duration.ofMillis(1), Duration.ofMillis(10), Set.of("java"), Set.of(), 1, invalid));
+            assertTrue(exception.getMessage().contains("maxWait"), exception::getMessage);
+        }
     }
 
     @Test

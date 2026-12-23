@@ -11,45 +11,158 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
 
-/** Records that published classes were produced from an exact source snapshot. */
+/**
+ * Records that published classes were produced from an exact source snapshot.
+ *
+ * <p>The record is a marker file with a digest of the sources and one of the classes. A build writes it
+ * outside the class output, so that it is never packaged into an archive, and names it to the application
+ * JVM with {@link #FILE_PROPERTY}. Without that property the marker is looked for in the class output
+ * under {@link #FILE_NAME}, where callers that pass no marker file write it.</p>
+ *
+ * <p>The marker is only an optimization. An engine that finds none, or one that does not match, compiles
+ * its own startup baseline instead.</p>
+ */
 public final class CompilationProvenance {
+    /** Name of the marker when it is kept in the class output directory. */
     public static final String FILE_NAME = ".triumph-reload-provenance";
+
+    /** System property of the application JVM with the absolute path of the marker file. */
+    public static final String FILE_PROPERTY = "triumph.reload.provenance-file";
 
     private CompilationProvenance() {
     }
 
+    /**
+     * Returns the marker file an engine reads for a class output directory.
+     *
+     * @param outputDirectory class output directory
+     * @return the file named by {@link #FILE_PROPERTY}, or {@link #FILE_NAME} in the output directory
+     */
+    public static Path markerFile(final Path outputDirectory) {
+        final String configured = System.getProperty(FILE_PROPERTY);
+        if (configured != null && !configured.isBlank()) {
+            try {
+                return Path.of(configured);
+            } catch (final java.nio.file.InvalidPathException invalid) {
+                // An unusable path names no marker. The fallback below then simply does not match.
+            }
+        }
+        return outputDirectory.resolve(FILE_NAME);
+    }
+
+    /** Captures the sources for a marker in the class output directory. */
     public static void capture(
         final List<Path> sourceRoots,
         final Path outputDirectory,
         final Path snapshotFile
     ) throws IOException {
-        Files.deleteIfExists(outputDirectory.resolve(FILE_NAME));
+        capture(sourceRoots, outputDirectory, snapshotFile, outputDirectory.resolve(FILE_NAME));
+    }
+
+    /**
+     * Remembers the sources before they are compiled, and removes the marker of the previous compilation.
+     *
+     * @param sourceRoots roots of the sources that are about to be compiled
+     * @param outputDirectory class output directory. A marker that an earlier version left in it is removed
+     * @param snapshotFile where to keep the source digest until {@code publish}
+     * @param markerFile marker to remove
+     */
+    public static void capture(
+        final List<Path> sourceRoots,
+        final Path outputDirectory,
+        final Path snapshotFile,
+        final Path markerFile
+    ) throws IOException {
+        discard(outputDirectory, markerFile);
         writeAtomically(snapshotFile, sourceDigest(sourceRoots) + System.lineSeparator());
     }
 
+    /**
+     * Publishes a marker in the class output directory.
+     *
+     * @throws IOException when the sources changed since the capture, or there was no capture
+     */
     public static void publish(
         final List<Path> sourceRoots,
         final Path outputDirectory,
         final Path snapshotFile
     ) throws IOException {
-        try {
-            final String captured = Files.readString(snapshotFile, StandardCharsets.UTF_8).strip();
-            final String current = sourceDigest(sourceRoots);
-            if (!captured.equals(current)) {
-                Files.deleteIfExists(outputDirectory.resolve(FILE_NAME));
-                throw new IOException("Compilation sources changed while classes were being produced.");
-            }
-            Files.createDirectories(outputDirectory);
-            writeAtomically(outputDirectory.resolve(FILE_NAME), current + System.lineSeparator()
-                + classDigest(outputDirectory) + System.lineSeparator());
-        } finally {
-            Files.deleteIfExists(snapshotFile);
+        if (!publish(sourceRoots, outputDirectory, snapshotFile, outputDirectory.resolve(FILE_NAME))) {
+            throw new IOException("Compilation sources changed while classes were being produced.");
         }
     }
 
-    public static boolean matches(final List<Path> sourceRoots, final Path outputDirectory) {
+    /**
+     * Writes the marker if the sources are still the ones that were captured before the compilation.
+     *
+     * <p>They are not when something rewrote a source in between, for example a formatter that runs
+     * before the compiler, or a save in the middle of the build. The classes may then come from either
+     * state, so no marker is written and the one of an earlier compilation is removed.</p>
+     *
+     * @param sourceRoots roots of the compiled sources
+     * @param outputDirectory class output directory
+     * @param snapshotFile digest written by {@code capture}; it is always removed
+     * @param markerFile marker to write
+     * @return whether the marker was written
+     * @throws IOException when there was no capture, or a file can't be read or written. No marker is left
+     */
+    public static boolean publish(
+        final List<Path> sourceRoots,
+        final Path outputDirectory,
+        final Path snapshotFile,
+        final Path markerFile
+    ) throws IOException {
+        boolean published = false;
         try {
-            final List<String> lines = Files.readAllLines(outputDirectory.resolve(FILE_NAME), StandardCharsets.UTF_8);
+            final String captured = Files.readString(snapshotFile, StandardCharsets.UTF_8).strip();
+            final String current = sourceDigest(sourceRoots);
+            if (captured.equals(current)) {
+                writeAtomically(markerFile, current + System.lineSeparator()
+                    + classDigest(outputDirectory) + System.lineSeparator());
+                published = true;
+            }
+            return published;
+        } finally {
+            try {
+                if (!published) {
+                    discard(outputDirectory, markerFile);
+                }
+            } finally {
+                Files.deleteIfExists(snapshotFile);
+            }
+        }
+    }
+
+    /**
+     * Removes the marker, and one that an earlier version left in the class output directory.
+     *
+     * @param outputDirectory class output directory
+     * @param markerFile marker to remove
+     */
+    public static void discard(final Path outputDirectory, final Path markerFile) throws IOException {
+        try {
+            Files.deleteIfExists(markerFile);
+        } finally {
+            Files.deleteIfExists(outputDirectory.resolve(FILE_NAME));
+        }
+    }
+
+    /** Checks the marker that {@link #markerFile(Path)} selects. */
+    public static boolean matches(final List<Path> sourceRoots, final Path outputDirectory) {
+        return matches(sourceRoots, outputDirectory, markerFile(outputDirectory));
+    }
+
+    /**
+     * Returns whether the marker certifies the present sources and classes.
+     *
+     * @param sourceRoots roots of the sources
+     * @param outputDirectory class output directory
+     * @param markerFile marker to check
+     * @return false when the marker is missing, unreadable, or about other sources or classes
+     */
+    public static boolean matches(final List<Path> sourceRoots, final Path outputDirectory, final Path markerFile) {
+        try {
+            final List<String> lines = Files.readAllLines(markerFile, StandardCharsets.UTF_8);
             return lines.size() == 2
                 && lines.get(0).equals(sourceDigest(sourceRoots))
                 && lines.get(1).equals(classDigest(outputDirectory));

@@ -357,6 +357,54 @@ class BrowserFeedbackTest {
         assertEquals(BrowserJson.stylesheets(List.of("/css/site.css")), bus.last().data());
     }
 
+    /**
+     * The overlay shows the detail of a failed reload as the engine wrote it, and the engine repeats there why
+     * the agent distrusts the startup. So that reason must already be free of agent options when it is made.
+     */
+    @Test
+    void errorEventForAnUntrustedStartupHoldsNoAgentOptions(@TempDir final Path temp) throws Exception {
+        final java.util.jar.Manifest manifest = new java.util.jar.Manifest();
+        manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
+        manifest.getMainAttributes().putValue("Premain-Class", "example.Tracer");
+        final Path tracer = Files.createDirectories(temp.resolve("private-directory")).resolve("tracer.jar");
+        try (var jar = new java.util.jar.JarOutputStream(Files.newOutputStream(tracer), manifest)) {
+            jar.finish();
+        }
+        final String reason = com.triumphinteractive.reload.agent.TriumphAgent.startupArgumentsBlocker(List.of(
+            "-javaagent:" + tracer + "=token=super-secret", "-javaagent:triumph-reload-agent.jar")).orElseThrow();
+        final String detail = "Context rebuild failed. In-place reloading is off for this JVM, so Target could not"
+            + " be reloaded in place: " + reason + ".";
+
+        final BrowserEventBus bus = new BrowserEventBus();
+        final BrowserReloadListener listener = new BrowserReloadListener(bus);
+        for (final Runnable failure : List.<Runnable>of(
+            () -> listener.onReloadFailed(ReloadTier.CONTEXT_REBUILD, new IllegalStateException(detail)),
+            () -> listener.onReloadCompleted(ReloadTier.CONTEXT_REBUILD, false, detail, Duration.ZERO))) {
+            failure.run();
+            assertEquals("error", bus.last().type());
+            final String event = bus.last().data();
+            assertTrue(event.contains("another Java agent starts before the Triumph agent"
+                + " (-javaagent:tracer.jar=\\u003chidden>)"), event);
+            assertFalse(event.contains("super-secret"), event);
+            assertFalse(event.contains("token"), event);
+            assertFalse(event.contains("private-directory"), event);
+        }
+    }
+
+    @Test
+    void blankPlainSourceRootsAreSkippedLikeTheAttachersSkipThem(@TempDir final Path temp) {
+        final Path java = temp.resolve("src/main/java").toAbsolutePath().normalize();
+        final Path web = temp.resolve("web").toAbsolutePath().normalize();
+
+        System.setProperty(BrowserReloadListener.SOURCE_ROOTS, ";" + java + ";; ;" + web + ";");
+        assertEquals(List.of(java, web), BrowserReloadListener.sourceRoots());
+        // The working directory is no root, so a stylesheet below it is not taken for a served one.
+        assertFalse(BrowserReloadListener.sourceRoots().contains(Path.of("").toAbsolutePath().normalize()));
+
+        System.setProperty(BrowserReloadListener.SOURCE_ROOTS, ";; ;");
+        assertEquals(List.of(), BrowserReloadListener.sourceRoots());
+    }
+
     @Test
     void relativeStylesheetLinksResolveAgainstTheDocumentBase(@TempDir final Path temp) throws Exception {
         final String files = BrowserJson.quote(BrowserJson.stylesheets(List.of("/css/site.css")));

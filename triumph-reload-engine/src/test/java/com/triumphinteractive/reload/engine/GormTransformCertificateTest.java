@@ -10,6 +10,7 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -23,23 +24,26 @@ final class GormTransformCertificateTest {
     @Test
     void bundledManifestLoadsAllCertifiedDistributionsAndGrailsCoreHash() {
         final var manifest = GormTransformCertificate.bundledManifest();
-        assertEquals(166, manifest.distributions().size());
-        assertEquals(3, manifest.grailsCoreHashes().size());
-        // Grails 8.0.0 + Groovy 5.1.3
-        assertTrue(manifest.grailsCoreHashes().contains("b8a5a51b6799e0a6a85988392502a9986e25efdd"));
-        assertTrue(manifest.distributions().contains("b8a5a51b6799e0a6a85988392502a9986e25efdd"));
-        assertTrue(manifest.distributions().contains("f47a3f8947155984c8f4000d619ac9b81e03ed49"));
-        // Grails 8.1.0 + Groovy 5.1.4
-        assertTrue(manifest.grailsCoreHashes().contains("e05e0921885fa22071fcd878128cca5cb1217abd"));
-        assertTrue(manifest.distributions().contains("e05e0921885fa22071fcd878128cca5cb1217abd"));
-        assertTrue(manifest.distributions().contains("50cdd2f53814602fe7ce4ddf2584ce290a3467d0"));
+        assertEquals(55, manifest.distributions().size());
         // Grails 9.0.0-M1 + Groovy 6.0.1
-        assertTrue(manifest.grailsCoreHashes().contains("8a0c2be583d1d1e3968722c42699183bbb7c29bd"));
+        assertEquals(Set.of("8a0c2be583d1d1e3968722c42699183bbb7c29bd"), manifest.grailsCoreHashes());
         assertTrue(manifest.distributions().contains("8a0c2be583d1d1e3968722c42699183bbb7c29bd"));
         assertTrue(manifest.distributions().contains("721a7cf16850680819e1c4fd6dc297687b390e8c"));
         // Groovy 6.0.2, which applications can select ahead of grails-bom
         assertTrue(manifest.distributions().contains("b7b181919aae133f4ec0f9654025a046e65a89a5"));
         assertTrue(manifest.distributions().contains("55a46136f48203286a3bc0b1bebacda156115feb"));
+    }
+
+    /** The 1.0.x line certifies Grails 8 and Groovy 5. This line supports neither, so it must not vouch for them. */
+    @Test
+    void bundledManifestCertifiesNoGrails8OrGroovy5Distribution() {
+        final var manifest = GormTransformCertificate.bundledManifest();
+        // grails-core 8.0.0 and 8.1.0
+        assertFalse(manifest.distributions().contains("b8a5a51b6799e0a6a85988392502a9986e25efdd"));
+        assertFalse(manifest.distributions().contains("e05e0921885fa22071fcd878128cca5cb1217abd"));
+        // Groovy 5.1.3 and 5.1.4
+        assertFalse(manifest.distributions().contains("f47a3f8947155984c8f4000d619ac9b81e03ed49"));
+        assertFalse(manifest.distributions().contains("50cdd2f53814602fe7ce4ddf2584ce290a3467d0"));
     }
 
     /** Fails for a Groovy version, such as a -PgroovyVersion override, whose JAR was not certified yet. */

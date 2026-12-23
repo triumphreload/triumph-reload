@@ -1073,6 +1073,224 @@ final class GrailsRequestExecutionTest {
         assertFalse(benignEdit.vetoed());
     }
 
+    private static final String CALL_SITE_ARRAY = "org.codehaus.groovy.runtime.callsite.CallSiteArray";
+
+    /**
+     * Groovy 6 compiles to invokedynamic and ships the classic call site classes in the optional
+     * {@code groovy-callsite} module. The checks run here in a copy of {@link GrailsRequestExecution} whose loader
+     * has no class of that module, as in an application without it. A check that linked to {@code CallSiteArray}
+     * would end in a {@link NoClassDefFoundError} there.
+     */
+    @Test
+    void callSiteReferenceChecksFailClosedWithoutTheGroovyCallSiteModule() throws Exception {
+        final var application = new LoaderWithoutCallSites(false);
+        assertNotSame(GrailsRequestExecution.class, application.execution());
+        assertSame(application, application.execution().getClassLoader());
+
+        // A cleared reference has no target to judge. It stays accepted, and the module isn't looked up.
+        final Class<?> cleared = application.owner("sample.ClearedService");
+        final var clearedReference = new java.lang.ref.SoftReference<Object>(null);
+        application.record(clearedReference, cleared);
+        application.check(clearedReference, cleared);
+        assertFalse(application.vetoed(cleared));
+
+        // An object of any other class is rejected by its name alone.
+        final Class<?> spoofed = application.owner("sample.SpoofedService");
+        application.record(new java.lang.ref.SoftReference<Object>("CallSiteArray"), spoofed);
+        assertTrue(application.vetoed(spoofed));
+
+        // A reference that the generated helper didn't store is rejected before its target is looked at.
+        final Class<?> unrecorded = application.owner("sample.UnrecordedService");
+        application.check(new java.lang.ref.SoftReference<Object>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(unrecorded, new String[0])), unrecorded);
+        assertTrue(application.vetoed(unrecorded));
+        assertEquals(List.of(), application.refused);
+
+        // A CallSiteArray of another loader can't be the one of this application, which has none.
+        final Class<?> foreign = application.owner("sample.ForeignService");
+        application.record(new java.lang.ref.SoftReference<Object>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(foreign, new String[0])), foreign);
+        assertTrue(application.vetoed(foreign));
+        assertEquals(List.of(CALL_SITE_ARRAY), application.refused);
+
+        // The same holds when the lookup ends in a linkage error, as with a module that is only partly there.
+        final var broken = new LoaderWithoutCallSites(true);
+        final Class<?> partial = broken.owner("sample.PartialService");
+        broken.record(new java.lang.ref.SoftReference<Object>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(partial, new String[0])), partial);
+        assertTrue(broken.vetoed(partial));
+        assertEquals(List.of(CALL_SITE_ARRAY), broken.refused);
+    }
+
+    @Test
+    void onlyTheCallSiteArrayOfTheOwnersLoaderIsAccepted() throws Exception {
+        final Class<?> genuineType = org.codehaus.groovy.runtime.callsite.CallSiteArray.class;
+        final Class<?> foreignType = foreignCallSiteArray();
+        assertEquals(genuineType.getName(), foreignType.getName());
+        assertNotSame(genuineType, foreignType);
+        final var genuineLoader = new LoaderWithCallSites(genuineType);
+        final var foreignLoader = new LoaderWithCallSites(foreignType);
+
+        // Control: the reference that the generated helper stored stays accepted.
+        final Class<?> accepted = genuineLoader.owner("sample.AcceptedService");
+        final var reference = new java.lang.ref.SoftReference<Object>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(accepted, new String[0]));
+        GrailsRequestExecution.recordCallSiteReference(reference, accepted);
+        GrailsRequestExecution.checkCallSiteReference(reference, accepted);
+        assertFalse(callSiteVetoed(accepted));
+        // Another reference wasn't stored by the helper, even though its array is as genuine.
+        GrailsRequestExecution.checkCallSiteReference(new java.lang.ref.SoftReference<Object>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(accepted, new String[0])), accepted);
+        assertTrue(callSiteVetoed(accepted));
+
+        // A class of the same name that another loader defined.
+        final Class<?> spoofed = genuineLoader.owner("sample.SpoofedService");
+        GrailsRequestExecution.recordCallSiteReference(
+            new java.lang.ref.SoftReference<Object>(foreignType.getConstructor().newInstance()), spoofed);
+        assertTrue(callSiteVetoed(spoofed));
+
+        // The loader of the owner decides, not the loader of this class: an owner with its own CallSiteArray
+        // keeps that one and rejects the one that this test can see.
+        final Class<?> ownCopy = foreignLoader.owner("sample.OwnCopyService");
+        final var ownReference = new java.lang.ref.SoftReference<Object>(foreignType.getConstructor().newInstance());
+        GrailsRequestExecution.recordCallSiteReference(ownReference, ownCopy);
+        GrailsRequestExecution.checkCallSiteReference(ownReference, ownCopy);
+        assertFalse(callSiteVetoed(ownCopy));
+        final Class<?> otherCopy = foreignLoader.owner("sample.OtherCopyService");
+        GrailsRequestExecution.recordCallSiteReference(new java.lang.ref.SoftReference<Object>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(otherCopy, new String[0])), otherCopy);
+        assertTrue(callSiteVetoed(otherCopy));
+
+        // A subclass of SoftReference could answer get() as it likes, so it is rejected whatever it holds.
+        final Class<?> subclassed = genuineLoader.owner("sample.SubclassedService");
+        GrailsRequestExecution.recordCallSiteReference(new java.lang.ref.SoftReference<Object>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(subclassed, new String[0])) { }, subclassed);
+        assertTrue(callSiteVetoed(subclassed));
+    }
+
+    private static boolean callSiteVetoed(final Class<?> owner) {
+        return new GrailsRequestExecution.Edit(owner, "evidence()Ljava/lang/String;").vetoed();
+    }
+
+    private static byte[] emptyClass(final String name) {
+        final ClassWriter writer = new ClassWriter(0);
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, name.replace('.', '/'), null, "java/lang/Object", null);
+        final MethodVisitor constructor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        constructor.visitCode();
+        constructor.visitVarInsn(Opcodes.ALOAD, 0);
+        constructor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        constructor.visitInsn(Opcodes.RETURN);
+        constructor.visitMaxs(1, 1);
+        constructor.visitEnd();
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    /** A class with the name of Groovy's {@code CallSiteArray} that a loader without Groovy defines. */
+    private static Class<?> foreignCallSiteArray() {
+        final byte[] bytes = emptyClass(CALL_SITE_ARRAY);
+        final var loader = new ClassLoader(null) {
+            Class<?> define() {
+                return defineClass(CALL_SITE_ARRAY, bytes, 0, bytes.length);
+            }
+        };
+        return loader.define();
+    }
+
+    /** The loader of an owner class that resolves {@code CallSiteArray} to the given class. */
+    private static final class LoaderWithCallSites extends ClassLoader {
+        private final Class<?> callSiteArray;
+
+        LoaderWithCallSites(final Class<?> callSiteArray) {
+            super(GrailsRequestExecutionTest.class.getClassLoader());
+            this.callSiteArray = callSiteArray;
+        }
+
+        @Override
+        protected Class<?> loadClass(final String name, final boolean resolve) throws ClassNotFoundException {
+            return name.equals(CALL_SITE_ARRAY) ? callSiteArray : super.loadClass(name, resolve);
+        }
+
+        Class<?> owner(final String name) {
+            final byte[] bytes = emptyClass(name);
+            return defineClass(name, bytes, 0, bytes.length);
+        }
+    }
+
+    /**
+     * An application class loader without the {@code groovy-callsite} module. It defines its own copy of
+     * {@link GrailsRequestExecution}, so that this copy links against what such an application can load.
+     */
+    private static final class LoaderWithoutCallSites extends ClassLoader {
+        private static final String MODULE = "org.codehaus.groovy.runtime.callsite.";
+        private static final String EXECUTION = GrailsRequestExecution.class.getName();
+
+        private final boolean linkageError;
+        private final List<String> refused = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        LoaderWithoutCallSites(final boolean linkageError) {
+            super(GrailsRequestExecutionTest.class.getClassLoader());
+            this.linkageError = linkageError;
+        }
+
+        @Override
+        protected Class<?> loadClass(final String name, final boolean resolve) throws ClassNotFoundException {
+            if (name.startsWith(MODULE)) {
+                refused.add(name);
+                if (linkageError) {
+                    throw new NoClassDefFoundError(name.replace('.', '/'));
+                }
+                throw new ClassNotFoundException(name);
+            }
+            if (name.equals(EXECUTION) || name.startsWith(EXECUTION + "$")) {
+                synchronized (getClassLoadingLock(name)) {
+                    final Class<?> loaded = findLoadedClass(name);
+                    return loaded != null ? loaded : defineCopy(name);
+                }
+            }
+            return super.loadClass(name, resolve);
+        }
+
+        private Class<?> defineCopy(final String name) throws ClassNotFoundException {
+            try (var stream = getParent().getResourceAsStream(name.replace('.', '/') + ".class")) {
+                if (stream == null) {
+                    throw new ClassNotFoundException(name);
+                }
+                final byte[] bytes = stream.readAllBytes();
+                return defineClass(name, bytes, 0, bytes.length);
+            } catch (final java.io.IOException unreadable) {
+                throw new ClassNotFoundException(name, unreadable);
+            }
+        }
+
+        Class<?> execution() throws ClassNotFoundException {
+            return loadClass(EXECUTION);
+        }
+
+        Class<?> owner(final String name) {
+            final byte[] bytes = emptyClass(name);
+            return defineClass(name, bytes, 0, bytes.length);
+        }
+
+        void record(final java.lang.ref.SoftReference<?> reference, final Class<?> owner) throws Exception {
+            execution().getMethod("recordCallSiteReference", java.lang.ref.SoftReference.class, Class.class)
+                .invoke(null, reference, owner);
+        }
+
+        void check(final Object reference, final Class<?> owner) throws Exception {
+            execution().getMethod("checkCallSiteReference", Object.class, Class.class).invoke(null, reference, owner);
+        }
+
+        boolean vetoed(final Class<?> owner) throws Exception {
+            final Class<?> edit = loadClass(EXECUTION + "$Edit");
+            final var constructor = edit.getDeclaredConstructor(Class.class, String.class);
+            constructor.setAccessible(true);
+            final var vetoed = edit.getDeclaredMethod("vetoed");
+            vetoed.setAccessible(true);
+            return (boolean) vetoed.invoke(constructor.newInstance(owner, "evidence()Ljava/lang/String;"));
+        }
+    }
+
     /**
      * Proves that replacing {@code $callSiteArray} at runtime permanently vetoes the class before
      * {@code SoftReference.get()} runs, so {@link GrailsPostRedefinitionHandler} refuses the in-place

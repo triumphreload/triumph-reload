@@ -57,13 +57,15 @@ tasks.named('check') {
 
 tasks.register('jbrTest', Test) {
     group = 'verification'
-    description = 'Runs the opt-in enhanced JBR metadata non-mutation regression.'
+    description = 'Runs the opt-in enhanced JBR metadata non-mutation regression. -Ptriumph.jbrTestVersion selects JBR 21 (default) or 25.'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     include '**/JvmCaptureReloadTest.class'
+    // The runtime is resolved when the task runs, so without this a run on the other JBR line would be up to date.
+    inputs.property('triumph.jbrTestVersion', rootProject.jbrTestVersion)
     doFirst {
         systemProperty 'triumph.testJbrJava', javaToolchains.launcherFor {
-            languageVersion = JavaLanguageVersion.of(21)
+            languageVersion = JavaLanguageVersion.of(rootProject.jbrTestVersion)
             vendor = JvmVendorSpec.JETBRAINS
         }.get().executablePath.asFile.absolutePath
     }

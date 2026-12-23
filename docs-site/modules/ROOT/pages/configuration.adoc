@@ -12,7 +12,7 @@ You usually need no configuration. The Gradle plugin supplies the JBR launcher, 
 |Gradle project property. Use `./gradlew bootRun -Ptriumph.reload.jbr-version=25` to select enhanced JBR 25 instead.
 
 |`triumph.reload.allow-third-party-agents` |`false`
-|Gradle project property (or `triumphReload.allowThirdPartyAgents = true`). Permits non-competing third-party `-javaagent` flags on `bootRun` alongside the plugin-owned Triumph agent (`1.0.0-RC2`+). IntelliJ IDEA debugger agents (`debugger-agent.jar`, `idea_rt.jar`) are allowed automatically; competing reload agents (`jrebel`, `springloaded`, `hotswap-agent`, `gragent`, duplicate `triumph-reload-agent`) and `-XX:HotswapAgent*` are always rejected.
+|Gradle project property (or `triumphReload.allowThirdPartyAgents = true`). Permits non-competing third-party `-javaagent` flags on `bootRun` alongside the plugin-owned Triumph agent (`1.0.0-RC2`+). IntelliJ IDEA debugger agents (`debugger-agent.jar`, `idea_rt.jar`) are allowed automatically; competing reload agents (`jrebel`, `springloaded`, `hotswap-agent`, `gragent`, duplicate `triumph-reload-agent`) and `-XX:HotswapAgent*` are always rejected. Every permitted agent starts after the Triumph agent. See <<agent-order>>.
 
 |`triumph.reload.groovyWorker` |`auto`
 |Application JVM system property (`auto`, `enabled`, `verify`, `off`; legacy alias `triumph.reload.experimentalGroovyWorker`). In `auto` mode, Triumph starts a persistent C2 Groovy compiler worker (`-Xmx768m`) whenever the Groovy compiler is present, the classpath audit passes, and AST transforms pass `GormTransformCertificate` verification. Pure Java projects and uncertified transforms fail closed to in-process compilation. Use `off` if a custom transform reads application JVM process state.
@@ -42,7 +42,7 @@ You usually need no configuration. The Gradle plugin supplies the JBR launcher, 
 |Application JVM system property. Changes the reserved loopback-only path prefix for browser live-reload assets and SSE events.
 
 |`triumph.reload.fastResources` |`true`
-|Application JVM system property. Lets a lone Grails view or message bundle settle after 15 ms instead of the full 75 ms quiet window. Set to `false` to retain the full wait.
+|Application JVM system property. Lets a lone Grails view or message bundle settle after 15 ms instead of the full 75 ms quiet window. Set to `false` to retain the full wait. See <<change-batching>>.
 
 |`triumph.reload.additionalWatchedExtensions` |None
 |Not in `2.0.0-M2`; available starting with the next release. Application JVM system property, normally set through `triumphReload.additionalWatchedExtensions` in the build. File extensions to watch besides the default ones, separated by commas. See <<watched-extensions>>. An invalid value stops the attach with an error.
@@ -66,6 +66,38 @@ tasks.named('bootRun') {
 
 Passing `-D` to Gradle alone doesn't forward a property to the application JVM. `./gradlew triumphReloadInfo` prints the resolved development setup without launching the app.
 
+[#agent-order]
+== Java Agent Order
+
+The JVM starts Java agents in the order of its command line. The Triumph agent records the bytes of every class as it is loaded, and it can only vouch for them when it started first. If another agent starts earlier, that agent may already have loaded or changed classes. Triumph then has no evidence for any class: the application runs, but every edit of a class rebuilds the application context (`4.02 to 5.97 s` for the rebuilds in the xref:comparison.adoc[published scale measurements]) instead of reloading in place.
+
+NOTE: The ordering described here is available starting with the next release. In `2.0.0-M2`, an agent in the `jvmArgs` of `bootRun`, including the debugger agent that IntelliJ IDEA adds, starts before the Triumph agent.
+
+* The plugin puts its agent before every other `-javaagent` of `bootRun`: those that the build adds to `jvmArgs`, and those that an IDE adds when it starts the task. You don't add `-javaagent` for Triumph yourself.
+* This also holds for the `jvmArgs` that a `doFirst` action of the build script or of the IDE sets just before the task runs. If such an action puts an agent first, the plugin moves its own agent before it again. If the action replaces the `jvmArgs`, the plugin adds its agent again.
+* An agent of a JVM argument provider (`jvmArgumentProviders`) starts after every agent of the `jvmArgs`, so also after the Triumph agent. The plugin checks it like any other agent of the task.
+* `bootRun` fails before the application starts if another `-javaagent` still precedes the Triumph agent. This happens when the build names the Triumph agent jar itself. Remove that argument.
+* `bootRun` also fails if the agents of the task change after the plugin has ordered and checked them. Only a `doFirst` action that was registered before the plugin was applied can do that, for example one of an init script. Set those JVM arguments while the task is configured, or register the action after the plugin is applied. The plugin checks the agents once more directly before the JVM starts, so this also holds when such an action removes the JVM argument providers of the task (`jvmArgumentProviders.clear()`, `setAllJvmArgs(...)`).
+* An agent in a JVM argument file (`@file` in `jvmArgs` or in a JVM argument provider) is ordered and checked like an agent of the task. The plugin reads the file as the `java` launcher does, relative to the working directory of the task. `bootRun` fails if the file can't be read, if it names another argument file (the launcher doesn't read that one), or if it can be read in more than one way: a quote that isn't closed, or a `#` directly behind an argument. A file without an agent, for example one with `-Xmx512m`, changes nothing.
+* The plugin doesn't read the file of `-XX:VMOptionsFile=`. The Triumph agent still reports an agent in it that starts earlier: with its line on the error stream at startup, and in the result of every reload that had to rebuild the context for it.
+* The messages of the plugin and of the agent name an agent by its jar and a JVM option by its name. They never repeat the options of an agent, the value of a system property, or the arguments of the application, because those can hold credentials.
+* `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` are read by the JVM before its command line. An agent in one of them always starts before the Triumph agent, wherever that is on the command line, and the plugin can't change this. The same holds for `-agentpath`, for `-agentlib` other than the `jdwp` debugger, and for `-Xbootclasspath` and `--patch-module`, in an environment variable or in `jvmArgs`.
+
+Triumph reports such a launch in three places: `bootRun` prints a warning before it starts the application, the agent prints one line on the error stream at startup that ends with `live definition evidence is UNKNOWN`, and the result of every reload that had to rebuild the context for this reason names the cause.
+
+To keep in-place reloading, move the agent from the environment variable to the task, where Triumph can order it:
+
+[source,groovy]
+----
+triumphReload {
+    allowThirdPartyAgents = true
+}
+tasks.named('bootRun') {
+    environment.remove('JAVA_TOOL_OPTIONS')
+    jvmArgs '-javaagent:/opt/tracer/agent.jar'
+}
+----
+
 == Groovy Compiler Worker
 
 By default (`auto`), Triumph starts a separate, full-tiering (C2) Groovy compiler JVM (`-Xmx768m`, same Java installation) on staged Groovy compiles whenever the classpath passes isolation auditing (no competing classes, symlink escapes, or manifest `Class-Path` conflicts) and all Groovy/Grails AST transforms pass `GormTransformCertificate`.
@@ -82,6 +114,13 @@ A context rebuild runs the application's own `main` method again in the same JVM
 == Source Roots
 
 Every configured source root is watched, including one that doesn't exist yet, such as `src/main/resources` in a new project. If a root disappears, for example during a branch switch, Triumph logs a warning, keeps watching the other roots, and picks the root up again when it returns, even when it is replaced so quickly that it never seems to be missing. Symbolic links and Windows directory junctions aren't followed.
+
+[#change-batching]
+== Change Batching
+
+Triumph waits until the watched files have been quiet for 75 ms (`triumphReload.quietPeriod`), so that the files of one save, one refactoring, or one branch switch are reloaded together. Starting with the next release, this wait has an upper bound of ten quiet periods, 750 ms by default. A file that something rewrites continuously, such as a generated file or a log in a source root, therefore can't postpone the reload of your edit forever. The changes that arrived by then are reloaded, and later ones follow in the next batch. A very long burst of changes can so be split into several reloads.
+
+Build files aren't watched: `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradle/libs.versions.toml`, and `pom.xml` are outside the source roots, and they change the classpath or the launch of the application. Restart `bootRun` after you change one. If a source root does contain a `gradle.properties` or a `pom.xml`, which have watched extensions, Triumph reports that a change to it needs a restart of the JVM and reloads nothing.
 
 [#watched-extensions]
 == Watched File Extensions
@@ -109,7 +148,8 @@ They extend the default list and can't remove anything from it. Case and a leadi
 If `additionalWatchedExtensions` is empty, a `triumph.reload.additionalWatchedExtensions` system property on the `bootRun` task applies instead, and `triumphReloadInfo` reports it. Otherwise the extension replaces that property. The report doesn't include a property that a JVM argument provider or an environment variable such as `JAVA_TOOL_OPTIONS` adds.
 
 * A change is copied to the runtime output, so the file must be in a resource root such as `src/main/resources`. In a Spring Boot application, a resource in a Java source directory fails the reload, as it does for the default extensions.
-* A file in a `static`, `public`, `templates`, `views`, or `assets` directory is only published. Any other file with an additional extension rebuilds the application context, because beans may have read it.
+* A file in a `static`, `public`, `templates`, `views`, or `assets` directory is only published, unless it is configuration. Starting with the next release, a `yml`, `yaml`, `properties`, `xml`, `json`, or `toml` file in such a directory rebuilds the application context like anywhere else, because beans may have read it. This also applies to the default extensions. Message bundles (`messages*.properties` and files in an `i18n` directory) are still only published. In `2.0.0-M2`, every such file in one of these directories is only published. None of this concerns `java` and `groovy` sources: Triumph compiles them wherever they are in a source root, before it sorts the remaining files into resources, in `2.0.0-M2` as well.
+* Any other file with an additional extension rebuilds the application context, because beans may have read it.
 * A rebuild doesn't repeat work outside the context. For example, it runs a changed `data.sql` again only if the application runs it at every start.
 * `kt`, `kts`, `scala`, `class`, and `jar` are rejected. Triumph compiles only Java and Groovy, so restart the application after a change to other code.
 

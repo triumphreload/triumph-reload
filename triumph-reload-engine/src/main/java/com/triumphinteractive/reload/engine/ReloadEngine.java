@@ -1251,7 +1251,8 @@ public final class ReloadEngine implements AutoCloseable {
             }
             final int total = applicationSourceCount > 0 ? applicationSourceCount : baselineSources.size();
             outcome = new ReloadOutcome(outcome.tier(), outcome.applied(),
-                outcome.detail() + phases.detail() + compileDetail(compiledCount, total, compileTime),
+                outcome.detail() + startupEvidenceDetail(missingLiveEvidence) + phases.detail()
+                    + compileDetail(compiledCount, total, compileTime),
                 outcome.duration());
             if (!compilationDiagnostics.isEmpty()) {
                 outcome = new ReloadOutcome(outcome.tier(), outcome.applied(),
@@ -1294,6 +1295,26 @@ public final class ReloadEngine implements AutoCloseable {
             recordFailure(selectedTier, error, changedSources);
             return outcome;
         }
+    }
+
+    /**
+     * Explains a reload that could not be done in place because the agent has no evidence for a class.
+     *
+     * <p>When the agent distrusts the whole startup, no class ever has evidence, and every edit of one
+     * rebuilds the context. The agent says why only once, on the error stream at startup, where it is
+     * easily missed. So each such result repeats it.</p>
+     *
+     * @param missingLiveEvidence classes of this reload without evidence
+     * @return a sentence for the detail of the result, or an empty string
+     */
+    static String startupEvidenceDetail(final Set<String> missingLiveEvidence) {
+        if (missingLiveEvidence.isEmpty()) {
+            return "";
+        }
+        return com.triumphinteractive.reload.agent.TriumphAgent.startupEvidenceBlocker()
+            .map(reason -> " In-place reloading is off for this JVM, so " + String.join(", ", missingLiveEvidence)
+                + " could not be reloaded in place: " + reason + ".")
+            .orElse("");
     }
 
     /**

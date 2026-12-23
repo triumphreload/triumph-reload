@@ -5,12 +5,12 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import com.triumphinteractive.reload.core.ChangeSet;
 import com.triumphinteractive.reload.core.ReloadListener;
 import com.triumphinteractive.reload.core.ReloadTier;
+import com.triumphinteractive.reload.core.SourceRootsProperty;
 import com.triumphinteractive.reload.agent.EnhancedRuntimeRequirement;
 import com.triumphinteractive.reload.engine.EngineConfig;
 import com.triumphinteractive.reload.engine.ReloadEngine;
@@ -20,7 +20,6 @@ import com.triumphinteractive.reload.engine.ReloadEngine;
  */
 public final class TriumphReloadLauncher {
     private static final String APPLICATION_MAIN_CLASS = "triumph.reload.application-main-class";
-    private static final String SOURCE_ROOTS = "triumph.reload.source-roots";
     private static final String OUTPUT_DIRECTORY = "triumph.reload.output-directory";
     private static final String POLL_INTERVAL_MILLIS = "triumph.reload.poll-interval-ms";
     private static final String QUIET_PERIOD_MILLIS = "triumph.reload.quiet-period-ms";
@@ -62,9 +61,9 @@ public final class TriumphReloadLauncher {
         return engine;
     }
 
-    /** Returns every configured root. The watcher picks up a root that does not exist yet once it is created. */
+    /** Returns every configured root, none of them blank. The watcher picks up a root once it is created. */
     static List<Path> sourceRoots() {
-        final List<Path> roots = Arrays.stream(requiredProperty(SOURCE_ROOTS).split(";")).map(Path::of).toList();
+        final List<Path> roots = SourceRootsProperty.required().stream().map(Path::of).toList();
         if (roots.stream().noneMatch(Files::isDirectory)) {
             throw new IllegalStateException("Triumph Reload source roots are missing or not directories");
         }

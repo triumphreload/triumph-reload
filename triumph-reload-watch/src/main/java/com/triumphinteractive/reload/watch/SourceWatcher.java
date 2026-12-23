@@ -40,6 +40,10 @@ import com.triumphinteractive.reload.core.FatalErrors;
  * represented by synthetic entries for every configured root. Consumers can detect this through
  * {@link WatchBatch#roots()} and elect to perform a full rebuild.</p>
  *
+ * <p>A batch is delivered once no event arrived for the quiet period. A file that is rewritten more often
+ * than that would hold its batch back for as long as the rewriting goes on, so a batch is also delivered
+ * once its first event is {@link WatcherConfig#maxWait()} old. Later events start the next batch.</p>
+ *
  * <p>A root that does not exist yet, or that disappears while it is watched, never ends the watching of the
  * others. The watcher looks for it once per poll interval and reports its files as created when it is there.
  * A watched directory that disappears is represented by an entry for the directory itself, because the
@@ -415,11 +419,12 @@ public final class SourceWatcher implements AutoCloseable {
         ResourceStamp hintCandidate = null;
         boolean hintFired = false;
         final long quiet = config.quietPeriod().toNanos();
+        final long maxWait = config.maxWait().toNanos();
         try {
             while (isRunning()) {
                 final boolean shortWait = candidate != null || (hintCandidate != null && !hintFired);
-                final WatchKey key = poll(service, nextPollTimeoutNanos(mark.nanos,
-                    shortWait ? RESOURCE_NANOS : quiet));
+                final WatchKey key = poll(service, nextPollTimeoutNanos(mark,
+                    shortWait ? RESOURCE_NANOS : quiet, maxWait));
                 final Long previous = mark.nanos;
                 if (key != null) {
                     processKey(registrations, key, pending, mark);
@@ -438,8 +443,11 @@ public final class SourceWatcher implements AutoCloseable {
                 if (mark.nanos == null) {
                     continue;
                 }
-                final long elapsed = nanoTicker.getAsLong() - mark.nanos;
-                if (elapsed < quiet) {
+                final long now = nanoTicker.getAsLong();
+                final long elapsed = now - mark.nanos;
+                // Events that never leave a quiet period must not hold the batch back for ever.
+                final boolean overdue = now - mark.firstNanos >= maxWait;
+                if (elapsed < quiet && !overdue) {
                     if (candidate != null) {
                         if (key != null || elapsed < RESOURCE_NANOS) {
                             continue;
@@ -496,12 +504,14 @@ public final class SourceWatcher implements AutoCloseable {
         return service.poll(timeoutNanos, TimeUnit.NANOSECONDS);
     }
 
-    private long nextPollTimeoutNanos(final Long lastEventNanos, final long quiet) {
-        return pollTimeoutNanos(
-            config.pollInterval().toNanos(),
-            quiet,
-            lastEventNanos,
-            nanoTicker.getAsLong());
+    private long nextPollTimeoutNanos(final EventMark mark, final long quiet, final long maxWait) {
+        final long now = nanoTicker.getAsLong();
+        final long timeout = pollTimeoutNanos(config.pollInterval().toNanos(), quiet, mark.nanos, now);
+        if (mark.firstNanos == null) {
+            return timeout;
+        }
+        // Wake up when the batch reaches its longest wait, even if the quiet period would end later.
+        return Math.max(MINIMUM_POLL_NANOS, Math.min(timeout, maxWait - (now - mark.firstNanos)));
     }
 
     /**
@@ -1098,18 +1108,24 @@ public final class SourceWatcher implements AutoCloseable {
     /** The key of a watched directory, and the identity the directory had, which is null on Windows. */
     private record Registration(WatchKey key, Object fileKey) { }
 
+    /** When the pending batch saw its latest event, and its first one, which bounds how long it may wait. */
     private static final class EventMark {
         private Instant instant;
         private Long nanos;
+        private Long firstNanos;
 
         private void mark(final Instant detectedAt, final long detectedNanos) {
             instant = detectedAt;
             nanos = detectedNanos;
+            if (firstNanos == null) {
+                firstNanos = detectedNanos;
+            }
         }
 
         private void clear() {
             instant = null;
             nanos = null;
+            firstNanos = null;
         }
     }
 }

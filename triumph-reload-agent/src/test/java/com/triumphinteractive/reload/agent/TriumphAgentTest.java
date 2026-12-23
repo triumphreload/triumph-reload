@@ -77,6 +77,126 @@ class TriumphAgentTest {
     }
 
     @Test
+    void rejectedStartupArgumentsNameTheirReason(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path root)
+        throws Exception {
+        final var manifest = new java.util.jar.Manifest();
+        manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
+        manifest.getMainAttributes().putValue("Premain-Class", TriumphAgent.class.getName());
+        final var agent = root.resolve("agent.jar");
+        try (var jar = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(agent), manifest)) {
+            jar.finish();
+        }
+        manifest.getMainAttributes().putValue("Premain-Class", "example.OtherAgent");
+        final var other = root.resolve("other.jar");
+        try (var jar = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(other), manifest)) {
+            jar.finish();
+        }
+        final String own = "-javaagent:" + agent;
+        final String earlier = "-javaagent:" + other + "=options";
+
+        assertEquals(java.util.Optional.empty(), TriumphAgent.startupArgumentsBlocker(java.util.List.of(own)));
+        assertEquals(java.util.Optional.empty(), TriumphAgent.startupArgumentsBlocker(java.util.List.of(own, earlier)));
+
+        // The JVM reports the options of JAVA_TOOL_OPTIONS before those of the command line.
+        final String order = TriumphAgent.startupArgumentsBlocker(java.util.List.of(earlier, own)).orElseThrow();
+        assertTrue(order.contains("another Java agent starts before the Triumph agent (-javaagent:other.jar=<hidden>)"),
+            order);
+        assertTrue(order.contains("must be the first -javaagent"), order);
+        assertTrue(order.contains("JAVA_TOOL_OPTIONS"), order);
+
+        assertTrue(TriumphAgent.startupArgumentsBlocker(java.util.List.of()).orElseThrow().contains("no -javaagent"));
+        assertTrue(TriumphAgent.startupArgumentsBlocker(java.util.List.of("-javaagent:missing.jar")).orElseThrow()
+            .contains("can't be read (-javaagent:missing.jar)"));
+        assertEquals("the native agent -agentpath:native.dll=<hidden> starts before every Java agent",
+            TriumphAgent.startupArgumentsBlocker(java.util.List.of(own, "-agentpath:native.dll=options")).orElseThrow());
+        assertEquals("the native agent -Xrunjdwp:<hidden> starts before every Java agent",
+            TriumphAgent.startupArgumentsBlocker(java.util.List.of(own, "-Xrunjdwp:transport=dt_socket")).orElseThrow());
+        assertEquals("--patch-module replaces classes of the JDK",
+            TriumphAgent.startupArgumentsBlocker(java.util.List.of(own, "--patch-module=java.base=patch.jar"))
+                .orElseThrow());
+        assertEquals("-Djava.system.class.loader replaces a JVM service during startup",
+            TriumphAgent.startupArgumentsBlocker(java.util.List.of(own, "-Djava.system.class.loader=custom.Loader"))
+                .orElseThrow());
+        for (final java.util.List<String> arguments : java.util.List.of(
+            java.util.List.of(own), java.util.List.of(own, earlier), java.util.List.of(earlier, own),
+            java.util.List.<String>of(), java.util.List.of(own, "-agentlib:jdwp"), java.util.List.of(own, "-agentlib:x"))) {
+            assertEquals(TriumphAgent.startupArgumentsBlocker(arguments).isEmpty(),
+                TriumphAgent.soleStartupAgent(arguments), arguments.toString());
+        }
+    }
+
+    /**
+     * The reason travels from the error stream into reload results and the browser. An agent option such
+     * as a token, the value of a system property, and the directory of an agent must not travel with it.
+     */
+    @Test
+    void reasonsNeverRepeatAgentOptionsPropertyValuesOrDirectories(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path root)
+        throws Exception {
+        final var manifest = new java.util.jar.Manifest();
+        manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
+        manifest.getMainAttributes().putValue("Premain-Class", TriumphAgent.class.getName());
+        final var agent = root.resolve("agent.jar");
+        try (var jar = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(agent), manifest)) {
+            jar.finish();
+        }
+        manifest.getMainAttributes().putValue("Premain-Class", "example.Tracer");
+        final var secretDirectory = java.nio.file.Files.createDirectories(root.resolve("private-directory"));
+        final var tracer = secretDirectory.resolve("tracer.jar");
+        try (var jar = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(tracer), manifest)) {
+            jar.finish();
+        }
+        final String own = "-javaagent:" + agent;
+        final String secret = "super-secret";
+
+        for (final java.util.List<String> arguments : java.util.List.of(
+            java.util.List.of("-javaagent:" + tracer + "=token=" + secret, own),
+            java.util.List.of("-javaagent:" + secretDirectory.resolve("missing.jar") + "=token=" + secret, own),
+            java.util.List.of(own, "-agentpath:" + secretDirectory.resolve("native.dll") + "=token=" + secret),
+            java.util.List.of(own, "-agentlib:profiler=token=" + secret),
+            java.util.List.of(own, "-Xrunprofiler:token=" + secret),
+            java.util.List.of(own, "-Xbootclasspath/a:" + secretDirectory.resolve(secret + ".jar")),
+            java.util.List.of(own, "--patch-module=java.base=" + secretDirectory.resolve(secret + ".jar")),
+            java.util.List.of(own, "--upgrade-module-path=" + secretDirectory.resolve(secret)),
+            java.util.List.of(own, "-Djava.util.logging.config.file=" + secretDirectory.resolve(secret + ".properties")),
+            java.util.List.of(own, "-Djava.security.manager=" + secret))) {
+            final String reason = TriumphAgent.startupArgumentsBlocker(arguments).orElseThrow();
+            assertFalse(reason.contains(secret), reason);
+            assertFalse(reason.contains("token"), reason);
+            assertFalse(reason.contains("private-directory"), reason);
+            assertFalse(reason.contains(root.toString()), reason);
+        }
+
+        assertEquals("another Java agent starts before the Triumph agent (-javaagent:tracer.jar=<hidden>). The Triumph"
+            + " agent must be the first -javaagent. An agent from JAVA_TOOL_OPTIONS or JDK_JAVA_OPTIONS always starts"
+            + " before those of the command line",
+            TriumphAgent.startupArgumentsBlocker(java.util.List.of("-javaagent:" + tracer + "=token=" + secret, own))
+                .orElseThrow());
+        assertEquals("the first Java agent can't be read (-javaagent:missing.jar=<hidden>)",
+            TriumphAgent.startupArgumentsBlocker(java.util.List.of(
+                "-javaagent:" + secretDirectory.resolve("missing.jar") + "=token=" + secret, own)).orElseThrow());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+        "-javaagent:/opt/tracer/tracer.jar=token=super-secret|-javaagent:tracer.jar=<hidden>",
+        "-javaagent:C:\\tools\\tracer.jar=token=super-secret|-javaagent:tracer.jar=<hidden>",
+        "-javaagent:/opt/tracer/tracer.jar|-javaagent:tracer.jar",
+        "-javaagent:tracer.jar=|-javaagent:tracer.jar=<hidden>",
+        "-agentpath:/opt/native/libprofiler.so=key=super-secret|-agentpath:libprofiler.so=<hidden>",
+        "-agentlib:jdwp=transport=dt_socket,address=super-secret|-agentlib:jdwp=<hidden>",
+        "-agentlib:jdwp|-agentlib:jdwp",
+        "-Xrunjdwp:transport=dt_socket,address=super-secret|-Xrunjdwp:<hidden>",
+        "-Xrunjdwp|-Xrunjdwp",
+        "-Djava.security.manager=super-secret|-Djava.security.manager",
+        "-Djava.security.manager|-Djava.security.manager",
+        "-Xbootclasspath/a:/opt/super-secret.jar|-Xbootclasspath/a",
+        "--patch-module=java.base=/opt/super-secret.jar|--patch-module",
+        "--upgrade-module-path=/opt/super-secret|--upgrade-module-path"})
+    void anArgumentIsNamedWithoutItsOptionsValueOrDirectory(final String argument, final String described) {
+        assertEquals(described, TriumphAgent.describeArgument(argument));
+    }
+
+    @Test
     void unverifiedBootstrapAndLauncherConfigurationsAreUnknown(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path root)
         throws Exception {
         final String main = getClass().getName();

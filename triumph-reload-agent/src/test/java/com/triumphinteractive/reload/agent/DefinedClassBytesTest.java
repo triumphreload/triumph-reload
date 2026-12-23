@@ -179,9 +179,50 @@ final class DefinedClassBytesTest {
         final var history = new DefinedClassBytes.ObservationHistory(2);
         assertTrue(history.first("first"));
         assertTrue(history.first("second"));
+        assertFalse(history.saturated(), "A history that is exactly full has refused nothing yet");
         for (int index = 0; index < 100; index++) { assertFalse(history.first("later" + index)); }
+        assertTrue(history.saturated());
         assertFalse(history.first("first"));
         assertEquals(2, history.size());
+    }
+
+    @Test
+    void saturatedHistoryWarnsOnceAndLeavesLaterDefinitionsWithoutEvidence() throws Exception {
+        final Class<?> type = type();
+        final ClassLoader loader = type.getClassLoader();
+        final java.io.PrintStream previous = System.err;
+        final var captured = new java.io.ByteArrayOutputStream();
+        DefinedClassBytes.SATURATION_WARNING.set(false);
+        System.setErr(new java.io.PrintStream(captured, true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            // Library classes are ineligible, but each one still takes a place in the loader's history.
+            for (int index = 0; index < DefinedClassBytes.OBSERVATION_LIMIT; index++) {
+                DefinedClassBytes.observe(loader, "library.Type" + index, null, new byte[] {1});
+            }
+            assertEquals("", captured.toString(java.nio.charset.StandardCharsets.UTF_8),
+                "A full history that no later class needs is not a problem yet");
+
+            observe(type, new byte[] {1});
+            assertTrue(DefinedClassBytes.get(type).isEmpty(),
+                "A class beyond the limit must have unknown evidence, so that its first edit rebuilds");
+            final Class<?> other = type();
+            for (int index = 0; index <= DefinedClassBytes.OBSERVATION_LIMIT; index++) {
+                DefinedClassBytes.observe(other.getClassLoader(), "library.Type" + index, null, new byte[] {1});
+            }
+            observe(other, new byte[] {1});
+            assertTrue(DefinedClassBytes.get(other).isEmpty());
+        } finally {
+            System.setErr(previous);
+        }
+        final String warnings = captured.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(1, warnings.split("definition evidence history is full", -1).length - 1, warnings);
+        assertTrue(warnings.contains("50000 class names"), warnings);
+        assertTrue(warnings.contains("live definition evidence is UNKNOWN"), warnings);
+        assertTrue(warnings.contains("rebuilds the application context"), warnings);
+
+        // A reload that commits its own bytes gives the class evidence again.
+        DefinedClassBytes.committed(type, new byte[] {2});
+        assertArrayEquals(new byte[] {2}, DefinedClassBytes.get(type).orElseThrow());
     }
 
     @Test
