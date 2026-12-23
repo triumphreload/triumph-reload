@@ -4,7 +4,7 @@ Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 
 
 [NOTE]
 ====
-*Need sub-second reloading on every edit, including structural framework changes?* Take a look at https://www.jrebel.com/[JRebel]: its commercial class-versioning engine is built for that. Triumph Reload is Apache 2.0 open source, delivering fast in-place reloads (`0.05 to 0.98 s`) for views, resources, body edits, and proven enhanced redefinitions, and clean same-PID context rebuilds (`3.86 to 7.33 s`) whenever GORM, Spring, or Grails structure changes.
+*Need sub-second reloading on every edit, including structural framework changes?* Take a look at https://www.jrebel.com/[JRebel]: its commercial class-versioning engine is built for that. Triumph Reload is Apache 2.0 open source, delivering fast in-place reloads (`0.06 to 1.33 s`) for views, resources, body edits, and proven enhanced redefinitions, and clean same-PID context rebuilds (`4.02 to 5.97 s`) whenever GORM, Spring, or Grails structure changes.
 ====
 
 Use Triumph Reload during development, not for running production workloads.
@@ -16,13 +16,13 @@ Visible times from source write to matching HTTP 200 response on a 50-domain, 15
 [cols="2,1,1,1",options="header"]
 |===
 |Edit category |Triumph Reload |Enhanced HotSwap (JBR JDWP) |Spring Boot DevTools
-|In-place Groovy class edits (6 edits) |0.33 to 0.98 s |0.38 to 1.08 s |6.12 to 7.92 s
+|In-place Groovy class edits (6 edits) |0.42 to 1.33 s |0.38 to 1.08 s |6.12 to 7.92 s
 |GSP views (body, layout, template) |0.11 to 0.30 s |0.18 to 0.47 s |0.16 to 0.58 s
-|Messages (i18n) |0.054 s |0.009 s |0.008 s
-|Structural & config edits (11 edits) |3.86 to 7.33 s (same PID) |Timeout (0/11) |6.49 to 8.07 s
+|Messages (i18n) |0.055 s |0.009 s |0.008 s
+|Structural & config edits (11 edits) |4.02 to 5.97 s (same PID) |Timeout (0/11) |6.49 to 8.07 s
 |===
 
-On the 10 edits supported by JBR enhanced JDWP HotSwap, Triumph Reload finished faster on **9 of 10 shared first edits** and **3 of 3 controller session saves** (`519 / 459 / 429 ms` vs `656 / 583 / 457 ms`), while applying all **21 of 21** scenarios in the same PID. Read the xref:comparison.adoc[full per-version comparison (Grails 9 and Grails 8), CPU-gated methodology, and limits].
+Triumph Reload applies all **21 of 21** scenarios in the same PID, beating Spring Boot DevTools on **20 of 21** (including all 11 structural/config edits by 1.21 to 3.21 s) and beating JBR enhanced JDWP HotSwap on `controller-body`, all 3 GSP views, and all 11 structural edits where HotSwap times out. Read the xref:comparison.adoc[full per-version comparison (Grails 9 and Grails 8), CPU-gated methodology, and limits].
 
 == Open Source & Commercial Support
 
