@@ -59,7 +59,7 @@ jobs:
       - name: Verify the dependency graph
         run: bash ./gradlew compatibilityReport verifyCompatibility --no-configuration-cache --no-daemon --console=plain
       - name: Build and test every module, including JBR coverage
-        run: bash ./gradlew build -Ptriumph.jbrTests=true --no-daemon --console=plain
+        run: bash ./gradlew build :triumph-reload-grails:jbrTest -Ptriumph.jbrTests=true --no-daemon --console=plain
       - name: Publication privacy
         run: bash ./gradlew :verification-runner:run --args=privacy --no-daemon --console=plain
 

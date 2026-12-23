@@ -34,7 +34,20 @@ final class InitializerClosures extends MethodVisitor {
     private static final Pattern GENERATED = Pattern.compile(".*_(closure|lambda)\\d+");
     private static final Set<String> COLLECTION_FACTORIES = Set.of("of", "ofEntries", "entry", "asList");
     private static final Set<String> GROOVY_WRAPPERS = Set.of(
-        "createMap", "createList", "castToType", "asType", "createPojoWrapper", "createGroovyObjectWrapper");
+        "createMap", "createList", "castToType", "createPojoWrapper", "createGroovyObjectWrapper");
+    /**
+     * Runtime methods for operators, and the method each one calls on its operand. An equality check of two
+     * comparable values calls {@code compareTo} instead, which {@link InitializerRun} adds.
+     */
+    private static final Map<String, String> OPERATORS = Map.ofEntries(
+        Map.entry("unaryMinus", "negative"), Map.entry("unaryPlus", "positive"),
+        Map.entry("bitwiseNegate", "bitwiseNegate"), Map.entry("asType", "asType"),
+        Map.entry("compareEqual", "equals"), Map.entry("compareNotEqual", "equals"),
+        Map.entry("compareTo", "compareTo"), Map.entry("compareLessThan", "compareTo"),
+        Map.entry("compareLessThanEqual", "compareTo"), Map.entry("compareGreaterThan", "compareTo"),
+        Map.entry("compareGreaterThanEqual", "compareTo"),
+        Map.entry("isCase", "isCase"), Map.entry("isNotCase", "isCase"),
+        Map.entry("isIn", "isCase"), Map.entry("isNotIn", "isCase"));
 
     /** Prefixes of a value or place. A place can hold values that other places held before. */
     static final String CLOSURE_CLASS = "class:";
@@ -50,13 +63,19 @@ final class InitializerClosures extends MethodVisitor {
     static final String SELF = "self";
     /** Destination of a value that may run right away. */
     static final String USED = "used";
-    private static final String TRAIT_HELPER = "$Trait$Helper";
+    static final String TRAIT_HELPER = "$Trait$Helper";
+    /** Separates the key of a method from its class, when that isn't the analyzed one. No JVM name contains it. */
+    static final char HOME = '.';
     private static final String GROOVY_RUNTIME = "org/codehaus/groovy/runtime/";
     private static final String ADAPTER = GROOVY_RUNTIME + "ScriptBytecodeAdapter";
+    private static final String TRANSFORMATION = GROOVY_RUNTIME + "typehandling/DefaultTypeTransformation";
+    private static final String CLOSURE = "groovy/lang/Closure";
+    private static final String BOOLEAN = "java/lang/Boolean";
     /** Stands for a list index, which names no member. */
-    private static final String INDEX = "";
+    static final String INDEX = "";
 
-    enum Kind { OTHER, UNKNOWN, END, LABEL, JUMP, GOTO, DUPLICATE, SWAP, STORE, ARRAY_STORE, DISCARD, WRAP }
+    /** {@code REBIND} gives a closure another owner. {@code ADD} puts a value into the collection below it. */
+    enum Kind { OTHER, UNKNOWN, END, LABEL, JUMP, GOTO, DUPLICATE, SWAP, STORE, ARRAY_STORE, DISCARD, WRAP, REBIND, ADD }
 
     /**
      * One instruction with its stack effect in slots.
@@ -79,8 +98,17 @@ final class InitializerClosures extends MethodVisitor {
      * @param name slot of the member name
      * @param argument slot of the first argument
      * @param arguments place that gets the arguments, or null
+     * @param callback whether an unknown method may run a closure in its arguments with the other ones
      */
-    record Call(InitializerCallSite site, int receiver, int name, int argument, String arguments) {
+    record Call(InitializerCallSite site, int receiver, int name, int argument, String arguments, boolean callback) {
+        Call(final InitializerCallSite site, final int receiver, final int name, final int argument,
+            final String arguments) {
+            this(site, receiver, name, argument, arguments, false);
+        }
+    }
+
+    /** A loaded classic call site, and the instruction that loads it. */
+    private record LoadedCallSite(String name, int index) {
     }
 
     /** A value and one destination, which is a place or {@link #USED}. */
@@ -95,28 +123,36 @@ final class InitializerClosures extends MethodVisitor {
     /** The trait of a trait helper class, or the owner itself. */
     private final String trait;
     private final String method;
+    /** {@link #HOME} and the class of this method, or nothing when it belongs to the analyzed class. */
+    private final String home;
     private final boolean hasSelf;
+    private final boolean isPrivate;
     private final List<Step> steps = new ArrayList<>();
     private final Set<String> calls = new LinkedHashSet<>();
     private final Set<String> literals = new LinkedHashSet<>();
     private final Map<Integer, String> callSites;
-    /** Names of the loaded classic call sites. Calls nest, so the last loaded one is called next. */
-    private final Deque<String> openCallSites = new ArrayDeque<>();
+    /** The loaded classic call sites. Calls nest, so the last loaded one is called next. */
+    private final Deque<LoadedCallSite> openCallSites = new ArrayDeque<>();
+    /** Constant classes by the index of the instruction that loads them. */
+    private final Map<Integer, String> classes = new HashMap<>();
     /** Constant names by the index of the instruction that loads them. */
     private final Map<Integer, String> texts = new HashMap<>();
     private int lastMap = -1;
     private Integer constant;
     private String text = "";
+    private String previousText = "";
     private String traitSetter;
+    private String declaring;
+    private String declaringHome;
 
     /**
      * @param next visitor that gets the same instructions, or null
      * @param owner internal name of the class
-     * @param method name and descriptor of the method
-     * @param isStatic whether the method is static
+     * @param method name and descriptor of the method, then {@link #HOME} and its class if another one is analyzed
+     * @param access access flags of the method
      * @param callSites names of the classic Groovy call sites by index
      */
-    InitializerClosures(final MethodVisitor next, final String owner, final String method, final boolean isStatic,
+    InitializerClosures(final MethodVisitor next, final String owner, final String method, final int access,
         final Map<Integer, String> callSites) {
         super(Opcodes.ASM9, next);
         this.owner = owner;
@@ -125,7 +161,25 @@ final class InitializerClosures extends MethodVisitor {
         trait = owner.endsWith(TRAIT_HELPER)
             ? owner.substring(0, owner.length() - TRAIT_HELPER.length()) : owner;
         // A trait helper gets the implementing object as its first argument.
-        hasSelf = !isStatic || !trait.equals(owner);
+        hasSelf = (access & Opcodes.ACC_STATIC) == 0 || !trait.equals(owner);
+        isPrivate = (access & Opcodes.ACC_PRIVATE) != 0;
+        home = method.indexOf(HOME) < 0 ? "" : method.substring(method.indexOf(HOME));
+    }
+
+    /**
+     * Makes this the method of a closure class.
+     *
+     * @param declaring internal name of the class that declares the closure
+     * @param declaringHome what follows the keys of its methods
+     */
+    InitializerClosures declaredBy(final String declaring, final String declaringHome) {
+        this.declaring = declaring;
+        this.declaringHome = declaringHome;
+        return this;
+    }
+
+    boolean isPrivate() {
+        return isPrivate;
     }
 
     /** Returns whether the first local variable is the class or an instance of it. */
@@ -158,6 +212,17 @@ final class InitializerClosures extends MethodVisitor {
             }
         }
         return sites;
+    }
+
+    /** Returns the places of the arguments of unknown methods that get a closure and may run it. */
+    Set<String> callbacks() {
+        final Set<String> callbacks = new LinkedHashSet<>();
+        for (final Step step : steps) {
+            if (step.call() != null && step.call().callback()) {
+                callbacks.add(step.call().arguments());
+            }
+        }
+        return callbacks;
     }
 
     /** Returns every place that each value reaches, for finding the class and its instances. */
@@ -215,7 +280,7 @@ final class InitializerClosures extends MethodVisitor {
                 if (step.target() != null) {
                     flows.add(new Flow(value, step.target()));
                 }
-            } else if (step.kind() == Kind.WRAP || step.kind() == Kind.ARRAY_STORE) {
+            } else if (step.kind() == Kind.WRAP || step.kind() == Kind.REBIND || step.kind() == Kind.ARRAY_STORE) {
                 // The array literal, or the wrapper, is now on top and holds the closure.
                 pending.add(new Position(next, 0, step.kind() == Kind.ARRAY_STORE));
             } else if (step.kind() != Kind.DISCARD) {
@@ -269,7 +334,7 @@ final class InitializerClosures extends MethodVisitor {
     public void visitInsn(final int opcode) {
         super.visitInsn(opcode);
         if (opcode == Opcodes.AALOAD && constant != null && callSites.containsKey(constant)) {
-            openCallSites.push(callSites.get(constant));
+            openCallSites.push(new LoadedCallSite(callSites.get(constant), steps.size()));
         }
         constant = opcode >= Opcodes.ICONST_M1 && opcode <= Opcodes.ICONST_5 ? opcode - Opcodes.ICONST_0 : null;
         switch (opcode) {
@@ -335,6 +400,7 @@ final class InitializerClosures extends MethodVisitor {
         super.visitLdcInsn(value);
         constant = value instanceof Integer number ? number : null;
         if (value instanceof String literal) {
+            previousText = text;
             text = literal;
             texts.put(steps.size(), literal);
             literals.add(literal);
@@ -342,7 +408,10 @@ final class InitializerClosures extends MethodVisitor {
                 traitSetter = literal;
             }
         }
-        final boolean self = value instanceof Type type && type.getSort() == Type.OBJECT
+        if (value instanceof Type type && type.getSort() == Type.OBJECT) {
+            classes.put(steps.size(), type.getInternalName());
+        }
+        final boolean self = !isGeneratedClass(owner) && value instanceof Type type && type.getSort() == Type.OBJECT
             && (type.getInternalName().equals(owner) || type.getInternalName().equals(trait));
         addValue(Kind.OTHER, 0, value instanceof Long || value instanceof Double ? 2 : 1, self ? SELF : null);
     }
@@ -399,20 +468,58 @@ final class InitializerClosures extends MethodVisitor {
         final int pops = (sizes >> 2) - (opcode == Opcodes.INVOKESTATIC ? 1 : 0);
         final int pushes = sizes & 3;
         if (methodOwner.equals("org/codehaus/groovy/runtime/callsite/CallSite")) {
-            final String called = openCallSites.isEmpty() ? "" : openCallSites.pop();
+            final LoadedCallSite loaded = openCallSites.isEmpty() ? new LoadedCallSite("", -1) : openCallSites.pop();
+            final String called = loaded.name();
             final boolean own = name.equals("callCurrent") || name.equals("callStatic");
             final Type[] types = Type.getArgumentTypes(descriptor);
             // The call site itself is below the receiver.
             final int receiver = pops - 2;
+            // The compiler loads the adapter class right after the call site. Any other receiver has its own method.
+            if (called.equals("compoundAssign") && name.equals("callStatic") && types.length == 5
+                && ADAPTER.equals(classes.get(loaded.index() + 1)) && previousText.endsWith("Assign")) {
+                // A static call of the script bytecode adapter with the operands and both operator names.
+                compoundAssignment(previousText + InitializerCallSite.OPERATOR_SEPARATOR + text, pops, pushes, 3);
+                return;
+            }
+            if ((called.equals("$init$") || called.equals("$static$init$")) && types.length == 2) {
+                final String helper = classes.get(loaded.index() + 1);
+                if (helper != null && helper.endsWith(TRAIT_HELPER)) {
+                    // Classic Groovy 5 invokes trait initializers through CallSite.call(Helper.class, self).
+                    final String param = called.equals("$init$")
+                        ? "(L" + helper.substring(0, helper.length() - TRAIT_HELPER.length()) + ";)V"
+                        : "(Ljava/lang/Class;)V";
+                    calls.add(RETURN + called + param + HOME + helper);
+                    addValue(Kind.OTHER, pops, pushes, null);
+                    return;
+                }
+            }
             dynamicCall(new InitializerCallSite(nextSite(), name.contains("GetProperty")
                 ? InitializerCallSite.Operation.READ : InitializerCallSite.Operation.INVOKE, called, null, own, own,
-                lastMap >= 0 && lastMap == steps.size() - 1), pops, pushes, receiver,
+                lastMap >= 0 && lastMap == steps.size() - 1, argumentCount(types), false), pops, pushes, receiver,
                 types.length > 1 && types[1].getSort() == Type.OBJECT ? receiver - 1 : -1);
             return;
         }
         final boolean adapter = methodOwner.equals(ADAPTER);
         if (adapter && name.equals("getMethodPointer")) {
             addValue(Kind.OTHER, pops, pushes, METHOD_POINTER + text);
+            return;
+        }
+        if (adapter && name.equals("packedClosure")) {
+            // The enclosing instance comes first. The body gets the captured values.
+            steps.add(new Step(Kind.OTHER, -1, pops, pushes, null, METHOD_POINTER + text, null,
+                new Call(null, pops - 1, -1, -1, PARAMETER + text), false));
+            return;
+        }
+        if (adapter && name.equals("compoundAssign")) {
+            compoundAssignment(previousText + InitializerCallSite.OPERATOR_SEPARATOR + text, pops, pushes, 3);
+            return;
+        }
+        if (operator(methodOwner, name, pops, pushes)) {
+            return;
+        }
+        if (methodOwner.equals(CLOSURE) && name.equals("rehydrate") && owner.endsWith(TRAIT_HELPER)) {
+            // Groovy 6 calls this directly, earlier versions by name.
+            addRebind(pops, pushes, pops - 1);
             return;
         }
         if (adapter && (name.startsWith("invokeMethod") || name.startsWith("invokeStaticMethod")
@@ -432,19 +539,24 @@ final class InitializerClosures extends MethodVisitor {
         if (name.equals("invokeMethodN") && text.equals("rehydrate")
             || name.equals("invokeStaticMethod") && traitSetter != null && owner.endsWith(TRAIT_HELPER)) {
             dynamicCall(new InitializerCallSite(nextSite(), InitializerCallSite.Operation.INVOKE,
-                name.equals("invokeMethodN") ? text : name, null, false, false, false), pops, pushes, -1, -1);
+                name.equals("invokeMethodN") ? text : name, null, false, false, false, -1, false), pops, pushes,
+                name.equals("invokeMethodN") ? 2 : -1, -1);
             return;
         }
         if (namedCall(opcode, methodOwner, name, descriptor, pops, pushes)) {
             return;
         }
         final boolean returnsObject = Type.getReturnType(descriptor).getSort() >= Type.ARRAY;
-        // The first argument of a trait helper method is the receiver.
         final boolean ownCall = methodOwner.equals(owner) || methodOwner.equals(trait);
-        final int receiver = opcode != Opcodes.INVOKESTATIC || ownCall && owner.endsWith(TRAIT_HELPER) ? pops - 1 : -1;
+        // A class calls the static methods of its trait helpers, and one trait helper those of another.
+        final boolean helperCall = !ownCall && opcode == Opcodes.INVOKESTATIC && methodOwner.endsWith(TRAIT_HELPER);
+        // The first argument of a trait helper method is the receiver.
+        final int receiver = opcode != Opcodes.INVOKESTATIC || helperCall || ownCall && owner.endsWith(TRAIT_HELPER)
+            ? pops - 1 : -1;
         String value = null;
         boolean keepsArguments = returnsObject;
         String arguments = null;
+        boolean callback = false;
         if (name.equals("<init>")) {
             final boolean closure = isGeneratedClass(methodOwner);
             value = closure && methodOwner.startsWith(owner + "$") ? CLOSURE_CLASS + methodOwner
@@ -457,15 +569,28 @@ final class InitializerClosures extends MethodVisitor {
             final String captured = LOCAL + method + "#captured";
             value = returnsObject ? captured : null;
             arguments = returnsObject ? null : captured;
-        } else if (methodOwner.equals(owner)) {
-            calls.add(RETURN + name + descriptor);
-            value = pushes == 0 ? null : RETURN + name + descriptor;
+        } else if (methodOwner.equals(owner) || helperCall) {
+            final String called = RETURN + name + descriptor + (helperCall ? HOME + methodOwner : home);
+            calls.add(called);
+            value = pushes == 0 ? null : called;
             arguments = PARAMETER + name;
         } else if (methodOwner.equals(trait)) {
             // The trait interface declares the method, and its helper class holds the body.
             calls.add(CALL + name);
             value = pushes == 0 ? null : CALL + name;
             arguments = PARAMETER + name;
+        } else if (methodOwner.equals(declaring)) {
+            // InitializerRun runs what a closure calls. Only the values are followed here.
+            value = pushes == 0 ? null : RETURN + name + descriptor + declaringHome;
+            arguments = PARAMETER + name;
+        } else if ((methodOwner + TRAIT_HELPER).equals(declaring)) {
+            value = pushes == 0 ? null : CALL + name;
+            arguments = PARAMETER + name;
+        } else if (methodOwner.equals(CLOSURE)
+            || descriptor.substring(0, descriptor.indexOf(')')).contains("L" + CLOSURE + ";")) {
+            // Statically compiled code calls the default Groovy methods and closures directly.
+            callback = true;
+            arguments = "arguments:" + nextSite();
         }
         if (adapter && name.equals("createMap")) {
             lastMap = steps.size();
@@ -475,9 +600,58 @@ final class InitializerClosures extends MethodVisitor {
         }
         final boolean wrapper = adapter ? GROOVY_WRAPPERS.contains(name)
             : opcode == Opcodes.INVOKESTATIC && methodOwner.startsWith("java/util/") && COLLECTION_FACTORIES.contains(name);
-        steps.add(new Step(wrapper ? Kind.WRAP : Kind.OTHER, -1, pops, pushes, null, value, null,
-            ownCall || name.equals("<init>") || arguments != null ? new Call(null, receiver, -1, -1, arguments) : null,
-            keepsArguments));
+        final boolean adds = methodOwner.startsWith("java/util/") && opcode != Opcodes.INVOKESTATIC && pushes == 1
+            && (name.equals("add") && descriptor.equals("(Ljava/lang/Object;)Z") || name.equals("put"));
+        steps.add(new Step(wrapper ? Kind.WRAP : adds ? Kind.ADD : Kind.OTHER, -1, pops, pushes, null, value, null,
+            ownCall || name.equals("<init>") || arguments != null
+                ? new Call(null, callback ? -1 : receiver, -1, -1, arguments, callback) : null, keepsArguments));
+    }
+
+    /**
+     * Adds a Groovy runtime method that an operator or a truth check compiles to as a call on its operand.
+     *
+     * @return whether the method is such a method
+     */
+    private boolean operator(final String methodOwner, final String name, final int pops, final int pushes) {
+        if (methodOwner.equals(ADAPTER) && OPERATORS.containsKey(name)) {
+            // The value to test is the first argument of these, and the case that tests it is the second one.
+            final boolean caseCheck = OPERATORS.get(name).equals("isCase");
+            final boolean conversion = name.equals("asType");
+            addOperator(OPERATORS.get(name), caseCheck ? 0 : pops - 1, pops, pushes, conversion ? 1 : pops - 1,
+                conversion || pops == 1);
+            return true;
+        }
+        if (methodOwner.equals(TRANSFORMATION) && (name.equals("booleanUnbox") || name.equals("castToBoolean"))
+            || methodOwner.equals(ADAPTER) && name.equals("castToType") && BOOLEAN.equals(classes.get(steps.size() - 1))) {
+            addOperator("asBoolean", pops - 1, pops, pushes, 0, false);
+            return true;
+        }
+        return false;
+    }
+
+    /** A comparison returns a boolean or a number. The result of any other operator may be the operand itself. */
+    private void addOperator(final String name, final int receiverSlot, final int pops, final int pushes,
+        final int argumentCount, final boolean returnsValue) {
+        final InitializerCallSite site = new InitializerCallSite(nextSite(), InitializerCallSite.Operation.INVOKE,
+            name, null, false, false, false, argumentCount, true);
+        steps.add(new Step(name.equals("asType") ? Kind.WRAP : Kind.OTHER, -1, pops, pushes, null,
+            returnsValue ? site.result() : null, null, new Call(site, receiverSlot, -1, -1, site.arguments()), false));
+    }
+
+    /** Adds a call that gives a closure, which is in the receiver slot, another owner. */
+    private void addRebind(final int pops, final int pushes, final int receiverSlot) {
+        steps.add(new Step(Kind.REBIND, -1, pops, pushes, null, null, null,
+            new Call(null, receiverSlot, -1, -1, null), false));
+    }
+
+    /** Counts the arguments after the receiver. An array can hold any number of them. */
+    private static int argumentCount(final Type[] types) {
+        for (int index = 1; index < types.length; index++) {
+            if (types[index].getSort() == Type.ARRAY) {
+                return -1;
+            }
+        }
+        return types.length - 1;
     }
 
     /**
@@ -502,7 +676,7 @@ final class InitializerClosures extends MethodVisitor {
                 : name.startsWith("set") ? InitializerCallSite.Operation.WRITE : null;
             for (int index = 1; operation != null && index < types.length; index++) {
                 if (types[index].getDescriptor().equals("Ljava/lang/String;")) {
-                    addSite(new InitializerCallSite(nextSite(), operation, null, null, false, false, false),
+                    addSite(new InitializerCallSite(nextSite(), operation, null, null, false, false, false, -1, false),
                         pops, pushes, slots[index - 1], slots[index], -1);
                     return true;
                 }
@@ -516,9 +690,15 @@ final class InitializerClosures extends MethodVisitor {
         }
         final boolean own = methodOwner.equals(owner);
         addSite(new InitializerCallSite(nextSite(), InitializerCallSite.Operation.INVOKE, name,
-            types[argument].getSort() < Type.ARRAY ? INDEX : null, own, own, false),
+            types[argument].getSort() < Type.ARRAY ? INDEX : null, own, own, false, types.length - argument, false),
             pops, pushes, isStatic ? slots[0] : pops - 1, -1, slots[argument]);
         return true;
+    }
+
+    /** Adds {@code a += b} and the like, where the receiver decides which of two operator methods runs. */
+    private void compoundAssignment(final String names, final int pops, final int pushes, final int receiverSlot) {
+        addSite(new InitializerCallSite(nextSite(), InitializerCallSite.Operation.INVOKE, names, null, false, false,
+            false, 1, false), pops, pushes, receiverSlot, -1, -1);
     }
 
     private void dynamicCall(final InitializerCallSite site, final int pops, final int pushes, final int receiverSlot,
@@ -526,7 +706,7 @@ final class InitializerClosures extends MethodVisitor {
         final String name = site.name();
         if (owner.endsWith(TRAIT_HELPER)) {
             if (name.equals("rehydrate")) {
-                add(Kind.WRAP, pops, pushes);
+                addRebind(pops, pushes, receiverSlot);
                 return;
             }
             if (name.endsWith("$set") || name.equals("invokeStaticMethod") && traitSetter != null) {
@@ -562,6 +742,8 @@ final class InitializerClosures extends MethodVisitor {
         if (lambda && arguments.length > 1 && arguments[1] instanceof Handle body) {
             addValue(Kind.WRAP, pops, pushes, body.getOwner().equals(owner) ? METHOD_BODY + body.getName() + body.getDesc()
                 : isGeneratedClass(body.getOwner()) ? CLOSURE_CLASS + body.getOwner() : null);
+        } else if (name.equals("cast") && (descriptor.endsWith(")Z") || descriptor.endsWith(")L" + BOOLEAN + ";"))) {
+            addOperator("asBoolean", pops - 1, pops, pushes, 0, false);
         } else if (lambda || name.equals("cast")) {
             // Groovy names its type conversion call site "cast".
             if (lambda) {
@@ -571,6 +753,10 @@ final class InitializerClosures extends MethodVisitor {
             }
         } else if (bootstrap.getOwner().startsWith("org/codehaus/groovy/")
             && arguments.length > 0 && arguments[0] instanceof String called) {
+            if (name.equals("compoundAssign")) {
+                compoundAssignment(called, pops, pushes, 1);
+                return;
+            }
             // Groovy passes the method or property name as first argument.
             final Type[] types = Type.getArgumentTypes(descriptor);
             final String type = types.length > 0 ? types[0].getDescriptor() : "";
@@ -580,10 +766,11 @@ final class InitializerClosures extends MethodVisitor {
                 || type.startsWith("L" + trait + "$Trait$") && type.endsWith("FieldHelper;");
             final int receiver = types.length > 0 ? pops - types[0].getSize() : -1;
             dynamicCall(new InitializerCallSite(nextSite(), name.equals("getProperty")
-                ? InitializerCallSite.Operation.READ : InitializerCallSite.Operation.INVOKE, called,
+                ? InitializerCallSite.Operation.READ : name.equals("setProperty")
+                ? InitializerCallSite.Operation.WRITE : InitializerCallSite.Operation.INVOKE, called,
                 types.length > 1 && types[1].getSort() < Type.ARRAY ? INDEX : null, own, instance,
-                types.length == 2 && types[1].getDescriptor().equals("Ljava/util/Map;")), pops, pushes,
-                receiver, types.length > 1 ? receiver - types[1].getSize() : -1);
+                types.length == 2 && types[1].getDescriptor().equals("Ljava/util/Map;"), argumentCount(types), false),
+                pops, pushes, receiver, types.length > 1 ? receiver - types[1].getSize() : -1);
         } else {
             add(Kind.OTHER, pops, pushes);
         }

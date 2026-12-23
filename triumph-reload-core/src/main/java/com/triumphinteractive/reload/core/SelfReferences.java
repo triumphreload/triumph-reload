@@ -73,12 +73,23 @@ final class SelfReferences {
                 if (step.target() != null) {
                     flows.add(new Flow(value, step.target()));
                 }
+            } else if (step.kind() == Kind.REBIND) {
+                // Only the closure itself is in the result, not its new owner.
+                if (above == step.call().receiver()) {
+                    pending.add(new Position(next, 0));
+                }
+            } else if (step.kind() == Kind.ADD) {
+                // The collection is right below the result.
+                pending.add(new Position(next, step.pushes()));
             } else if (step.call() != null && above == step.call().receiver()) {
                 if (step.call().site() != null) {
                     flows.add(new Flow(value, step.call().site().receiver()));
                 }
             } else if (step.call() != null && step.call().arguments() != null) {
                 flows.add(new Flow(value, step.call().arguments()));
+                if (step.call().callback() && step.keepsArguments()) {
+                    pending.add(new Position(next, 0));
+                }
             } else if (step.keepsArguments() || step.kind() == Kind.ARRAY_STORE && above == 0) {
                 // The array, wrapper, or unknown result is now on top and may hold the value.
                 pending.add(new Position(next, 0));

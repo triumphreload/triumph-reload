@@ -1,8 +1,11 @@
 package com.triumphinteractive.reload.core;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -12,6 +15,7 @@ import java.util.function.Function;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ConstantDynamic;
+import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
@@ -41,7 +45,11 @@ import org.objectweb.asm.Type;
  *
  * <p>A method of the same class that an initializer calls, directly or through other such methods,
  * counts as initializer code too. So does a property accessor that it uses. Dynamic Groovy calls are
- * matched by name when their receiver may be the class or an instance of it.</p>
+ * matched by name when their receiver may be the class or an instance of it. That includes operators,
+ * and the hooks that Groovy calls for a property or method, such as {@code propertyMissing}.</p>
+ *
+ * <p>The initializer of a trait runs in the constructor of an implementing class and can call its methods, so
+ * it is followed from there. If the helper class of the trait is unknown, all methods count.</p>
  */
 public final class InitializerComparator {
     private static final String CREATE_CALL_SITES = "$createCallSiteArray";
@@ -137,11 +145,19 @@ public final class InitializerComparator {
         final Map<String, List<String>> constants = new TreeMap<>();
         final Set<String> usedConstants = new HashSet<>();
         final Set<String> starts = new HashSet<>();
+        final Set<String> fields = new HashSet<>();
         reader.accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public FieldVisitor visitField(final int access, final String name, final String descriptor,
+                final String signature, final Object value) {
+                fields.add(name);
+                return null;
+            }
+
             @Override
             public MethodVisitor visitMethod(final int access, final String name, final String descriptor,
                 final String signature, final String[] exceptions) {
-                if (name.startsWith(CREATE_CALL_SITES) || name.equals(GET_CALL_SITES)) {
+                if (managesCallSites(name)) {
                     return null;
                 }
                 final List<String> code = new ArrayList<>();
@@ -154,8 +170,7 @@ public final class InitializerComparator {
                     starts.add(key);
                 }
                 final InitializerClosures scan = new InitializerClosures(
-                    new Instructions(code, callSites, null, usedConstants), owner, key,
-                    (access & Opcodes.ACC_STATIC) != 0, callSites);
+                    new Instructions(code, callSites, null, usedConstants), owner, key, access, callSites);
                 closures.put(key, scan);
                 return scan;
             }
@@ -163,11 +178,70 @@ public final class InitializerComparator {
         constants.keySet().retainAll(usedConstants);
 
         final Map<String, List<String>> initializers = new TreeMap<>(constants);
-        final InitializerRun run = new InitializerRun(owner, closures, classBytes);
+        final InitializerRun run = new InitializerRun(owner, closures, fields, interceptable(reader), classBytes);
         starts.forEach(run::execute);
+        final SuperTraits superTraits = superTraits(owner, classBytes);
+        if (superTraits.incomplete()) {
+            run.executeEverything();
+        } else {
+            superTraits.helpers().forEach(run::initialize);
+        }
         run.executed().forEach(key -> initializers.put(key, methods.get(key)));
         methods.putAll(constants);
         return new ClassCode(owner, initializers, methods, run.closureClasses());
+    }
+
+    private record SuperTraits(Set<String> helpers, boolean incomplete) {
+    }
+
+    /** Returns the helper classes of the traits that a trait extends, whose initializers can call its methods. */
+    private static SuperTraits superTraits(final String owner, final Function<String, byte[]> classBytes) {
+        final Set<String> helpers = new LinkedHashSet<>();
+        if (!owner.endsWith(InitializerClosures.TRAIT_HELPER)) {
+            // The constructor of a class calls the initializers of all its traits itself.
+            return new SuperTraits(helpers, false);
+        }
+        final Set<String> visited = new HashSet<>();
+        final Deque<String> pending = new ArrayDeque<>();
+        final String startingTrait = owner.substring(0, owner.length() - InitializerClosures.TRAIT_HELPER.length());
+        visited.add(startingTrait);
+        pending.add(startingTrait);
+        while (!pending.isEmpty()) {
+            final byte[] trait = classBytes.apply(pending.remove().replace('/', '.'));
+            if (trait == null) {
+                return new SuperTraits(helpers, true);
+            }
+            for (final String parent : new ClassReader(trait).getInterfaces()) {
+                if (!visited.add(parent) || isBuiltinInterface(parent)) {
+                    continue;
+                }
+                final String helper = parent + InitializerClosures.TRAIT_HELPER;
+                if (classBytes.apply(helper.replace('/', '.')) != null) {
+                    helpers.add(helper);
+                }
+                pending.add(parent);
+            }
+        }
+        return new SuperTraits(helpers, false);
+    }
+
+    private static boolean isBuiltinInterface(final String internalName) {
+        return internalName.equals("groovy/lang/GroovyObject")
+            || internalName.startsWith("java/")
+            || internalName.startsWith("javax/")
+            || internalName.startsWith("jakarta/");
+    }
+
+    /** An unknown supertype may be {@code GroovyInterceptable}. */
+    private static boolean interceptable(final ClassReader reader) {
+        return !"java/lang/Object".equals(reader.getSuperName())
+            || !Set.of("groovy/lang/GroovyObject").containsAll(List.of(reader.getInterfaces()))
+            || reader.getClassName().endsWith(InitializerClosures.TRAIT_HELPER);
+    }
+
+    /** Matches the generated methods that set up classic Groovy call sites. */
+    static boolean managesCallSites(final String method) {
+        return method.startsWith(CREATE_CALL_SITES) || method.equals(GET_CALL_SITES);
     }
 
     /** Returns the names of the classic Groovy call sites of a class by index. */
@@ -185,7 +259,7 @@ public final class InitializerComparator {
 
     private static boolean initializes(final String owner, final String method) {
         return method.equals("<clinit>") || method.equals("<init>")
-            || owner.endsWith("$Trait$Helper") && (method.equals("$init$") || method.equals("$static$init$"));
+            || owner.endsWith(InitializerClosures.TRAIT_HELPER) && (method.equals("$init$") || method.equals("$static$init$"));
     }
 
     private static Integer smallConstant(final int opcode) {

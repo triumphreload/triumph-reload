@@ -45,7 +45,7 @@ You usually need no configuration. The Gradle plugin supplies the JBR launcher, 
 |Application JVM system property. Lets a lone Grails view or message bundle settle after 15 ms instead of the full 75 ms quiet window. Set to `false` to retain the full wait.
 
 |`triumph.reload.additionalWatchedExtensions` |None
-|Application JVM system property, normally set through `triumphReload.additionalWatchedExtensions` in the build. File extensions to watch besides the default ones, separated by commas. See <<watched-extensions>>. An invalid value stops the attach with an error.
+|Not in `1.0.0-RC4`; available starting with the next release. Application JVM system property, normally set through `triumphReload.additionalWatchedExtensions` in the build. File extensions to watch besides the default ones, separated by commas. See <<watched-extensions>>. An invalid value stops the attach with an error.
 
 |`triumph.reload.grails.native-reload` |Native watcher disabled
 |Application JVM system property. Set to `keep` to retain Grails' native compiler/plugin watcher. Competing reloaders can leave HTTP behavior stale; this isn't an isolation guarantee.
@@ -92,6 +92,8 @@ Triumph watches files with these extensions in the source roots. It ignores a ch
 * Views and templates: `gsp`, `gson`, `html`, `htm`, `ftlh`, `ftl`, `mustache`, `peb`
 * Configuration and messages: `properties`, `yml`, `yaml`, `xml`
 * Web assets: `css`, `js`, `map`, `png`, `jpg`, `jpeg`, `gif`, `svg`, `ico`, `woff`, `woff2`, `ttf`
+
+NOTE: `additionalWatchedExtensions` and its system property are available starting with the next release. They aren't in `1.0.0-RC4`, where the setting below fails the build and the system property has no effect.
 
 Add others, such as `json`, `sql`, `txt`, or `webp`, in the build of the application:
 

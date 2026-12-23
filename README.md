@@ -79,7 +79,7 @@ plugins {
 
 The plugin selects JBR for `bootRun` (leaving your compilation JDK unchanged), attaches `-XX:+AllowEnhancedClassRedefinition` and the Triumph `-javaagent`, adds the matching Grails or Spring adapter, and configures source roots and watch defaults. Select JBR 25 with `-Ptriumph.reload.jbr-version=25`, or inspect the active setup with `./gradlew triumphReloadInfo`.
 
-Triumph watches Java and Groovy sources, views, configuration, and common web assets. Add other file types, such as `json` or `sql`, with `triumphReload.additionalWatchedExtensions = ['json', 'sql']`. The [configuration guide](docs-site/modules/ROOT/pages/configuration.adoc) lists the default extensions.
+Triumph watches Java and Groovy sources, views, configuration, and common web assets. Starting with the release after `1.0.0-RC4`, you can add other file types, such as `json` or `sql`, with `triumphReload.additionalWatchedExtensions = ['json', 'sql']`. In `1.0.0-RC4` itself, that property doesn't exist and fails the build. The [configuration guide](docs-site/modules/ROOT/pages/configuration.adoc) lists the default extensions.
 
 ### Multi-project builds
 

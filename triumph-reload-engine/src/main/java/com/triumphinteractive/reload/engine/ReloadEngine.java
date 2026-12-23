@@ -1,6 +1,7 @@
 package com.triumphinteractive.reload.engine;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -803,11 +804,12 @@ public final class ReloadEngine implements AutoCloseable {
             List<FileChange> changes = new ArrayList<>(buildChanges(affectedNames, classificationPrevious, currentBytes));
             changes.addAll(resourceChanges(resources));
             ChangeSet changeSet = new ChangeSet(changes);
-            Predicate<FileChange> initializersUnchanged = initializersUnchanged(provenCompilerPrevious, compilerBytes);
+            Predicate<FileChange> initializersUnchanged = initializersUnchanged(
+                provenCompilerPrevious, compilerBytes, previousBytes, targetClassLoader);
             selectedTier = ownershipResolution.ambiguous() || ownershipConflict
                 ? ReloadTier.JVM_RESTART
                 : atLeastRebuild(!retiredClasses.isEmpty(), classifier.classify(
-                        changeSet, initializersUnchanged, classLookup(currentBytes, previousBytes)));
+                        changeSet, initializersUnchanged, classLookup(currentBytes, previousBytes, targetClassLoader)));
             final boolean handlerWillRebuild = contextRebuildHandler
                 .map(handler -> handler.requiresRebuild(sources))
                 .orElse(false);
@@ -998,11 +1000,12 @@ public final class ReloadEngine implements AutoCloseable {
                             missingLiveEvidence), currentBytes));
                     changes.addAll(resourceChanges(resources));
                     changeSet = new ChangeSet(changes);
-                    initializersUnchanged = initializersUnchanged(provenCompilerPrevious, compilerBytes);
+                    initializersUnchanged = initializersUnchanged(
+                provenCompilerPrevious, compilerBytes, previousBytes, targetClassLoader);
                     selectedTier = ownershipResolution.ambiguous() || ownershipConflict
                         ? ReloadTier.JVM_RESTART
                         : atLeastRebuild(!retiredClasses.isEmpty(), classifier.classify(
-                        changeSet, initializersUnchanged, classLookup(currentBytes, previousBytes)));
+                        changeSet, initializersUnchanged, classLookup(currentBytes, previousBytes, targetClassLoader)));
                 }
             }
             final List<Path> lifecycleSources = affectedSources(ownershipSources, affectedNames, currentOwnership);
@@ -1100,7 +1103,8 @@ public final class ReloadEngine implements AutoCloseable {
                         && compilerHierarchyChanges.isEmpty()
                     ? enhancedRedefinitionChanges(
                         classifiedChangeSet, classifiedCompilationSources, finderOwnership.orElse(currentOwnership),
-                        previousBytes.keySet(), initializersUnchanged, classLookup(currentBytes, previousBytes))
+                        previousBytes.keySet(), initializersUnchanged,
+                        classLookup(currentBytes, previousBytes, targetClassLoader))
                         .filter(ignored -> classifiedCompilerNormalizationComplete)
                     : Optional.empty();
             final Optional<EnhancedRedefinitionRequest> enhancedRequest = enhancedChanges
@@ -1177,7 +1181,7 @@ public final class ReloadEngine implements AutoCloseable {
                 if (contextRebuildHandler.isEmpty()) {
                     outcome = missingLiveEvidence.isEmpty()
                         ? containsOnlyInitializerChanges(changeSet, initializersUnchanged,
-                            classLookup(currentBytes, previousBytes))
+                            classLookup(currentBytes, previousBytes, targetClassLoader))
                             ? outcome(ReloadTier.CONTEXT_REBUILD, false,
                                 "Class initializer or constructor change detected; rebuild the application context.",
                                 startedAt)
@@ -3400,12 +3404,41 @@ public final class ReloadEngine implements AutoCloseable {
 
     private static Function<String, byte[]> classLookup(
         final Map<String, byte[]> current,
-        final Map<String, byte[]> published
+        final Map<String, byte[]> published,
+        final ClassLoader loader
     ) {
         return name -> {
             final byte[] bytes = current.get(name);
-            return bytes == null ? published.get(name) : bytes;
+            return bytes != null ? bytes : published.containsKey(name) ? published.get(name) : libraryTrait(name, loader);
         };
+    }
+
+    /**
+     * Reads a trait helper or trait/parent interface that isn't part of the application.
+     *
+     * <p>The constructor of a class runs the initializers of its traits, which can call its methods.
+     * Traversing transitive library trait inheritance also needs the trait interfaces themselves. Every
+     * Grails controller has such traits, and without their code each edit would need a context rebuild.</p>
+     *
+     * @return the class bytes, or null for any other class and when the class can't be read
+     */
+    static byte[] libraryTrait(final String name, final ClassLoader loader) {
+        if (loader == null || (!name.contains("$Trait$Helper") && name.matches(".*_(closure|lambda)\\d+"))) {
+            return null;
+        }
+        try (InputStream input = loader.getResourceAsStream(name.replace('.', '/') + ".class")) {
+            if (input == null) {
+                return null;
+            }
+            final byte[] bytes = input.readAllBytes();
+            if (name.contains("$Trait$Helper")
+                || (new ClassReader(bytes).getAccess() & org.objectweb.asm.Opcodes.ACC_INTERFACE) != 0) {
+                return bytes;
+            }
+            return null;
+        } catch (final IOException unreadable) {
+            return null;
+        }
     }
 
     private static ReloadTier atLeastRebuild(final boolean required, final ReloadTier tier) {
@@ -3422,7 +3455,9 @@ public final class ReloadEngine implements AutoCloseable {
      */
     private Predicate<FileChange> initializersUnchanged(
         final Map<String, byte[]> provenCompilerPrevious,
-        final Map<String, byte[]> compilerBytes
+        final Map<String, byte[]> compilerBytes,
+        final Map<String, byte[]> publishedBytes,
+        final ClassLoader loader
     ) {
         return change -> {
             final String name = new ClassReader(change.currentBytes()).getClassName().replace('/', '.');
@@ -3433,8 +3468,25 @@ public final class ReloadEngine implements AutoCloseable {
             };
             final byte[] before = previousClasses.apply(name);
             final byte[] after = compilerBytes.get(name);
-            return before != null && after != null
-                && !InitializerComparator.possiblyChanged(before, previousClasses, after, compilerBytes::get);
+            return before != null && after != null && !InitializerComparator.possiblyChanged(
+                before, withTraits(previousClasses, publishedBytes, loader),
+                after, withTraits(compilerBytes::get, publishedBytes, loader));
+        };
+    }
+
+    /** A trait whose source didn't change isn't compiled again, so its published helper class is the current one. */
+    static Function<String, byte[]> withTraits(
+        final Function<String, byte[]> compiled,
+        final Map<String, byte[]> published,
+        final ClassLoader loader
+    ) {
+        return name -> {
+            final byte[] bytes = compiled.apply(name);
+            // A closure class that this compiler didn't write can differ from the one that the caller declares.
+            if (bytes != null || !name.contains("$Trait$Helper") && name.matches(".*_(closure|lambda)\\d+")) {
+                return bytes;
+            }
+            return published.containsKey(name) ? published.get(name) : libraryTrait(name, loader);
         };
     }
 
