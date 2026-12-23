@@ -7,7 +7,7 @@ Never use em dashes or en dashes (including Unicode em/en dashes and HTML `mdash
 ## Product positioning
 
 - Triumph Reload is strictly a development-time reloading tool (`bootRun` only). Never describe it as a production runtime or hot-patching service.
-- Never claim "sub-second" reloading across all edits. In-place and resource edits are fast (54 ms to 0.98 s), while structural and config edits run same-PID context rebuilds (3.86 to 7.33 s). Link to [JRebel](https://www.jrebel.com/) upfront for teams that need sub-second reloading on every structural change.
+- Never claim "sub-second" reloading across all edits. In-place and resource edits are fast (55 ms to 1.33 s), while structural and config edits run same-PID context rebuilds (4.02 to 5.97 s). Link to [JRebel](https://www.jrebel.com/) upfront for teams that need sub-second reloading on every structural change.
 - Clearly define JetBrains Runtime (JBR) as JetBrains' free, open-source (GPLv2+CE) OpenJDK 21/25 build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), and separate what JBR provides from what Triumph Reload provides.
 
 ## Supported minor patch policy

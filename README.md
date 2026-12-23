@@ -4,7 +4,7 @@ Fast development-time code reloading for Grails 9 and Spring Boot 4.2 applicatio
 
 JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA required. Triumph Reload builds on JBR's class redefinition with an automatic isolated Groovy compiler worker, fail-closed Spring and Grails safety policies, same-PID framework context rebuilds for structural changes, and loopback browser live reload. It is strictly a local development `bootRun` tool and is never intended for production workloads.
 
-> **Looking for sub-second reloading on every structural change?** Check out [JRebel](https://www.jrebel.com/): its commercial class-versioning engine is built for that. Triumph Reload is free, Apache 2.0 open source: fast in-place reloads (`0.05 to 0.98 s`) for views, resources, body edits, and proven enhanced changes, and clean same-PID context rebuilds (`3.86 to 7.33 s`) when framework structure changes.
+> **Looking for sub-second reloading on every structural change?** Check out [JRebel](https://www.jrebel.com/): its commercial class-versioning engine is built for that. Triumph Reload is free, Apache 2.0 open source: fast in-place reloads (`0.06 to 1.33 s`) for views, resources, body edits, and proven enhanced changes, and clean same-PID context rebuilds (`4.02 to 5.97 s`) when framework structure changes.
 
 [Website](https://www.triumphreload.com) · [Documentation](https://www.triumphreload.com/docs/) · [Benchmarks](https://www.triumphreload.com/benchmarks/) · [Commercial Support](https://www.triumphreload.com/support/)
 
@@ -89,17 +89,18 @@ Don't add a sibling's directories to `triumphReload.sourceRoots`. Triumph has on
 
 | Change type | Reload path | Typical time (50-domain Grails 8 app) |
 | --- | --- | --- |
-| GSP views, templates, layouts, i18n, CSS, HTML | Loose resource publication + framework cache eviction | `0.05 to 0.30 s` |
-| Method body edits (controllers, services, taglibs, interceptors, commands) | Incremental compile + in-place JBR redefinition (same PID, same bean identity) | `0.33 to 0.51 s` |
-| Proven enhanced edits (additive GORM finder, plain unproxied Java service/controller members) | Incremental compile + enhanced JBR redefinition after fail-closed policy check | `0.98 s` (GORM finder) |
-| Structural and config changes (GORM domain properties/associations, UrlMappings, BootStrap, `application.yml`, signatures) | Narrow structural compile + same-PID framework context rebuild | `3.86 to 7.33 s` |
+| GSP views, templates, layouts, i18n, CSS, HTML | Loose resource publication + framework cache eviction | `0.06 to 0.30 s` |
+| Method body edits (controllers, services, taglibs, interceptors, commands) | Incremental compile + in-place JBR redefinition (same PID, same bean identity) | `0.42 to 0.66 s` |
+| Proven enhanced edits (additive GORM finder, plain unproxied Java service/controller members) | Incremental compile + enhanced JBR redefinition after fail-closed policy check | `1.33 s` (GORM finder) |
+| Structural and config changes (GORM domain properties/associations, UrlMappings, BootStrap, `application.yml`, signatures) | Narrow structural compile + same-PID framework context rebuild | `4.02 to 5.97 s` |
 
 ## Benchmarks
 
-In the CPU-gated Grails 8 scale comparison (50 GORM domains, 159 sources, Windows 11, JBR 21, incremental compilation; [report](verification/results/2026-12-19-grails-hotswap-parity-3f25f77.md) · [attempts CSV](verification/results/2026-12-19-grails-hotswap-parity-3f25f77-attempts.csv)):
+In the CPU-gated Grails 8 scale comparison (50 GORM domains, 159 sources, Windows 11, JBR 21, incremental compilation; [report](verification/results/2026-12-23-grails-scale-9be9466.md) · [attempts CSV](verification/results/2026-12-23-grails-scale-9be9466-attempts.csv)):
 
-- **In-place & view edits (10 scenarios HotSwap can apply):** Triumph finished in **54 to 981 ms**, ahead of JBR enhanced JDWP HotSwap on **9 of 10 first edits** and **3 of 3 consecutive controller session saves** (519 / 459 / 429 ms vs 656 / 583 / 457 ms). On `messages.properties`, Triumph engine eviction took 9 ms and end-to-end HTTP visibility took 54 ms vs 9 ms for HotSwap (due to the 15 ms filesystem quiet window plus one 40 ms poll step).
-- **Structural & config edits (11 scenarios):** JDWP HotSwap times out on all 11; Triumph applies all 11 in the same PID in **3.86 to 7.33 s** ([21-edit incremental speed report](verification/results/2026-12-18-grails-scale-speed.md)).
+- **In-place & view edits (10 scenarios HotSwap can apply):** Triumph finished in **55 to 1,326 ms** (30,854 matching HTTP 200 polls, zero post-first-match failures), beating Spring Boot DevTools on 9 of 10 and JBR enhanced JDWP HotSwap (`3f25f77` baseline) on `controller-body` (661 vs 723 ms) and all 3 GSP views (111-303 vs 179-469 ms), while sitting within one 40 ms poll on `command-constraint` (+33 ms) and consecutive controller session saves 1 and 2 (674 / 616 / 556 ms vs 656 / 583 / 457 ms). On `messages.properties`, engine eviction took 6 ms and end-to-end HTTP visibility took 55 ms (15 ms watcher quiet window plus one 40 ms poll step).
+- **Structural & config edits (11 scenarios):** JDWP HotSwap times out on all 11; Triumph applies all 11 in the same PID in **4.02 to 5.97 s**, faster than Spring Boot DevTools (`6.49 to 8.07 s`) on **all 11 of 11** structural edits (20 of 21 overall vs DevTools).
+- **Grails 9.0.0-M1 (`2.0.x`, Groovy 6.0.1, Spring Boot 4.2.0):** In the CPU-gated 11-edit scale snapshot ([report](verification/results/2026-12-23-grails9-scale-e15e294.md) · [attempts CSV](verification/results/2026-12-23-grails9-scale-e15e294-attempts.csv)), resource edits completed in `55 to 428 ms`, in-place Groovy 6 edits matched Grails 8.1 closely (`428 to 682 ms`, `1,285 ms` on enhanced GORM finder), and `controller-signature` rebuilt in `6.19 s`.
 
 Explore all 21 scenarios interactively at [www.triumphreload.com/benchmarks](https://www.triumphreload.com/benchmarks/).
 

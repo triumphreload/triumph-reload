@@ -4,15 +4,29 @@ Authoritative benchmark reports and raw CSV attempt logs for the 50-domain scale
 
 ## Grails 9.0.0-M1 (`2.0.x`)
 
-### CPU-gated Triumph Reload snapshot (2026-12-20)
+### CPU-gated Triumph Reload snapshot (2026-12-23)
+
+- [Report](2026-12-23-grails9-scale-e15e294.md)
+- [All 11 accepted attempts (CSV)](2026-12-23-grails9-scale-e15e294-attempts.csv)
+
+Covers all 10 shared fast-path edits plus `controller-signature` structural context rebuild on commit `e15e294` (Grails `9.0.0-M1`, Spring Boot `4.2.0`, Groovy `6.0.1`), with strict idle-CPU and active-CPU gating and side-by-side comparison against the Grails 8.1 (`9be9466`) and Grails 8.0 (`13777d5`) baselines.
+
+### Historical: CPU-gated Triumph Reload snapshot (2026-12-20)
 
 - [Report](2026-12-20-grails9-scale-6cf71c5.md)
 
-Covers all 10 shared fast-path edits plus `controller-signature` structural context rebuild on commit `6cf71c5` (Grails `9.0.0-M1`, Spring Boot `4.2.0`, Groovy `6.0.1`, Triumph Reload `2.0.0-M1`), with strict idle-CPU and active-CPU gating and side-by-side comparison against the Grails 8.1 and 8.0 baselines.
+Earlier `2.0.0-M1` snapshot on commit `6cf71c5` prior to Stages 1-4 hardening and the classic Groovy call-site fix.
 
 ## Grails 8 (`1.0.x`)
 
-### CPU-gated Triumph vs. HotSwap parity (2026-12-19)
+### CPU-gated 21-edit + session Triumph scale benchmark (2026-12-23)
+
+- [Report](2026-12-23-grails-scale-9be9466.md)
+- [All 24 accepted attempts (CSV)](2026-12-23-grails-scale-9be9466-attempts.csv)
+
+Covers all 21 first-edit scenarios (10 fast-path + 11 structural/config) plus 3 consecutive controller session saves on clean checkout `9be9466` (Grails `8.1.1`, Spring Boot `4.1.3`, Groovy `5.1.4`) with strict idle-CPU and active-CPU gating and the Groovy compiler worker enabled.
+
+### Reference: CPU-gated Triumph vs. HotSwap parity (2026-12-19)
 
 - [Report](2026-12-19-grails-hotswap-parity-3f25f77.md)
 - [All 27 recorded attempts (CSV)](2026-12-19-grails-hotswap-parity-3f25f77-attempts.csv)

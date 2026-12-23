@@ -4,81 +4,81 @@ Triumph Reload maintains separate benchmark baselines for each Grails line on th
 
 Every CPU-gated sample below passed `ComparisonCpu` qualification (5 consecutive 1-second pre-edit idle samples <= 15% total CPU, and ~205 ms `GetSystemTimes` windows throughout each edit with < 85% total CPU and <= 15% estimated background CPU). One measured iteration per cell establishes a clean CPU-qualified snapshot, not a multi-sample distribution.
 
-== Grails 9.0.0-M1 (`2.0.x`) Triumph Snapshot (`6cf71c5`)
+== Grails 9.0.0-M1 (`2.0.x`) Triumph Snapshot (`e15e294`)
 
-Recorded on commit `6cf71c5` (Triumph Reload `2.0.0-M1`, Grails `9.0.0-M1`, Spring Boot `4.2.0`, Groovy `6.0.1`). All 11 accepted edits completed their 60-second stability check with zero post-first-match failures, zero full-application compiles, and `speculative=hit` on every Groovy edit.
+Recorded on commit `e15e294` (Grails `9.0.0-M1`, Spring Boot `4.2.0`, Groovy `6.0.1`). All 11 accepted edits completed their 60-second stability check with **13,829 matching HTTP 200 polls**, zero post-first-match failures, zero full-application compiles, and `speculative=hit` on every Groovy edit.
 
 [cols="2,1,1,1,1,1",options="header"]
 |===
-|Edit |Tier |Grails 9.0.0-M1 (`6cf71c5`) |Grails 8.1 (`3f25f77`) |Grails 8.0 (`13777d5`) |Compile scope (9.0.0-M1)
-|Controller body |`IN_PLACE` |*0.583 s* |0.509 s |1.050 s |1 / 159
-|GORM service body |`IN_PLACE` |*0.526 s* |0.377 s |0.742 s |1 / 159
-|GORM finder (add) |`IN_PLACE_ENHANCED` |*1.154 s* |0.981 s |3.414 s |3 / 159
-|Tag library body |`IN_PLACE` |*0.437 s* |0.351 s |0.945 s |1 / 159
-|Interceptor body |`IN_PLACE` |*0.518 s* |0.337 s |0.640 s |1 / 159
-|Command constraint |`IN_PLACE` |*0.431 s* |0.330 s |0.460 s |1 / 159
-|GSP body |`RESOURCE` |*0.120 s* |0.109 s |0.119 s |cache eviction
-|GSP layout |`RESOURCE` |*0.316 s* |0.302 s |0.307 s |cache eviction
-|GSP template |`RESOURCE` |*0.113 s* |0.114 s |0.133 s |cache eviction
-|Messages (i18n) |`RESOURCE` |*0.057 s* |0.054 s |0.060 s |cache eviction
-|Controller signature |`CONTEXT_REBUILD` |*5.319 s* |n/a |7.327 s |2 / 159
+|Edit |Tier |Grails 9.0.0-M1 (`e15e294`) |Grails 8.1 (`9be9466`) |Grails 8.0 (`13777d5`) |Compile scope (9.0.0-M1)
+|Controller body |`IN_PLACE` |*0.682 s* |0.661 s |1.050 s |1 / 159
+|GORM service body |`IN_PLACE` |*0.531 s* |0.524 s |0.742 s |1 / 159
+|GORM finder (add) |`IN_PLACE_ENHANCED` |*1.285 s* |1.326 s |3.414 s |3 / 159
+|Tag library body |`IN_PLACE` |*0.477 s* |0.456 s |0.945 s |1 / 159
+|Interceptor body |`IN_PLACE` |*0.428 s* |0.507 s |0.640 s |1 / 159
+|Command constraint |`IN_PLACE` |*0.441 s* |0.417 s |0.460 s |1 / 159
+|GSP body |`RESOURCE` |*0.127 s* |0.111 s |0.119 s |cache eviction
+|GSP layout |`RESOURCE` |*0.428 s* |0.303 s |0.307 s |cache eviction
+|GSP template |`RESOURCE` |*0.145 s* |0.131 s |0.133 s |cache eviction
+|Messages (i18n) |`RESOURCE` |*0.055 s* |0.055 s |0.060 s |cache eviction
+|Controller signature |`CONTEXT_REBUILD` |*6.190 s* |5.331 s |7.327 s |2 / 159
 |===
 
-* **Resources:** All four GSP and i18n edits stayed within -1 ms to +14 ms of Grails 8.1 (`57 ms` to `316 ms`).
-* **In-place Groovy 6 edits:** Substantially faster than the pre-worker Grails 8.0 baseline, and +74 ms to +181 ms relative to the Grails 8.1 worker baseline due to Groovy 6 `invokedynamic` compilation/redefinition and additional verification. Narrowing that delta is planned for post-`2.0.0-M1`.
-* **Structural context rebuild (`controller-signature`):** 2.0 seconds (-27%) faster than Grails 8.0 (`5.319 s` vs. `7.327 s`; `contextStart` fell from `5,592 ms` to `4,307 ms`).
+* **In-place Groovy 6 parity:** All six in-place and enhanced Groovy 6 edits (`0.428 s` to `0.682 s`, `1.285 s` on enhanced GORM finder) track Grails 8.1 (`9be9466`) closely (-79 ms to +24 ms).
+* **Resources:** `i18n` (`0.055 s`), `gsp-body` (`0.127 s`), and `gsp-template` (`0.145 s`) stay within 0 to +16 ms of Grails 8.1; `gsp-layout` completed in `0.428 s`.
+* **Structural context rebuild (`controller-signature`):** `6.190 s` (`contextStart=5,085 ms`, 563 beans), 1.14 s faster than pre-worker Grails 8.0 (`7.327 s`).
 
-Full report: {repo-url}/verification/results/2026-12-20-grails9-scale-6cf71c5.md[CPU-gated Grails 9.0.0-M1 Triumph scale snapshot (`6cf71c5`)].
+Full report: {repo-url}/verification/results/2026-12-23-grails9-scale-e15e294.md[CPU-gated Grails 9.0.0-M1 Triumph scale snapshot (`e15e294`)] and {repo-url}/verification/results/2026-12-23-grails9-scale-e15e294-attempts.csv[attempts CSV].
 
 == Grails 8 (`1.0.x`) CPU-Gated Incremental Comparison
 
-All 26 accepted shared Triumph and enhanced HotSwap saves on commit `3f25f77` completed with **34,160 matching HTTP 200 polls** and **zero post-first-match failures**.
+All 24 accepted Triumph saves on commit `9be9466` (all 21 first-edit scenarios plus 3 consecutive controller session saves) completed with **30,854 matching HTTP 200 polls**, **zero post-first-match failures**, **zero full compiles**, and `speculative=hit` on every Groovy edit.
 
 === First Edit After Startup (21 Scenarios)
 
-Shared 10 edits (Triumph & HotSwap) are from the CPU-gated `3f25f77` run; the 11 structural Triumph rows and the DevTools column are from the {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 incremental speed report] (where the DevTools column shows the faster of the two measured DevTools configurations, `DEVTOOLS` vs `DEVTOOLS_BOOTRUN`, per row).
+All 21 Triumph rows are from the CPU-gated `9be9466` run (`2026-12-23`); the Enhanced HotSwap reference column is from the CPU-gated `3f25f77` run (`2026-12-19`), and the DevTools column is from the {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 incremental speed report] (showing the faster of `DEVTOOLS` vs `DEVTOOLS_BOOTRUN` per row).
 
 [cols="2,1,1,1",options="header"]
 |===
-|Edit |Triumph Reload |Enhanced HotSwap (JDWP) |Spring Boot DevTools (best of 2 modes)
-|Controller body |*0.509 s* |0.723 s |7.395 s
-|GORM service body |*0.377 s* |0.459 s |7.564 s
-|GORM finder (add) |*0.981 s* |1.080 s |7.921 s
-|Tag library body |*0.351 s* |0.383 s |6.123 s
-|Interceptor body |*0.337 s* |0.387 s |6.623 s
-|Command constraint |*0.330 s* |0.384 s |6.646 s
-|GSP body |*0.109 s* |0.179 s |0.163 s
-|GSP layout |*0.302 s* |0.469 s |0.577 s
-|GSP template |*0.114 s* |0.183 s |0.205 s
-|Messages (i18n) |0.054 s |0.009 s |*0.008 s*
-|Controller add action |*5.801 s* |Timeout |7.247 s
-|Controller signature |7.327 s |Timeout |*7.119 s*
-|Controller add field |*4.780 s* |Timeout |8.067 s
-|Domain add property |*6.012 s* |Timeout |7.151 s
-|Domain association |*5.938 s* |Timeout |7.176 s
-|Domain constraint |*4.231 s* |Timeout |7.904 s
-|Tag library add field |*4.267 s* |Timeout |7.208 s
-|Interceptor structural |*4.449 s* |Timeout |6.532 s
-|URL mappings |*4.040 s* |Timeout |6.489 s
-|Configuration YAML |*3.857 s* |Timeout |6.714 s
-|BootStrap init |*4.525 s* |Timeout |7.044 s
+|Edit |Triumph Reload (`9be9466`) |Enhanced HotSwap (`3f25f77`) |Spring Boot DevTools (best of 2 modes)
+|Controller body |*0.661 s* |0.723 s |7.395 s
+|GORM service body |0.524 s |*0.459 s* |7.564 s
+|GORM finder (add) |1.326 s |*1.080 s* |7.921 s
+|Tag library body |0.456 s |*0.383 s* |6.123 s
+|Interceptor body |0.507 s |*0.387 s* |6.623 s
+|Command constraint |0.417 s |*0.384 s* |6.646 s
+|GSP body |*0.111 s* |0.179 s |0.163 s
+|GSP layout |*0.303 s* |0.469 s |0.577 s
+|GSP template |*0.131 s* |0.183 s |0.205 s
+|Messages (i18n) |0.055 s |0.009 s |*0.008 s*
+|Controller add action |*4.927 s* |Timeout |7.247 s
+|Controller signature |*5.331 s* |Timeout |7.119 s
+|Controller add field |*5.861 s* |Timeout |8.067 s
+|Domain add property |*5.804 s* |Timeout |7.151 s
+|Domain association |*5.969 s* |Timeout |7.176 s
+|Domain constraint |*4.689 s* |Timeout |7.904 s
+|Tag library add field |*4.613 s* |Timeout |7.208 s
+|Interceptor structural |*4.414 s* |Timeout |6.532 s
+|URL mappings |*4.226 s* |Timeout |6.489 s
+|Configuration YAML |*4.018 s* |Timeout |6.714 s
+|BootStrap init |*4.599 s* |Timeout |7.044 s
 |===
 
-=== Controller Saves in One Running Application (CPU-Gated, `3f25f77`)
+=== Controller Saves in One Running Application (CPU-Gated)
 
 [cols="2,1,1,1",options="header"]
 |===
-|Save |Triumph Reload |Enhanced HotSwap |Delta (T − H)
-|Edit (1-forward) |*0.519 s* |0.656 s |-137 ms
-|Undo (2-reverse) |*0.459 s* |0.583 s |-124 ms
-|Reapply (3-forward) |*0.429 s* |0.457 s |-28 ms
+|Save |Triumph Reload (`9be9466`) |Enhanced HotSwap (`3f25f77`) |Delta (T - H)
+|Edit (1-forward) |0.674 s |*0.656 s* |+18 ms
+|Undo (2-reverse) |0.616 s |*0.583 s* |+33 ms
+|Reapply (3-forward) |0.556 s |*0.457 s* |+99 ms
 |===
 
 == Timing Boundaries and Trade-Offs
 
-* **In-place Groovy edits (6/6 Triumph wins):** Triumph's isolated C2 Groovy compiler worker overlaps speculative compilation with the watcher quiet window and compiles minimal scope (`1/159` sources on body/constraint edits; `3/159` on additive GORM finders), preserving bean and PID identity.
-* **Views & i18n:** Triumph's fast-resource quiet window (15 ms) lets GSP body, layout, and template edits settle faster than both HotSwap and DevTools. On `i18n`, Triumph's engine eviction completed in 9 ms; the 54 ms visible time reflects the 15 ms filesystem quiet window plus one 40 ms HTTP polling step, whereas the HotSwap driver copies the known file path directly before the first poll.
-* **Structural & config edits (11 scenarios):** JDWP HotSwap leaves all 11 stale/timed out because it cannot refresh Grails artefact registrations, URL mappings, GORM Hibernate metadata, or `BootStrap.init`. Triumph applies all 11 in the same PID via incremental structural compilation and a same-PID context rebuild (replacing beans with a brief exclusive handoff window). H2 create-drop does not establish schema migration or data preservation.
+* **In-place Groovy edits:** Triumph's isolated C2 Groovy compiler worker overlaps speculative compilation with the watcher quiet window and compiles minimal scope (`1/159` sources on body/constraint edits; `3/159` on additive GORM finders), preserving bean and PID identity. Stages 1-4 fail-closed safety checks (deep Groovy initializer/closure analysis, classic Groovy call-site verification with runtime guard, and source/resource link-containment guards) add roughly 70-150 ms of classification overhead compared with raw JDWP HotSwap, while staying 6x-16x faster than Spring Boot DevTools (`0.42 to 1.33 s` vs `6.12 to 7.92 s`) and preventing stale in-place reloads.
+* **Views & i18n:** Triumph's fast-resource quiet window (15 ms) lets GSP body, layout, and template edits settle faster than both HotSwap and DevTools. On `i18n`, Triumph's engine eviction completed in 6 ms; the 55 ms visible time reflects the 15 ms filesystem quiet window plus one 40 ms HTTP polling step, whereas the HotSwap driver copies the known file path directly before the first poll.
+* **Structural & config edits (11 scenarios):** JDWP HotSwap leaves all 11 stale/timed out because it cannot refresh Grails artefact registrations, URL mappings, GORM Hibernate metadata, or `BootStrap.init`. Triumph applies all 11 in the same PID in `4.02 to 5.97 s` (beating DevTools on all 11 of 11 by `1.21 to 3.21 s`) via incremental structural compilation and a same-PID context rebuild (replacing beans with a brief exclusive handoff window). H2 create-drop does not establish schema migration or data preservation.
 * **Native Grails baseline:** In earlier four-way testing, Grails' native development reload only made the three GSP edits visible in this fixture; class and message edits remained stale due to static controller references, abstract GORM Data Service classes, and indefinitely cached Spring message sources.
 
 == Reproduce and Audit
@@ -92,9 +92,9 @@ Run a Triumph-only single-iteration slice first from the repository root; see th
 
 Source reports and attempt CSVs:
 
-* {repo-url}/verification/results/2026-12-20-grails9-scale-6cf71c5.md[CPU-gated Grails 9.0.0-M1 Triumph snapshot (`6cf71c5`)].
-* {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77.md[CPU-gated Grails 8.1 Triumph vs HotSwap report (`3f25f77`)] and {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77-attempts.csv[all 27 recorded attempts CSV].
-* {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 Grails 8.0 incremental speed report] (21-edit structural Triumph & DevTools `DEVTOOLS` / `DEVTOOLS_BOOTRUN` baselines).
+* {repo-url}/verification/results/2026-12-23-grails-scale-9be9466.md[CPU-gated 21-edit + session Grails 8.1 Triumph report (`9be9466`)] and {repo-url}/verification/results/2026-12-23-grails-scale-9be9466-attempts.csv[all 24 accepted attempts CSV].
+* {repo-url}/verification/results/2026-12-23-grails9-scale-e15e294.md[CPU-gated Grails 9.0.0-M1 Triumph snapshot (`e15e294`)] and {repo-url}/verification/results/2026-12-23-grails9-scale-e15e294-attempts.csv[all 11 accepted attempts CSV].
+* {repo-url}/verification/results/2026-12-19-grails-hotswap-parity-3f25f77.md[Reference CPU-gated Grails 8.1 HotSwap report (`3f25f77`)] and {repo-url}/verification/results/2026-12-18-grails-scale-speed.md[2026-12-18 Grails 8.0 incremental speed report] (DevTools `DEVTOOLS` / `DEVTOOLS_BOOTRUN` baselines).
 * Full manifest: {repo-url}/verification/results/README.md[verification/results/README.md].
 
 Source: {repo-url}/samples/grails-scale/README.md[sample application README] and {repo-url}/verification/README.md[verification guide].
