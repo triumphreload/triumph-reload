@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A literal edit in a Grails service or tag library that runs only during requests reloads in place again when the application is compiled with classic Groovy call sites (`groovy-callsite`), instead of rebuilding the context.
 - Spring Boot context rebuilds now run the application's own `main` method and `SpringApplication` again instead of refreshing a bare context. `@Scheduled` methods, eager beans, `ApplicationArguments`, runners, initializers, and extra sources keep working after a rebuild, and WebFlux applications rebuild with a reactive context.
 - Beans are no longer forced lazy during a Spring rebuild. Set `-Dtriumph.reload.spring.lazyInitialization=true` to opt in; `@Lazy(false)` and `LazyInitializationExcludeFilter` are honored.
 - Grails rebuilds load classes from dependency jars and included projects that share a package prefix with the application. Deleted application classes still fail to load, also when a parent class loader doesn't tell where a class comes from.
