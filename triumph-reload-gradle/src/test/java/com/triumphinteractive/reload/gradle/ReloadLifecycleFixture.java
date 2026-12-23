@@ -216,6 +216,7 @@ final class ReloadLifecycleFixture {
         if (isolatedMavenRepo != null) {
             command.add("-Dmaven.repo.local=" + isolatedMavenRepo.toAbsolutePath());
         }
+        command.addAll(ConsumerBuild.frameworkArguments());
         command.add("triumphReloadRun");
         command.add("--no-daemon");
         command.add("--console=plain");

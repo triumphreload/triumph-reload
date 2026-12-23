@@ -8,13 +8,13 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * In-process fan-out for browser events. Publishing does not start a thread. Each connected
- * browser blocks on its own servlet thread.
+ * In-process fan-out for browser events. Publishing only queues an event for each connected browser and
+ * wakes whatever writes to it. It never waits for a browser.
  */
 public final class BrowserEventBus {
     private final AtomicLong sequence = new AtomicLong();
     private final AtomicReference<BrowserEvent> last = new AtomicReference<>();
-    private final List<LinkedBlockingQueue<BrowserEvent>> subscribers = new CopyOnWriteArrayList<>();
+    private final List<Subscriber> subscribers = new CopyOnWriteArrayList<>();
 
     /**
      * Publishes one terminal event and wakes connected browsers.
@@ -26,11 +26,14 @@ public final class BrowserEventBus {
     public synchronized BrowserEvent publish(final String type, final String data) {
         final BrowserEvent event = new BrowserEvent(Long.toString(sequence.incrementAndGet()), type, data);
         last.set(event);
-        for (final LinkedBlockingQueue<BrowserEvent> subscriber : subscribers) {
-            if (!subscriber.offer(event)) {
-                subscriber.clear();
-                subscriber.offer(new BrowserEvent(event.id(), "reload", "{}"));
+        for (final Subscriber subscriber : subscribers) {
+            final LinkedBlockingQueue<BrowserEvent> queue = subscriber.queue();
+            if (!queue.offer(event)) {
+                queue.clear();
+                queue.offer(new BrowserEvent(event.id(), "reload", "{}"));
+                subscriber.overflow().run();
             }
+            subscriber.wakeUp().run();
         }
         return event;
     }
@@ -76,9 +79,25 @@ public final class BrowserEventBus {
      * @return a queue that receives later events
      */
     public LinkedBlockingQueue<BrowserEvent> subscribe() {
+        return subscribe(() -> { }, () -> { });
+    }
+
+    /**
+     * Registers a subscriber queue whose owner doesn't wait in {@link #poll}.
+     *
+     * @param wakeUp called on the publishing thread after each new event. It must not block or throw.
+     * @param overflow called before {@code wakeUp} when a full queue was replaced by one full reload, under the
+     *     same conditions
+     * @return a queue that receives later events
+     */
+    LinkedBlockingQueue<BrowserEvent> subscribe(final Runnable wakeUp, final Runnable overflow) {
         final LinkedBlockingQueue<BrowserEvent> queue = new LinkedBlockingQueue<>(32);
-        subscribers.add(queue);
+        subscribers.add(new Subscriber(queue, wakeUp, overflow));
         return queue;
+    }
+
+    int subscriberCount() {
+        return subscribers.size();
     }
 
     /**
@@ -87,7 +106,7 @@ public final class BrowserEventBus {
      * @param queue the queue returned by {@link #subscribe}
      */
     public void unsubscribe(final LinkedBlockingQueue<BrowserEvent> queue) {
-        subscribers.remove(queue);
+        subscribers.removeIf(subscriber -> subscriber.queue() == queue);
     }
 
     /**
@@ -107,6 +126,9 @@ public final class BrowserEventBus {
     void clear() {
         last.set(null);
         sequence.set(0L);
+    }
+
+    private record Subscriber(LinkedBlockingQueue<BrowserEvent> queue, Runnable wakeUp, Runnable overflow) {
     }
 
     /**

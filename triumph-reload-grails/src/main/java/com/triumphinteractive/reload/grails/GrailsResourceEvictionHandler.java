@@ -9,8 +9,11 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
+import com.triumphinteractive.reload.core.FatalErrors;
 import com.triumphinteractive.reload.engine.EvictionOutcome;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.ResourceEvictionHandler;
 
 /** Routes tier 0 resource changes to Grails' GSP and tag-library caches. */
@@ -67,10 +70,24 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
      */
     @Override
     public EvictionOutcome evict(final List<Path> changedResources) {
+        return evict(changedResources, content -> { });
+    }
+
+    /**
+     * Evicts the same caches as {@link #evict(List)} and reports the published bytes and deletions.
+     *
+     * @param changedResources immutable changed resources
+     * @param published receives what a successful eviction wrote to the runtime output
+     * @return a non-null truthful eviction outcome
+     */
+    @Override
+    public EvictionOutcome evict(final List<Path> changedResources, final Consumer<PublishedContent> published) {
+        Objects.requireNonNull(published, "published");
         final long startedAt = System.nanoTime();
         final List<Path> resources = List.copyOf(Objects.requireNonNull(changedResources, "changedResources"));
         ResourcePublisher.PublishedResources publication = ResourcePublisher.PublishedResources.none();
         GrailsPluginChangeBridge.Dispatch pluginDispatch = GrailsPluginChangeBridge.Dispatch.none();
+        boolean rollbackAttempted = false;
         try {
             publication = Objects.requireNonNull(resourcePublisher.publish(resources), "resource publication");
             final List<GrailsOperationResult> operations = new ArrayList<>();
@@ -88,6 +105,7 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
                     final String detail = !result.successful()
                         ? "Grails resource cache eviction degraded: " + String.join("; ", result.failures())
                         : "The active Grails context exposes no owning cache for the changed resources.";
+                    rollbackAttempted = true;
                     return failAndRollback(publication, pluginDispatch, resources, result.completedCount(),
                         startedAt, detail);
                 }
@@ -95,10 +113,12 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
             pluginDispatch = pluginChanges.dispatch(resources, List.of());
             final GrailsOperationResult plugins = pluginDispatch.result();
             if (!plugins.successful()) {
+                rollbackAttempted = true;
                 return failAndRollback(publication, pluginDispatch, resources, plugins.completedCount(), startedAt,
                     "Grails plugin refresh failed: " + String.join("; ", plugins.failures()));
             }
             publication.commit();
+            published.accept(publication.publishedContent());
             if (operations.isEmpty()) {
                 return record(EvictionOutcome.success(plugins.completedCount(), elapsed(startedAt),
                     "Published direct resources; no Grails framework cache owns this batch."));
@@ -117,6 +137,20 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
         } catch (final IOException | RuntimeException exception) {
             return failAndRollback(publication, pluginDispatch, resources, 0, startedAt,
                 "Grails resource publication or cache eviction failed: " + describe(exception));
+        } catch (final Error error) {
+            if (!FatalErrors.isFatal(error)) {
+                return failAndRollback(publication, pluginDispatch, resources, 0, startedAt,
+                    "Grails resource publication or cache eviction failed: " + describe(error));
+            }
+            // The error must reach the engine, but the rejected files must not stay published.
+            if (!rollbackAttempted) {
+                try {
+                    publication.rollback();
+                } catch (final IOException | RuntimeException | Error rollbackFailure) {
+                    FatalErrors.combine(error, rollbackFailure);
+                }
+            }
+            throw error;
         }
     }
 
@@ -145,7 +179,8 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
         Throwable rollbackFailure = null;
         try {
             publication.rollback();
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final Throwable failure) {
+            FatalErrors.rethrow(failure);
             rollbackFailure = failure;
         }
         final GrailsOperationResult reconciliation = reconcileOwningCaches(resources);
@@ -174,7 +209,8 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
     ) {
         try {
             return Objects.requireNonNull(pluginDispatch.renotifyAfterRollback(publication), "plugin re-notification result");
-        } catch (final RuntimeException failure) {
+        } catch (final Throwable failure) {
+            FatalErrors.rethrow(failure);
             return GrailsOperationResult.failed(describe(failure));
         }
     }
@@ -198,7 +234,9 @@ public final class GrailsResourceEvictionHandler implements ResourceEvictionHand
             final GrailsOperationResult result = Objects.requireNonNull(reconciliation.get(), operation + " result");
             return result.successful() ? result : GrailsOperationResult.failed(
                 operation + " failed: " + String.join("; ", result.failures()));
-        } catch (final RuntimeException failure) {
+        } catch (final Throwable failure) {
+            // An escaping linkage error would look like an ordinary failure although the cache is stale.
+            FatalErrors.rethrow(failure);
             return GrailsOperationResult.failed(operation + " failed: " + describe(failure));
         }
     }

@@ -8,6 +8,14 @@ import java.util.Objects;
  *
  * <p>A successful result always describes a fresh context because Spring's one-refresh constraint
  * prohibits refreshing a previous context in place.</p>
+ *
+ * @param success whether the replacement context is active
+ * @param duration time spent on the rebuild
+ * @param beanDefinitionCount bean definitions in the active context, or 0 after a failure
+ * @param cachedDefinitionSnapshotHit kept for compatibility. {@link ContextRebuilder} always reports {@code false}
+ * @param failureReason why the rebuild failed, or an empty string
+ * @param cachedDefinitionSnapshotMeasured kept for compatibility. {@link ContextRebuilder} always reports
+ *     {@code false}
  */
 public record RebuildResult(
         boolean success,

@@ -214,6 +214,107 @@ final class DefinedClassBytesTest {
         assertEquals(0, cache.size());
     }
 
+    @Test
+    void retentionEvictsTheLeastRecentlyUsedClassAndNeverTheNewest() {
+        final var retained = new DefinedClassBytes.RetainedBytes(3, 100);
+        retained.put(String.class, new byte[] {1});
+        retained.put(Integer.class, new byte[] {2});
+        retained.put(Long.class, new byte[] {3});
+        assertArrayEquals(new byte[] {1}, retained.get(String.class));
+
+        retained.put(Short.class, new byte[] {4});
+        assertFalse(retained.contains(Integer.class), "Integer was used least recently");
+        retained.put(Byte.class, new byte[] {5});
+        assertFalse(retained.contains(Long.class));
+
+        assertTrue(retained.contains(String.class));
+        assertTrue(retained.contains(Short.class));
+        assertTrue(retained.contains(Byte.class));
+        assertEquals(3, retained.size());
+        assertEquals(3, retained.totalBytes());
+    }
+
+    @Test
+    void retentionEvictsInOrderUntilTheNewestClassFitsTheByteLimit() {
+        final var retained = new DefinedClassBytes.RetainedBytes(100, 10);
+        retained.put(String.class, new byte[4]);
+        retained.put(Integer.class, new byte[4]);
+        retained.put(Long.class, new byte[2]);
+        assertEquals(10, retained.totalBytes());
+
+        retained.put(Short.class, new byte[7]);
+
+        assertFalse(retained.contains(String.class));
+        assertFalse(retained.contains(Integer.class));
+        assertTrue(retained.contains(Long.class));
+        assertTrue(retained.contains(Short.class));
+        assertEquals(9, retained.totalBytes());
+    }
+
+    @Test
+    void retentionCountsOnlyTheCurrentBytesOfAReplacedClass() {
+        final var retained = new DefinedClassBytes.RetainedBytes(100, 10);
+        retained.put(String.class, new byte[4]);
+        retained.put(Integer.class, new byte[4]);
+
+        retained.put(String.class, new byte[6]);
+        assertEquals(10, retained.totalBytes());
+        assertEquals(2, retained.size());
+        retained.put(String.class, new byte[1]);
+        assertEquals(5, retained.totalBytes());
+
+        retained.put(Long.class, new byte[6]);
+        assertFalse(retained.contains(Integer.class), "replacing String made it newer than Integer");
+        assertTrue(retained.contains(String.class));
+
+        retained.remove(String.class);
+        retained.remove(String.class);
+        assertEquals(6, retained.totalBytes());
+        retained.removeIf(type -> type == Long.class);
+        assertEquals(0, retained.totalBytes());
+        assertEquals(0, retained.size());
+    }
+
+    @Test
+    void retentionDropsAClassThatAloneExceedsTheLimitWithoutEvictingOthers() {
+        final var retained = new DefinedClassBytes.RetainedBytes(100, 10);
+        retained.put(String.class, new byte[4]);
+        retained.put(Integer.class, new byte[4]);
+
+        retained.put(Integer.class, new byte[11]);
+
+        assertTrue(retained.contains(String.class));
+        assertFalse(retained.contains(Integer.class), "outdated bytes must not outlive the replacement");
+        assertEquals(4, retained.totalBytes());
+        retained.put(Long.class, new byte[10]);
+        assertTrue(retained.contains(Long.class));
+        assertEquals(10, retained.totalBytes());
+    }
+
+    @Test
+    void retentionReleasesUnloadedClasses() throws Exception {
+        final var retained = new DefinedClassBytes.RetainedBytes(100, 100);
+        final var unloaded = retainUnreachableClass(retained);
+        retained.put(String.class, new byte[4]);
+
+        final long deadline = System.nanoTime() + java.time.Duration.ofSeconds(20).toNanos();
+        while (retained.totalBytes() != 4 && System.nanoTime() < deadline) {
+            System.gc();
+            Thread.sleep(20);
+        }
+
+        assertEquals(null, unloaded.get());
+        assertEquals(4, retained.totalBytes());
+        assertEquals(1, retained.size());
+    }
+
+    private static java.lang.ref.WeakReference<Class<?>> retainUnreachableClass(
+        final DefinedClassBytes.RetainedBytes retained) throws Exception {
+        final Class<?> type = type();
+        retained.put(type, new byte[7]);
+        return new java.lang.ref.WeakReference<>(type);
+    }
+
     private static Class<?> type() throws Exception {
         return new DefinitionLoadingProbe.Loader().define(DefinitionLoadingProbe.bytes("probe/Single"));
     }

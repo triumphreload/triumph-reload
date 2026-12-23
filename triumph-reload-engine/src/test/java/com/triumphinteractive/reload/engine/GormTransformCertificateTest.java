@@ -2,6 +2,7 @@ package com.triumphinteractive.reload.engine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URL;
@@ -22,7 +23,7 @@ final class GormTransformCertificateTest {
     @Test
     void bundledManifestLoadsAllCertifiedDistributionsAndGrailsCoreHash() {
         final var manifest = GormTransformCertificate.bundledManifest();
-        assertEquals(152, manifest.distributions().size());
+        assertEquals(166, manifest.distributions().size());
         assertEquals(3, manifest.grailsCoreHashes().size());
         // Grails 8.0.0 + Groovy 5.1.3
         assertTrue(manifest.grailsCoreHashes().contains("b8a5a51b6799e0a6a85988392502a9986e25efdd"));
@@ -36,6 +37,17 @@ final class GormTransformCertificateTest {
         assertTrue(manifest.grailsCoreHashes().contains("8a0c2be583d1d1e3968722c42699183bbb7c29bd"));
         assertTrue(manifest.distributions().contains("8a0c2be583d1d1e3968722c42699183bbb7c29bd"));
         assertTrue(manifest.distributions().contains("721a7cf16850680819e1c4fd6dc297687b390e8c"));
+        // Groovy 6.0.2, which applications can select ahead of grails-bom
+        assertTrue(manifest.distributions().contains("b7b181919aae133f4ec0f9654025a046e65a89a5"));
+        assertTrue(manifest.distributions().contains("55a46136f48203286a3bc0b1bebacda156115feb"));
+    }
+
+    /** Fails for a Groovy version, such as a -PgroovyVersion override, whose JAR was not certified yet. */
+    @Test
+    void theGroovyVersionUnderTestIsCertified() throws Exception {
+        final Path groovy = Path.of(groovy.lang.GroovyClassLoader.class.getProtectionDomain().getCodeSource()
+            .getLocation().toURI());
+        assertNotNull(GormTransformCertificate.verifyCertifiedJar(groovy), groovy::toString);
     }
 
     @Test

@@ -23,6 +23,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -206,6 +207,55 @@ class GrailsPluginChangeBridgeTest {
         assertFalse(outcome.success());
         assertFalse(outcome.terminal(), outcome::detail);
         assertEquals("v1", cache.get());
+        assertEquals(List.of(source, source), events);
+    }
+
+    @Test
+    void identityPreservingRollbackRenotificationPropagatesFatalError(@TempDir final Path directory) throws Exception {
+        final Path source = directory.resolve("app.css");
+        Files.writeString(source, "v1");
+        final AtomicInteger rollbacks = new AtomicInteger();
+        final List<Path> events = new ArrayList<>();
+        final OutOfMemoryError fatal = new OutOfMemoryError("simulated during re-notification");
+        final ResourcePublisher publisher = paths -> {
+            Files.writeString(source, "v2");
+            return new ResourcePublisher.PublishedResources() {
+                @Override
+                public void commit() { }
+
+                @Override
+                public void rollback() throws IOException {
+                    rollbacks.incrementAndGet();
+                    Files.writeString(source, "v1");
+                }
+
+                @Override
+                public Optional<Path> restoredResource(final Path changed) { return Optional.of(source); }
+            };
+        };
+        final GrailsPlugin failingOnRenotify = (GrailsPlugin) Proxy.newProxyInstance(
+            GrailsPlugin.class.getClassLoader(), new Class<?>[] {GrailsPlugin.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getName" -> "source-reader";
+                case "hasInterestInChange" -> source.toString().equals(args[0]);
+                case "notifyOfEvent" -> {
+                    final FileSystemResource resource = (FileSystemResource) args[1];
+                    events.add(resource.getFile().toPath());
+                    if (events.size() == 1) {
+                        throw new IllegalStateException("reject first generation");
+                    }
+                    throw fatal;
+                }
+                default -> defaultValue(method.getReturnType());
+            });
+        final GrailsResourceEvictionHandler handler = new GrailsResourceEvictionHandler(
+            recordingRuntime(new ArrayList<>()), publisher,
+            new GrailsPluginChangeBridge(() -> manager(failingOnRenotify)));
+
+        final OutOfMemoryError thrown = assertThrows(OutOfMemoryError.class, () -> handler.evict(List.of(source)));
+        assertSame(fatal, thrown);
+        assertEquals(1, rollbacks.get(), "resource rollback must run once before fatal re-notification propagates");
+        assertEquals("v1", Files.readString(source));
         assertEquals(List.of(source, source), events);
     }
 

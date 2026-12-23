@@ -77,6 +77,14 @@ plugins {
 
 The plugin selects JBR for `bootRun` (leaving your compilation JDK unchanged), attaches `-XX:+AllowEnhancedClassRedefinition` and the Triumph `-javaagent`, adds the matching Grails or Spring adapter, and configures source roots and watch defaults. Select JBR 25 with `-Ptriumph.reload.jbr-version=25`, or inspect the active setup with `./gradlew triumphReloadInfo`.
 
+Triumph watches Java and Groovy sources, views, configuration, and common web assets. Starting with the release after `2.0.0-M2`, you can add other file types, such as `json` or `sql`, with `triumphReload.additionalWatchedExtensions = ['json', 'sql']`. In `2.0.0-M2` itself, that property doesn't exist and fails the build. The [configuration guide](docs-site/modules/ROOT/pages/configuration.adoc) lists the default extensions.
+
+### Multi-project builds
+
+Apply the plugin to the runnable application module only. Triumph watches that project's own source roots, not the projects it depends on. After a change in a sibling project, restart `bootRun`: Gradle rebuilds the sibling and the application picks it up.
+
+Don't add a sibling's directories to `triumphReload.sourceRoots`. Triumph has one class output, so it would compile the sibling's classes into the application's output, where they shadow the real ones. See [multi-project builds](docs-site/modules/ROOT/pages/configuration.adoc#multi-project-builds) for a sample setup.
+
 ## How edits reload
 
 | Change type | Reload path | Typical time (50-domain Grails 8 app) |
@@ -108,6 +116,7 @@ Loopback-only browser feedback is enabled by default under `/__triumph` when Tri
 By default (`-Dtriumph.reload.groovyWorker=auto`), Triumph keeps a warm C2 Groovy compiler worker JVM (`-Xmx768m`) alive across edits and compatible same-PID context rebuilds whenever the Groovy compiler is present, the classpath audit finds no competing/shadowing classes, and active AST transforms match the certified allowlist. Pure Java projects, custom classloaders, and uncertified AST transforms fail closed to the in-process compiler automatically.
 
 - Override modes: `auto` (default), `enabled` (opt-in without transform certification), `verify` (compiles remotely and in-process and asserts identical output), or `off` (always compile in-process).
+- If the worker can't start, times out, or answers incorrectly, `auto` logs the cause once and compiles in-process for the rest of the session; `enabled` and `verify` fail the save with the cause. Adjust the limits with `-Dtriumph.reload.groovyWorker.timeoutSeconds` (default `45`) and `-Dtriumph.reload.groovyWorker.maxHeap` (default `768m`).
 - In larger Grails apps (20+ sources), startup baseline preparation runs asynchronously in the background (`-Dtriumph.reload.baselineWarmup=async`, default) so `bootRun` serves requests immediately.
 
 ## Documentation and verification

@@ -62,11 +62,13 @@ public final class TriumphReloadLauncher {
         return engine;
     }
 
-    private static List<Path> sourceRoots() {
-        return Arrays.stream(requiredProperty(SOURCE_ROOTS).split(";"))
-            .map(Path::of)
-            .filter(Files::isDirectory)
-            .toList();
+    /** Returns every configured root. The watcher picks up a root that does not exist yet once it is created. */
+    static List<Path> sourceRoots() {
+        final List<Path> roots = Arrays.stream(requiredProperty(SOURCE_ROOTS).split(";")).map(Path::of).toList();
+        if (roots.stream().noneMatch(Files::isDirectory)) {
+            throw new IllegalStateException("Triumph Reload source roots are missing or not directories");
+        }
+        return roots;
     }
 
     private static long longProperty(final String propertyName) {

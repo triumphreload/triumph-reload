@@ -3,6 +3,7 @@ package com.triumphinteractive.reload.grails;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -27,10 +28,177 @@ class GrailsReloadClassLoaderTest {
 
         try (URLClassLoader parent = new URLClassLoader(
                 new java.net.URL[] {parentOutput.toUri().toURL()}, getClass().getClassLoader());
-             GrailsReloadClassLoader loader = loader(childOutput, parent)) {
+             GrailsReloadClassLoader loader = loader(childOutput, parent, parentOutput)) {
             assertThrows(ClassNotFoundException.class,
                 () -> loader.loadClass("com.example.app.DeletedService"));
+            assertNull(loader.getResource("com/example/app/DeletedService.class"));
         }
+    }
+
+    @Test
+    void aDependencyJarMaySharePackagesWithTheApplication(@TempDir final Path temporaryDirectory) throws Exception {
+        final String shared = "com.example.app.lib.Shared";
+        final String resource = "com/example/app/lib/Shared.class";
+        final Path output = temporaryDirectory.resolve("classes with space");
+        final Path jar = jar(temporaryDirectory, shared, "jar");
+        compile(output, "com.example.app.Service", "application");
+
+        try (URLClassLoader parent = new URLClassLoader(
+                new java.net.URL[] {output.toUri().toURL(), jar.toUri().toURL()}, getClass().getClassLoader());
+             GrailsReloadClassLoader loader = loader(output, parent)) {
+            assertEquals("jar", message(loader.loadClass(shared)));
+            assertSame(parent.loadClass(shared), loader.loadClass(shared), "a dependency keeps its warm class");
+            assertSame(parent.loadClass(shared), loader.getParent().loadClass(shared));
+            assertSame(loader, loader.loadClass("com.example.app.Service").getClassLoader());
+            assertThrows(ClassNotFoundException.class, () -> loader.getParent().loadClass("com.example.app.Service"));
+
+            assertEquals(parent.getResource(resource), loader.getResource(resource));
+            assertEquals(List.of(parent.getResource(resource)), Collections.list(loader.getResources(resource)));
+            assertThrows(ClassNotFoundException.class, () -> loader.loadClass("com.example.app.lib.Missing"));
+        }
+    }
+
+    @Test
+    void aDependencyDirectoryOutsideTheApplicationOutputIsVisible(@TempDir final Path temporaryDirectory)
+        throws Exception {
+        final Path output = Files.createDirectories(temporaryDirectory.resolve("classes"));
+        // The name only starts like the output, so it must not count as a part of it.
+        final Path dependency = temporaryDirectory.resolve("classes-of-another-project");
+        compile(dependency, "com.example.app.lib.Shared", "directory");
+
+        try (URLClassLoader parent = new URLClassLoader(
+                new java.net.URL[] {dependency.toUri().toURL()}, getClass().getClassLoader());
+             GrailsReloadClassLoader loader = loader(output, parent)) {
+            assertEquals("directory", message(loader.loadClass("com.example.app.lib.Shared")));
+        }
+    }
+
+    @Test
+    void aDeletedClassStaysAbsentAlthoughTheParentLoadedItBefore(@TempDir final Path temporaryDirectory)
+        throws Exception {
+        final String deleted = "com.example.app.DeletedService";
+        final Path output = temporaryDirectory.resolve("classes");
+        compile(output, deleted, "application");
+        // A jar with the same class must not make the parent return its cached application class.
+        final Path jar = jar(temporaryDirectory, deleted, "jar");
+
+        try (URLClassLoader parent = new URLClassLoader(
+                new java.net.URL[] {output.toUri().toURL(), jar.toUri().toURL()}, getClass().getClassLoader())) {
+            assertEquals("application", message(parent.loadClass(deleted)));
+            Files.delete(output.resolve("com/example/app/DeletedService.class"));
+            try (GrailsReloadClassLoader loader = loader(output, parent)) {
+                assertThrows(ClassNotFoundException.class, () -> loader.loadClass(deleted));
+                assertThrows(ClassNotFoundException.class, () -> loader.getParent().loadClass(deleted));
+            }
+        }
+    }
+
+    /** Defines the classes of a directory like many custom loaders do, without saying where they come from. */
+    private static final class AnonymousOriginLoader extends URLClassLoader {
+        private final Path directory;
+        private final java.security.ProtectionDomain domain;
+
+        private AnonymousOriginLoader(
+            final Path directory, final Path dependency, final java.security.ProtectionDomain domain) throws Exception {
+            super(new java.net.URL[] {dependency.toUri().toURL()}, GrailsReloadClassLoaderTest.class.getClassLoader());
+            this.directory = directory;
+            this.domain = domain;
+        }
+
+        @Override
+        protected Class<?> findClass(final String name) throws ClassNotFoundException {
+            final Path file = directory.resolve(name.replace('.', '/') + ".class");
+            if (!Files.exists(file)) {
+                return super.findClass(name);
+            }
+            try {
+                final byte[] bytes = Files.readAllBytes(file);
+                return defineClass(name, bytes, 0, bytes.length, domain);
+            } catch (final java.io.IOException failure) {
+                throw new ClassNotFoundException(name, failure);
+            }
+        }
+    }
+
+    @Test
+    void aDeletedClassStaysAbsentWhenTheParentDoesNotKnowWhereItCameFrom(@TempDir final Path temporaryDirectory)
+        throws Exception {
+        final String deleted = "com.example.app.DeletedService";
+        final Path output = temporaryDirectory.resolve("classes");
+        compile(output, deleted, "application");
+        final Path jar = jar(temporaryDirectory, deleted, "jar");
+        final var withoutLocation = new java.security.ProtectionDomain(
+            new java.security.CodeSource(null, (java.security.cert.Certificate[]) null), null);
+
+        for (final java.security.ProtectionDomain domain
+            : new java.security.ProtectionDomain[] {null, withoutLocation}) {
+            compile(output, deleted, "application");
+            try (AnonymousOriginLoader parent = new AnonymousOriginLoader(output, jar, domain)) {
+                assertEquals("application", message(parent.loadClass(deleted)));
+                Files.delete(output.resolve("com/example/app/DeletedService.class"));
+                try (GrailsReloadClassLoader loader = loader(output, parent)) {
+                    // The jar still offers the class, so only the origin of the loaded one can give it away.
+                    assertTrue(parent.getResource("com/example/app/DeletedService.class") != null);
+                    assertThrows(ClassNotFoundException.class, () -> loader.loadClass(deleted));
+                    assertThrows(ClassNotFoundException.class, () -> loader.getParent().loadClass(deleted));
+                }
+            }
+        }
+    }
+
+    @Test
+    void theApplicationClassWinsOverTheSameClassInAJar(@TempDir final Path temporaryDirectory) throws Exception {
+        final String name = "com.example.app.Service";
+        final Path output = temporaryDirectory.resolve("classes");
+        compile(output, name, "application");
+        final Path jar = jar(temporaryDirectory, name, "jar");
+
+        try (URLClassLoader parent = new URLClassLoader(
+                new java.net.URL[] {jar.toUri().toURL()}, getClass().getClassLoader());
+             GrailsReloadClassLoader loader = loader(output, parent)) {
+            assertEquals("application", message(loader.loadClass(name)));
+            assertEquals(output.resolve("com/example/app/Service.class").toUri().toURL(),
+                loader.getResource("com/example/app/Service.class"));
+        }
+    }
+
+    @Test
+    void anApplicationOutputReachedThroughALinkStaysHidden(@TempDir final Path temporaryDirectory) throws Exception {
+        final Path output = temporaryDirectory.resolve("classes");
+        compile(output, "com.example.app.Service", "application");
+        final Path empty = Files.createDirectories(temporaryDirectory.resolve("fresh"));
+        final Path link = directoryLink(temporaryDirectory.resolve("linked"), output);
+
+        try (URLClassLoader parent = new URLClassLoader(
+                new java.net.URL[] {link.toUri().toURL()}, getClass().getClassLoader());
+             GrailsReloadClassLoader loader = loader(empty, parent, output)) {
+            assertThrows(ClassNotFoundException.class, () -> loader.loadClass("com.example.app.Service"));
+        }
+        try (URLClassLoader parent = new URLClassLoader(
+                new java.net.URL[] {output.toUri().toURL()}, getClass().getClassLoader());
+             GrailsReloadClassLoader loader = loader(empty, parent, link)) {
+            assertThrows(ClassNotFoundException.class, () -> loader.loadClass("com.example.app.Service"));
+        } finally {
+            Files.delete(link);
+        }
+    }
+
+    @Test
+    void classifiesLocationsByTheFileTheyComeFrom(@TempDir final Path temporaryDirectory) throws Exception {
+        final Path output = Files.createDirectories(temporaryDirectory.resolve("out put"));
+        final Path inside = Files.writeString(output.resolve("inside.jar"), "x");
+        final Path outside = Files.writeString(temporaryDirectory.resolve("out side.jar"), "x");
+        final ApplicationOutputs outputs = new ApplicationOutputs(
+            List.of(output, temporaryDirectory.resolve("not-created")));
+
+        assertFalse(outputs.isExternal(null));
+        assertFalse(outputs.isExternal(output.toUri().toURL()));
+        assertFalse(outputs.isExternal(url("jar:" + inside.toUri() + "!/A.class")));
+        assertFalse(outputs.isExternal(temporaryDirectory.resolve("vanished/A.class").toUri().toURL()));
+        assertTrue(outputs.isExternal(url("jar:" + outside.toUri() + "!/A.class")));
+        assertTrue(outputs.isExternal(url(outside.toUri().toString().replace("%20", " ").replace("file:///", "file:/"))));
+        assertFalse(outputs.isExternal(url(inside.toUri().toString().replace("%20", " ").replace("file:///", "file:/"))));
+        assertTrue(outputs.isExternal(url("jrt:/java.base/java/lang/String.class")));
     }
 
     @Test
@@ -66,7 +234,7 @@ class GrailsReloadClassLoaderTest {
 
         try (URLClassLoader parent = new URLClassLoader(
                 new java.net.URL[] {parentOutput.toUri().toURL()}, getClass().getClassLoader());
-             GrailsReloadClassLoader loader = loader(childOutput, parent)) {
+             GrailsReloadClassLoader loader = loader(childOutput, parent, parentOutput)) {
             final Class<?> previous = parent.loadClass(className);
             final Class<?> replacement = loader.loadClass(className);
 
@@ -226,6 +394,47 @@ class GrailsReloadClassLoaderTest {
     private static GrailsReloadClassLoader loader(final Path output, final ClassLoader parent) throws Exception {
         return new GrailsReloadClassLoader(
             List.of(output.toUri().toURL()), parent, Set.of("com.example.app."));
+    }
+
+    /** A loader for an application whose old classes came from another output directory. */
+    private static GrailsReloadClassLoader loader(
+        final Path output,
+        final ClassLoader parent,
+        final Path previousOutput
+    ) throws Exception {
+        return GrailsReloadClassLoader.forReplacement(
+            List.of(output.toUri().toURL()), parent, Set.of("com.example.app."), List.of(output, previousOutput));
+    }
+
+    /** Keeps unescaped characters, which {@code URI.toURL} would reject. */
+    @SuppressWarnings("deprecation")
+    private static java.net.URL url(final String text) throws Exception {
+        return new java.net.URL(text);
+    }
+
+    private static Path jar(final Path directory, final String className, final String message) throws Exception {
+        final Path classes = directory.resolve("jar-classes");
+        compile(classes, className, message);
+        final Path jar = directory.resolve("shared library.jar");
+        final String entry = className.replace('.', '/') + ".class";
+        try (var output = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            output.putNextEntry(new java.util.jar.JarEntry(entry));
+            output.write(Files.readAllBytes(classes.resolve(entry)));
+            output.closeEntry();
+        }
+        return jar;
+    }
+
+    /** Creates a junction on Windows, which needs no privilege, and a symbolic link elsewhere. */
+    private static Path directoryLink(final Path link, final Path target) throws Exception {
+        if (!System.getProperty("os.name").startsWith("Windows")) {
+            return Files.createSymbolicLink(link, target);
+        }
+        final Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString())
+            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        assertTrue(process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), "mklink did not finish");
+        assertEquals(0, process.exitValue(), "mklink failed");
+        return link;
     }
 
     private static String message(final Class<?> type) throws Exception {

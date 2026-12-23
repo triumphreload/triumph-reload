@@ -1,7 +1,6 @@
 package com.triumphinteractive.reload.spring;
 
 import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.file.Files;
@@ -15,6 +14,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import org.springframework.boot.WebApplicationType;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
@@ -39,7 +40,11 @@ import com.triumphinteractive.reload.engine.ReloadEngine;
  *
  * <p>This is the plugin-owned Spring path: {@code triumphReloadRun} defers engine start when
  * {@code triumph.reload.attach=auto}, then a {@code SpringApplicationRunListener} calls
- * {@link #attachIfConfigured(ConfigurableApplicationContext)} after Spring Boot reports ready.</p>
+ * this class after Spring Boot reports ready.</p>
+ *
+ * <p>A context rebuild then starts the application again through its own {@code main} method and
+ * {@code SpringApplication}. A context that was attached directly, without a {@code SpringApplication},
+ * is replaced by a plain context of the same kind that registers the application class.</p>
  */
 public final class SpringReloadAttacher {
     private static final String ATTACH = "triumph.reload.attach";
@@ -49,9 +54,12 @@ public final class SpringReloadAttacher {
     private static final String APPLICATION_MAIN_CLASS = "triumph.reload.application-main-class";
     private static final String POLL_INTERVAL_MILLIS = "triumph.reload.poll-interval-ms";
     private static final String QUIET_PERIOD_MILLIS = "triumph.reload.quiet-period-ms";
-    private static final String MEASURE_SNAPSHOT_CACHE = "triumph.reload.measure-snapshot-cache";
+    /** Defers application beans during a rebuild. Off by default, because it hides broken beans until first use. */
+    static final String LAZY_INITIALIZATION = "triumph.reload.spring.lazyInitialization";
     private static final String SERVLET_CONTEXT =
         "org.springframework.boot.web.server.servlet.context.AnnotationConfigServletWebServerApplicationContext";
+    private static final String REACTIVE_CONTEXT =
+        "org.springframework.boot.web.server.reactive.context.AnnotationConfigReactiveWebServerApplicationContext";
     private static final AtomicBoolean ATTACHED = new AtomicBoolean();
 
     private SpringReloadAttacher() {
@@ -76,7 +84,21 @@ public final class SpringReloadAttacher {
         final ConfigurableApplicationContext initialContext,
         final Runnable runtimeRequirement
     ) {
-        if (!autoAttachEnabled() || initialContext == null) {
+        return attachIfConfigured(initialContext, null, runtimeRequirement);
+    }
+
+    /**
+     * Attaches to an application, and does nothing for the replacement that a rebuild starts later.
+     *
+     * @param arguments arguments given to {@code SpringApplication.run}, or null when the context was not
+     *     started by a {@code SpringApplication}
+     */
+    static Optional<ReloadEngine> attachIfConfigured(
+        final ConfigurableApplicationContext initialContext,
+        final String[] arguments,
+        final Runnable runtimeRequirement
+    ) {
+        if (!autoAttachEnabled() || initialContext == null || ATTACHED.get()) {
             return Optional.empty();
         }
         runtimeRequirement.run();
@@ -84,7 +106,7 @@ public final class SpringReloadAttacher {
             return Optional.empty();
         }
         try {
-            return Optional.of(attach(initialContext));
+            return Optional.of(attach(initialContext, arguments));
         } catch (final RuntimeException failure) {
             ATTACHED.set(false);
             System.err.println("[triumph] Spring auto-attach failed: " + failure.getMessage());
@@ -105,40 +127,61 @@ public final class SpringReloadAttacher {
 
     static void resetForTests() {
         ATTACHED.set(false);
+        RestartState.resetForTests();
     }
 
-    private static ReloadEngine attach(final ConfigurableApplicationContext initialContext) {
+    private static ReloadEngine attach(
+        final ConfigurableApplicationContext initialContext,
+        final String[] arguments
+    ) {
         final List<Path> sourceRoots = sourceRoots();
         final Path outputDirectory = Path.of(requiredProperty(OUTPUT_DIRECTORY)).toAbsolutePath().normalize();
         final Path resourceOutputDirectory = Path.of(System.getProperty(
             RESOURCE_OUTPUT_DIRECTORY, outputDirectory.getParent().getParent().getParent()
                 .resolve("resources").resolve("main").toString())).toAbsolutePath().normalize();
-        final List<Path> resourceRoots = sourceRoots.stream().filter(Files::isDirectory)
+        final List<Path> resourceRoots = sourceRoots.stream()
             .filter(root -> root.getFileName() != null && "resources".equals(root.getFileName().toString()))
             .toList();
         final AtomicReference<ConfigurableApplicationContext> context = new AtomicReference<>(initialContext);
         final AtomicReference<ReloadClassLoader> reloadClassLoader = new AtomicReference<>();
         final ClassLoader baseClassLoader = initialContext.getClassLoader();
-        final ProfileInputs profileInputs = captureProfileInputs(initialContext.getEnvironment(), baseClassLoader);
+        final ProfileInputs profileInputs = arguments == null
+            ? captureProfileInputs(initialContext.getEnvironment(), baseClassLoader) : null;
+        final RestartLifecycle lifecycle = new RestartLifecycle();
+        final boolean lazyInitialization = Boolean.getBoolean(LAZY_INITIALIZATION);
         final String applicationClassName = requiredProperty(APPLICATION_MAIN_CLASS);
         final Set<String> packagePrefixes = packagePrefixes(applicationClassName);
-        final boolean measureSnapshotCache = Boolean.getBoolean(MEASURE_SNAPSHOT_CACHE);
         final SpringContextRebuildHandler springHandler = new SpringContextRebuildHandler(
-            new ContextRebuilder(new BeanDefinitionCache(), measureSnapshotCache),
+            new ContextRebuilder(),
             changedSources -> {
                 final ConfigurableApplicationContext previousContext = context.get();
-                final Class<?> previousApplicationClass = applicationClass(
-                    applicationClassName, previousContext.getClassLoader());
+                // The first context has no class loader of its own and would answer with the caller's.
+                final ClassLoader previousClassLoader = reloadClassLoader.get() == null
+                    ? baseClassLoader : reloadClassLoader.get();
+                final Supplier<ConfigurableApplicationContext> replacementFactory;
+                final Supplier<ConfigurableApplicationContext> recoveryFactory;
+                if (arguments == null) {
+                    final Class<?> previousApplicationClass = applicationClass(
+                        applicationClassName, previousContext.getClassLoader());
+                    replacementFactory = () -> replacementContext(
+                        previousContext, outputDirectory, resourceOutputDirectory,
+                        baseClassLoader, applicationClassName, packagePrefixes, profileInputs);
+                    recoveryFactory = () -> recoveryContext(previousContext, previousApplicationClass);
+                } else {
+                    replacementFactory = new SpringApplicationRestart(applicationClassName, arguments,
+                        () -> newReloadClassLoader(
+                            outputDirectory, resourceOutputDirectory, baseClassLoader, packagePrefixes), lifecycle);
+                    recoveryFactory = new SpringApplicationRestart(
+                        applicationClassName, arguments, () -> previousClassLoader, lifecycle);
+                }
                 return new ContextRebuilder.RebuildRequest(
                     previousContext,
-                    () -> replacementContext(
-                        previousContext, outputDirectory, resourceOutputDirectory,
-                        baseClassLoader, applicationClassName, packagePrefixes, profileInputs),
-                    () -> recoveryContext(previousContext, previousApplicationClass),
+                    replacementFactory,
+                    recoveryFactory,
                     List.of(outputDirectory),
                     List.of(resourceOutputDirectory),
-                    measureSnapshotCache ? ComponentSetHasher.runtimeClasspathDependencies() : List.of(),
-                    true,
+                    List.of(),
+                    lazyInitialization,
                     replacement -> {
                         if (replacement.getClassLoader() instanceof ReloadClassLoader nextLoader) {
                             final ReloadClassLoader previousLoader = reloadClassLoader.getAndSet(nextLoader);
@@ -147,9 +190,11 @@ public final class SpringReloadAttacher {
                             }
                         }
                         context.set(replacement);
-                    }
+                    },
+                    previousClassLoader
                 );
-            });
+            },
+            () -> lifecycle.shutdown("the reload engine was closed", false));
         final List<Path> evictionRoots = resourceRoots.isEmpty() ? sourceRoots : resourceRoots;
         final SpringResourceEvictionHandler springResourceHandler = new SpringResourceEvictionHandler(
             context::get, evictionRoots, resourceOutputDirectory);
@@ -166,6 +211,9 @@ public final class SpringReloadAttacher {
             SpringMvcRefreshHandler.optional(context::get),
             new SpringTransactionalResourcePublisher(evictionRoots, resourceOutputDirectory));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            // The application that is starting may have asked for this exit. It never continues, so the reload that
+            // waits for it must end before the engine can close.
+            lifecycle.shutdown("the JVM is exiting", true);
             engine.close();
             final ConfigurableApplicationContext activeContext = context.get();
             if (activeContext != null && activeContext.isActive()) {
@@ -184,14 +232,14 @@ public final class SpringReloadAttacher {
         return prefix.isEmpty() ? Set.of() : Set.of(prefix);
     }
 
+    /** Returns every configured root. The watcher picks up a root that does not exist yet once it is created. */
     private static List<Path> sourceRoots() {
         final List<Path> roots = Arrays.stream(requiredProperty(SOURCE_ROOTS).split(";"))
             .map(Path::of)
             .map(Path::toAbsolutePath)
             .map(Path::normalize)
-            .filter(Files::isDirectory)
             .toList();
-        if (roots.isEmpty()) {
+        if (roots.stream().noneMatch(Files::isDirectory)) {
             throw new IllegalStateException("Triumph Reload source roots are missing or not directories");
         }
         return roots;
@@ -214,8 +262,8 @@ public final class SpringReloadAttacher {
         final Set<String> packagePrefixes,
         final ProfileInputs profileInputs
     ) {
-        final ReloadClassLoader loader = new ReloadClassLoader(
-            List.of(toUrl(outputDirectory), toUrl(resourceOutputDirectory)), baseClassLoader, packagePrefixes);
+        final ReloadClassLoader loader = newReloadClassLoader(
+            outputDirectory, resourceOutputDirectory, baseClassLoader, packagePrefixes);
         final ClassLoader previous = Thread.currentThread().getContextClassLoader();
         Thread.currentThread().setContextClassLoader(loader);
         try {
@@ -344,41 +392,59 @@ public final class SpringReloadAttacher {
             || source.getName().startsWith("Config tree '");
     }
 
+    private static ReloadClassLoader newReloadClassLoader(
+        final Path outputDirectory,
+        final Path resourceOutputDirectory,
+        final ClassLoader baseClassLoader,
+        final Set<String> packagePrefixes
+    ) {
+        return new ReloadClassLoader(
+            List.of(toUrl(outputDirectory), toUrl(resourceOutputDirectory)), baseClassLoader, packagePrefixes);
+    }
+
     private static ConfigurableApplicationContext newReplacementContext(
         final ConfigurableApplicationContext current,
         final ClassLoader loader
     ) {
-        if (isServletWeb(current)) {
-            return newServletWebContext(loader);
-        }
-        return new AnnotationConfigApplicationContext();
+        return switch (webApplicationType(current)) {
+            case SERVLET -> newWebContext(SERVLET_CONTEXT, loader);
+            case REACTIVE -> newWebContext(REACTIVE_CONTEXT, loader);
+            case NONE -> new AnnotationConfigApplicationContext();
+        };
     }
 
-    private static boolean isServletWeb(final ConfigurableApplicationContext context) {
-        Class<?> type = context.getClass();
-        while (type != null) {
-            if (type.getName().contains("ServletWebServer")) {
-                return true;
+    /**
+     * Returns which kind of web server a context runs. Only names are compared, because a reactive
+     * application does not need the servlet API and the other way around.
+     */
+    static WebApplicationType webApplicationType(final ConfigurableApplicationContext context) {
+        for (Class<?> type = context.getClass(); type != null; type = type.getSuperclass()) {
+            if (type.getName().endsWith(".ServletWebServerApplicationContext")) {
+                return WebApplicationType.SERVLET;
             }
+            if (type.getName().endsWith(".ReactiveWebServerApplicationContext")) {
+                return WebApplicationType.REACTIVE;
+            }
+        }
+        for (Class<?> type = context.getClass(); type != null; type = type.getSuperclass()) {
             for (final Class<?> implemented : type.getInterfaces()) {
-                if (implemented.getName().contains("WebServerApplicationContext")) {
-                    return true;
+                if (implemented.getName().endsWith("WebServerApplicationContext")) {
+                    throw new IllegalStateException("Cannot rebuild the web server context "
+                        + context.getClass().getName() + " in place; start it through SpringApplication or "
+                        + "restart the JVM to apply this change");
                 }
             }
-            type = type.getSuperclass();
         }
-        return false;
+        return WebApplicationType.NONE;
     }
 
-    private static ConfigurableApplicationContext newServletWebContext(final ClassLoader loader) {
+    private static ConfigurableApplicationContext newWebContext(final String typeName, final ClassLoader loader) {
         try {
-            final Class<?> type = Class.forName(SERVLET_CONTEXT, true, loader);
+            final Class<?> type = Class.forName(typeName, true, loader);
             return (ConfigurableApplicationContext) type.getDeclaredConstructor().newInstance();
-        } catch (final ClassNotFoundException ignored) {
-            return new AnnotationConfigApplicationContext();
-        } catch (final InstantiationException | IllegalAccessException | NoSuchMethodException
-                       | InvocationTargetException exception) {
-            throw new IllegalStateException("Cannot create a servlet web replacement context", exception);
+        } catch (final ReflectiveOperationException exception) {
+            throw new IllegalStateException("Cannot create the web replacement context " + typeName
+                + "; restart the JVM to apply this change", exception);
         }
     }
 

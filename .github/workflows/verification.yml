@@ -1,16 +1,42 @@
 name: JBR runtime contract verification
 
 on:
+  # Pull requests run once, through pull_request. Other branches and release tags don't start a second run.
   push:
+    branches:
+      - '1.0.x'
+      - '2.0.x'
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  repository-checks:
+    name: Repository checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Test the dash check
+        run: ./.github/scripts/test-check-dashes.ps1
+      - name: Reject em dashes, en dashes, and HTML dash entities
+        run: ./.github/scripts/check-dashes.ps1
+      - name: Test the Maven Central gate against the published modules
+        run: ./.github/scripts/test-check-central.ps1
+
   runtime-contract:
     name: JBR 21 and 25 (${{ matrix.os }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -57,13 +83,17 @@ jobs:
             jbr: false
             exclusion: JetBrains Foojay JBR 21 and 25 provisioning is not yet verified on this hosted Intel image
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Validate the Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v4
-      - uses: actions/setup-java@v4
+        uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: '21'
+      # BrowserFeedbackTest runs the browser client in Node.js and fails in CI without it.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
       - name: Make the Gradle wrapper executable
         run: chmod +x gradlew
       - name: Report and verify the dependency graph
@@ -85,3 +115,34 @@ jobs:
         run: ./gradlew :verification-runner:run --args=stock --no-daemon --console=plain
       - name: Publication privacy
         run: ./gradlew :verification-runner:run --args=privacy --no-daemon --console=plain
+
+  # gradle.properties follows the Spring Boot and Groovy versions that grails-bom pins. This lane covers newer patches
+  # that Spring Boot applications can already use. The Grails modules can't join: grails-bom keeps them on its own pins.
+  latest-framework-patches:
+    name: Boot 4.2.1 / Groovy 6.0.2 without Grails (ubuntu-24.04, x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      # BrowserFeedbackTest runs the browser client in Node.js and fails in CI without it.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+      - name: Make the Gradle wrapper executable
+        run: chmod +x gradlew
+      - name: Verify the latest Spring Boot 4.2 and Groovy 6.0 patches and JBR tests
+        run: |
+          tasks=()
+          for project in triumph-reload-{core,browser,watch,agent,engine,spring,gradle} samples:{spring-sample,devtools-baseline}; do
+            tasks+=(":$project:verifyCompatibilityResolution" ":$project:check")
+          done
+          ./gradlew "${tasks[@]}" -PspringBootVersion=4.2.1 -PgroovyVersion=6.0.2 -Ptriumph.jbrTests=true --no-configuration-cache --no-daemon --console=plain

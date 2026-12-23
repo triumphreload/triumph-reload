@@ -1,12 +1,8 @@
 package com.triumphinteractive.reload.spring;
 
 import java.io.IOException;
-import java.nio.file.AccessDeniedException;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -15,12 +11,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import com.triumphinteractive.reload.core.FatalErrors;
+import com.triumphinteractive.reload.core.FileLockRetry;
+import com.triumphinteractive.reload.engine.PublishedContent;
 import com.triumphinteractive.reload.engine.ResourcePathGuard;
 
 /** Publishes changed source resources to runtime output and restores them on rollback. */
 final class SpringResourceOutputPublisher {
-    private static final int REPLACE_ATTEMPTS = 5;
-    private static final long REPLACE_BACKOFF_MILLIS = 20L;
+    private static final System.Logger LOGGER = System.getLogger(SpringResourceOutputPublisher.class.getName());
     private final List<Path> sourceRoots;
     private final Path outputDirectory;
     private final RestoreInterceptor restoreInterceptor;
@@ -74,12 +72,21 @@ final class SpringResourceOutputPublisher {
         return Optional.empty();
     }
 
+    /** Creates an empty snapshot that only reads files below the source roots and the runtime output. */
+    InputSnapshot newInputs() {
+        final List<Path> roots = new ArrayList<>(sourceRoots);
+        roots.add(outputDirectory);
+        roots.sort(Comparator.comparingInt(Path::getNameCount).reversed());
+        return new InputSnapshot(roots);
+    }
+
     Publication publish(final List<Path> changedResources) throws IOException {
         return publish(changedResources, null);
     }
 
     Publication publish(final List<Path> changedResources, final InputSnapshot inputs) throws IOException {
         final Map<Path, Snapshot> snapshots = new LinkedHashMap<>();
+        final PublishedContent.Builder content = PublishedContent.builder();
         try {
             if (inputs != null) {
                 inputs.verifyUnchanged();
@@ -96,14 +103,15 @@ final class SpringResourceOutputPublisher {
                 ResourcePathGuard.requireContainedWithoutSymbolicLinks(sourceRoot, source);
                 ResourcePathGuard.requireContainedWithoutSymbolicLinks(outputDirectory, target);
                 snapshots.putIfAbsent(target, snapshot(outputDirectory, target));
-                publish(sourceRoot, source, outputDirectory, target, publishInterceptor, inputs);
+                publish(sourceRoot, source, outputDirectory, target, publishInterceptor, inputs, content);
             }
-        } catch (final IOException | RuntimeException failure) {
+        } catch (final IOException | RuntimeException | Error failure) {
             throw rollback(new ArrayList<>(snapshots.values()), restoreInterceptor, failure);
         }
         final Publication publication = new Publication(
             sourceRoots, outputDirectory, Map.of(), new ArrayList<>(snapshots.values()),
             restoreInterceptor, publishInterceptor);
+        publication.content = content.build();
         publication.published = true;
         return publication;
     }
@@ -129,20 +137,10 @@ final class SpringResourceOutputPublisher {
             restoreInterceptor, publishInterceptor);
     }
 
-    private static Snapshot snapshot(final Path outputRoot, final Path target) throws IOException {
-        return Files.exists(target)
-            ? new Snapshot(outputRoot, target, true, Files.readAllBytes(target))
-            : new Snapshot(outputRoot, target, false, new byte[0]);
-    }
-
-    private static void publish(
-        final Path sourceRoot,
-        final Path source,
-        final Path outputRoot,
-        final Path target,
-        final PublishInterceptor publishInterceptor
-    ) throws IOException {
-        publish(sourceRoot, source, outputRoot, target, publishInterceptor, null);
+    private static Snapshot snapshot(final Path root, final Path file) throws IOException {
+        return ResourcePathGuard.read(root, file)
+            .map(bytes -> new Snapshot(root, file, true, bytes))
+            .orElseGet(() -> new Snapshot(root, file, false, new byte[0]));
     }
 
     private static void publish(
@@ -151,45 +149,56 @@ final class SpringResourceOutputPublisher {
         final Path outputRoot,
         final Path target,
         final PublishInterceptor publishInterceptor,
-        final InputSnapshot inputs
+        final InputSnapshot inputs,
+        final PublishedContent.Builder content
     ) throws IOException {
         ResourcePathGuard.requireContainedWithoutSymbolicLinks(sourceRoot, source);
         ResourcePathGuard.requireContainedWithoutSymbolicLinks(outputRoot, target);
         publishInterceptor.beforePublish(source, target);
-        if (inputs != null) {
+        final Snapshot current;
+        if (inputs == null) {
+            current = snapshot(sourceRoot, source);
+        } else {
             inputs.verifyUnchanged(source);
-            if (inputs.existed(source)) {
-                writeAtomically(outputRoot, target, inputs.read(source));
-            } else {
-                Files.deleteIfExists(target);
-            }
-            return;
+            current = new Snapshot(sourceRoot, source, inputs.existed(source), inputs.read(source));
         }
-        if (!Files.exists(source)) {
-            Files.deleteIfExists(target);
-            return;
+        if (current.existed()) {
+            final byte[] bytes = current.bytes();
+            writeAtomically(outputRoot, target, bytes);
+            content.written(source, bytes);
+        } else {
+            FileLockRetry.deleteIfExists(target);
+            content.deleted(source);
         }
-        writeAtomically(outputRoot, target, Files.readAllBytes(source));
     }
 
+    /** Restores every file, then returns the failure to throw. A fatal error is thrown directly instead. */
     private static PublicationFailure rollback(
         final List<Snapshot> snapshots,
         final RestoreInterceptor restoreInterceptor,
-        final Exception original
+        final Throwable original
     ) {
+        IOException rollbackFailure = null;
         try {
             restore(snapshots, restoreInterceptor);
-            return new PublicationFailure(original, null);
-        } catch (final IOException rollbackFailure) {
-            return new PublicationFailure(original, rollbackFailure);
+        } catch (final IOException failure) {
+            rollbackFailure = failure;
+        } catch (final Error fatal) {
+            throw (Error) FatalErrors.combine(original, fatal);
         }
+        if (FatalErrors.isFatal(original)) {
+            throw (Error) FatalErrors.combine(original, rollbackFailure);
+        }
+        return new PublicationFailure(original, rollbackFailure);
     }
 
+    /** Tries every file. Only a fatal error escapes as anything other than an {@link IOException}. */
     private static void restore(
         final List<Snapshot> snapshots,
         final RestoreInterceptor restoreInterceptor
     ) throws IOException {
         RestoreFailure failure = null;
+        Throwable fatal = null;
         for (int index = snapshots.size() - 1; index >= 0; index--) {
             final Snapshot snapshot = snapshots.get(index);
             try {
@@ -199,16 +208,19 @@ final class SpringResourceOutputPublisher {
                 } else {
                     ResourcePathGuard.requireContainedWithoutSymbolicLinks(
                         snapshot.outputRoot(), snapshot.target());
-                    Files.deleteIfExists(snapshot.target());
+                    FileLockRetry.deleteIfExists(snapshot.target());
                 }
-            } catch (final IOException | RuntimeException exception) {
-                if (failure == null) {
+            } catch (final IOException | RuntimeException | Error exception) {
+                if (FatalErrors.isFatal(exception)) {
+                    fatal = FatalErrors.combine(fatal, exception);
+                } else if (failure == null) {
                     failure = new RestoreFailure(exception);
                 } else {
                     failure.addSuppressed(exception);
                 }
             }
         }
+        FatalErrors.rethrow(FatalErrors.combine(fatal, failure));
         if (failure != null) {
             throw failure;
         }
@@ -222,79 +234,40 @@ final class SpringResourceOutputPublisher {
         final Path temporary = Files.createTempFile(parent, ".triumph-reload-", ".tmp");
         try {
             Files.write(temporary, bytes);
-            replace(temporary, target);
+            FileLockRetry.replace(temporary, target);
             if (!Arrays.equals(bytes, Files.readAllBytes(target))) {
                 throw new IOException("Published resource was not replaced: " + target);
             }
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
-    }
-
-    // Windows MoveFileEx(REPLACE_EXISTING) denies an atomic replace while the target is open, even with delete share.
-    private static void replace(final Path temporary, final Path target) throws IOException {
-        FileSystemException lastFailure = null;
-        for (int attempt = 1; attempt <= REPLACE_ATTEMPTS; attempt++) {
+        } catch (final IOException | RuntimeException | Error failure) {
             try {
-                moveReplacing(temporary, target);
-                return;
-            } catch (final FileSystemException atomicFailure) {
-                if (!retryableReplaceFailure(atomicFailure)) {
-                    throw atomicFailure;
-                }
-                lastFailure = atomicFailure;
-                try {
-                    Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-                    return;
-                } catch (final FileSystemException nonAtomicFailure) {
-                    if (!retryableReplaceFailure(nonAtomicFailure)) {
-                        nonAtomicFailure.addSuppressed(atomicFailure);
-                        throw nonAtomicFailure;
-                    }
-                    nonAtomicFailure.addSuppressed(atomicFailure);
-                    lastFailure = nonAtomicFailure;
-                }
+                FileLockRetry.deleteIfExists(temporary);
+            } catch (final IOException | RuntimeException | Error cleanupFailure) {
+                // Only a fatal cleanup failure may replace the original one.
+                FatalErrors.rethrow(FatalErrors.combine(failure, cleanupFailure));
             }
-            if (attempt < REPLACE_ATTEMPTS) {
-                pauseBeforeReplaceRetry(attempt, target);
-            }
+            throw failure;
         }
         try {
-            Files.copy(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-        } catch (final IOException copyFailure) {
-            if (lastFailure != null) {
-                copyFailure.addSuppressed(lastFailure);
-            }
-            throw new IOException("Cannot replace locked resource " + target + " after " + REPLACE_ATTEMPTS
-                + " attempts: " + copyFailure.getMessage(), copyFailure);
-        }
-    }
-
-    private static void moveReplacing(final Path source, final Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (final AtomicMoveNotSupportedException exception) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static boolean retryableReplaceFailure(final FileSystemException failure) {
-        return failure instanceof AccessDeniedException || failure.getClass() == FileSystemException.class;
-    }
-
-    private static void pauseBeforeReplaceRetry(final int attempt, final Path target) throws IOException {
-        try {
-            Thread.sleep(REPLACE_BACKOFF_MILLIS * attempt);
-        } catch (final InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while replacing locked resource " + target, interrupted);
+            // A replacement that had to copy leaves the temporary file behind.
+            FileLockRetry.deleteIfExists(temporary);
+        } catch (final IOException failure) {
+            LOGGER.log(System.Logger.Level.WARNING,
+                "[triumph] could not delete the temporary file " + temporary, failure);
         }
     }
 
     static String diagnosticMessage(final Throwable failure) {
+        // Application code may throw one exception instance several times, so failures can suppress each other.
+        return diagnosticMessage(failure, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+    }
+
+    private static String diagnosticMessage(final Throwable failure, final java.util.Set<Throwable> reported) {
+        reported.add(failure);
         final StringBuilder diagnostic = new StringBuilder(String.valueOf(failure.getMessage()));
         for (final Throwable suppressed : failure.getSuppressed()) {
-            diagnostic.append("; additional rollback failure: ").append(diagnosticMessage(suppressed));
+            if (!reported.contains(suppressed)) {
+                diagnostic.append("; additional rollback failure: ").append(diagnosticMessage(suppressed, reported));
+            }
         }
         return diagnostic.toString();
     }
@@ -306,6 +279,7 @@ final class SpringResourceOutputPublisher {
         private final List<Snapshot> snapshots;
         private final RestoreInterceptor restoreInterceptor;
         private final PublishInterceptor publishInterceptor;
+        private PublishedContent content = PublishedContent.unknown();
         private boolean published;
         private boolean completed;
 
@@ -325,17 +299,24 @@ final class SpringResourceOutputPublisher {
             this.publishInterceptor = Objects.requireNonNull(publishInterceptor, "publishInterceptor");
         }
 
+        /** Returns what was published. */
+        PublishedContent content() {
+            return content;
+        }
+
         void publish() throws IOException {
+            final PublishedContent.Builder written = PublishedContent.builder();
             try {
                 for (final Map.Entry<Path, Path> mapping : mappings.entrySet()) {
                     final Path source = mapping.getKey();
                     final Path target = mapping.getValue();
                     final Path sourceRoot = sourceRoots.stream().filter(source::startsWith).findFirst().orElseThrow();
                     SpringResourceOutputPublisher.publish(
-                        sourceRoot, source, outputDirectory, target, publishInterceptor);
+                        sourceRoot, source, outputDirectory, target, publishInterceptor, null, written);
                 }
+                content = written.build();
                 published = true;
-            } catch (final IOException | RuntimeException failure) {
+            } catch (final IOException | RuntimeException | Error failure) {
                 throw SpringResourceOutputPublisher.rollback(snapshots, restoreInterceptor, failure);
             }
         }
@@ -365,7 +346,7 @@ final class SpringResourceOutputPublisher {
     private static final class RestoreFailure extends IOException {
         private static final long serialVersionUID = 1L;
 
-        private RestoreFailure(final Exception cause) {
+        private RestoreFailure(final Throwable cause) {
             super(cause.getMessage(), cause);
         }
     }
@@ -374,7 +355,7 @@ final class SpringResourceOutputPublisher {
         private static final long serialVersionUID = 1L;
         private final boolean restoreFailed;
 
-        private PublicationFailure(final Exception publicationFailure, final IOException restoreFailure) {
+        private PublicationFailure(final Throwable publicationFailure, final IOException restoreFailure) {
             super(publicationFailure.getMessage(), publicationFailure);
             restoreFailed = restoreFailure != null;
             if (restoreFailure != null) {
@@ -395,16 +376,30 @@ final class SpringResourceOutputPublisher {
         }
     }
 
-    /** One byte snapshot shared by classification, logging preparation and publication. */
+    /**
+     * One byte snapshot shared by classification, logging preparation and publication. It never reads a file
+     * outside the known roots, one that a link leads to, or anything other than a regular file.
+     */
     static final class InputSnapshot {
+        private final List<Path> roots;
         private final Map<Path, Snapshot> files = new LinkedHashMap<>();
+
+        private InputSnapshot(final List<Path> roots) {
+            this.roots = List.copyOf(roots);
+        }
 
         byte[] read(final Path path) throws IOException {
             final Path normalized = path.toAbsolutePath().normalize();
             if (!files.containsKey(normalized)) {
-                files.put(normalized, snapshot(normalized.getParent(), normalized));
+                files.put(normalized, capture(normalized));
             }
             return files.get(normalized).bytes();
+        }
+
+        private Snapshot capture(final Path file) throws IOException {
+            final Path root = roots.stream().filter(file::startsWith).findFirst().orElseThrow(
+                () -> new IOException("No runtime resource output mapping exists for: " + file));
+            return snapshot(root, file);
         }
 
         boolean existed(final Path path) throws IOException {
@@ -419,9 +414,11 @@ final class SpringResourceOutputPublisher {
         }
 
         void verifyUnchanged(final Path path) throws IOException {
-            final Snapshot captured = files.get(path.toAbsolutePath().normalize());
-            if (captured == null || captured.existed() != Files.exists(path)
-                || (captured.existed() && !Arrays.equals(captured.bytes(), Files.readAllBytes(path)))) {
+            final Path normalized = path.toAbsolutePath().normalize();
+            final Snapshot captured = files.get(normalized);
+            final Snapshot current = capture(normalized);
+            if (captured == null || captured.existed() != current.existed()
+                || !Arrays.equals(captured.bytes(), current.bytes())) {
                 throw new IOException("Resource changed after its reload snapshot was captured: " + path);
             }
         }

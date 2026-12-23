@@ -2,7 +2,13 @@
 
 ## Supported Versions
 
-Security fixes target the `1.0.x` line. Use the latest available 1.0.x release, or the latest release candidate while 1.0.0 is in release-candidate testing. Other development lines and older releases aren't supported security targets.
+Security fixes target both maintained lines. Use the latest release of your line. While a line has no final release yet, that is its latest release candidate or milestone.
+
+| Line | Frameworks | Security fixes |
+| --- | --- | --- |
+| `2.0.x` | Grails 9, Spring Boot 4.2 | Yes |
+| `1.0.x` | Grails 8, Spring Boot 4.1 | Yes |
+| Older releases and other branches | | No |
 
 ## Report a Vulnerability Privately
 

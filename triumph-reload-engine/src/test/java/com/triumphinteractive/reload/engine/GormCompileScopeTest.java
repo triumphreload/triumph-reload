@@ -755,24 +755,24 @@ final class GormCompileScopeTest {
 
         // Matching inputs and fingerprint pass.
         assertDoesNotThrow(() -> ReloadEngine.verifyGormPrePublication(
-            selection, Map.of(normalized, initialBytes), getClass().getClassLoader(),
+            selection, Map.of(normalized, initialBytes), List.of(temporary), getClass().getClassLoader(),
             loader -> new GormTransformCertificate.Certificate(Set.of("fp-1"), null)));
 
         // Fingerprint drift vetoes.
         assertThrows(IOException.class, () -> ReloadEngine.verifyGormPrePublication(
-            selection, Map.of(normalized, initialBytes), getClass().getClassLoader(),
+            selection, Map.of(normalized, initialBytes), List.of(temporary), getClass().getClassLoader(),
             loader -> new GormTransformCertificate.Certificate(Set.of("fp-2"), null)));
 
         // Compiled snapshot mismatch vetoes.
         assertThrows(IOException.class, () -> ReloadEngine.verifyGormPrePublication(
             selection, Map.of(normalized, "class Invoice { String b }".getBytes(StandardCharsets.UTF_8)),
-            getClass().getClassLoader(),
+            List.of(temporary), getClass().getClassLoader(),
             loader -> new GormTransformCertificate.Certificate(Set.of("fp-1"), null)));
 
         // Concurrent disk edit before publication vetoes.
         Files.writeString(normalized, "class Invoice { String c }");
         assertThrows(IOException.class, () -> ReloadEngine.verifyGormPrePublication(
-            selection, Map.of(normalized, initialBytes), getClass().getClassLoader(),
+            selection, Map.of(normalized, initialBytes), List.of(temporary), getClass().getClassLoader(),
             loader -> new GormTransformCertificate.Certificate(Set.of("fp-1"), null)));
     }
 

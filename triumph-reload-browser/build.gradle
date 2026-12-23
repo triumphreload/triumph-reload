@@ -1,3 +1,26 @@
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+
+import java.util.concurrent.TimeUnit
+
+/** Version of the Node.js on PATH that BrowserFeedbackTest starts, or 'absent'. */
+abstract class NodeVersion implements ValueSource<String, ValueSourceParameters.None> {
+    @Override
+    String obtain() {
+        try {
+            def process = new ProcessBuilder('node', '--version').redirectErrorStream(true).start()
+            process.outputStream.close()
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return 'absent'
+            }
+            return process.exitValue() == 0 ? process.inputStream.getText('UTF-8').trim() : 'absent'
+        } catch (IOException ignored) {
+            return 'absent'
+        }
+    }
+}
+
 dependencies {
     api project(':triumph-reload-core')
     compileOnly project(':triumph-reload-agent')
@@ -12,4 +35,10 @@ dependencies {
     testImplementation 'org.springframework:spring-web'
     testImplementation 'org.springframework.boot:spring-boot'
     testImplementation project(':triumph-reload-engine')
+}
+
+tasks.named('test') {
+    // BrowserFeedbackTest skips its client tests without Node.js, but fails in CI. A cached local result must not count there.
+    inputs.property('ci', providers.environmentVariable('CI').orElse(''))
+    inputs.property('nodeVersion', providers.of(NodeVersion) { })
 }

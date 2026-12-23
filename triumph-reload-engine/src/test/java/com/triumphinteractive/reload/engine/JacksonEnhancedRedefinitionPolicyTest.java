@@ -11383,10 +11383,10 @@ final class JacksonEnhancedRedefinitionPolicyTest {
                         : RedefinitionResult.success(replacements.size(), Duration.ZERO);
                 }, (name, ignored) -> Optional.ofNullable(name.equals("LiveDto") ? live : null),
                 ReloadEngine.defaultFileOperations())) {
-                Files.writeString(source, retainedSerialization ? initial.replace("public class LiveDto {",
-                    "public class LiveDto { public String getAdded() { return \"new\"; }")
-                    : scenario.equals("body") ? initial.replace("old", "new")
-                    : initial.replace("public class LiveDto {", "public class LiveDto { public String added = \"new\";"));
+                // A field initializer would force a rebuild before the policy is asked.
+                Files.writeString(source, scenario.equals("body") ? initial.replace("old", "new")
+                    : initial.replace("public class LiveDto {",
+                        "public class LiveDto { public String getAdded() { return \"new\"; }"));
                 final ReloadOutcome result = engine.reloadNow(List.of(source));
                 if (retainedSerialization) {
                     try (var client = HttpClient.newHttpClient()) {

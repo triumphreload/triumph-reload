@@ -18,6 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ReloadClassLoader extends URLClassLoader {
     private final Set<String> applicationPackagePrefixes;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private int holds;
+    private boolean closeRequested;
 
     /**
      * Creates a loader for application output URLs and package prefixes.
@@ -84,13 +86,37 @@ public final class ReloadClassLoader extends URLClassLoader {
         }
     }
 
+    /** Postpones closing until {@link #releaseHold()}, for a context of this loader that still has to close. */
+    void hold() {
+        synchronized (closed) {
+            holds++;
+        }
+    }
+
+    /** Ends a {@link #hold()}, and closes the loader when that was requested meanwhile. */
+    void releaseHold() throws IOException {
+        synchronized (closed) {
+            holds--;
+            if (holds > 0 || !closeRequested) {
+                return;
+            }
+        }
+        close();
+    }
+
     /**
-     * Closes this disposable loader. It must not be reused after this method returns.
+     * Closes this disposable loader, or lets the last {@link #releaseHold()} do it. Callers must not use it any more.
      *
      * @throws IOException if an underlying URL resource cannot be closed
      */
     @Override
     public void close() throws IOException {
+        synchronized (closed) {
+            closeRequested = true;
+            if (holds > 0) {
+                return;
+            }
+        }
         if (closed.compareAndSet(false, true)) {
             super.close();
         }

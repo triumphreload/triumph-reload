@@ -2,7 +2,7 @@
 
 ## Writing style
 
-Never use em dashes or en dashes (including Unicode em/en dashes and HTML `&mdash;` / `&ndash;` entities) anywhere in this repository: docs, README, comments, templates, UI strings, or commit messages. Use regular hyphens (`-`), colons, commas, or parentheses instead.
+Never use em dashes or en dashes (including Unicode em/en dashes and HTML `mdash` / `ndash` entities, named or numeric) anywhere in this repository: docs, README, comments, templates, UI strings, or commit messages. Use regular hyphens (`-`), colons, commas, or parentheses instead.
 
 ## Product positioning
 
@@ -13,6 +13,8 @@ Never use em dashes or en dashes (including Unicode em/en dashes and HTML `&mdas
 ## Supported minor patch policy
 
 Whenever rebuilding, rechecking, or preparing a release on a maintained line (`1.0.x` or `2.0.x`), bump every supported Grails minor (`8.0.x`, `8.1.x`, `9.0.x`, and future supported minors) to its latest published patch release on Maven Central (along with aligned Spring Boot, Groovy, and Jackson patch versions), certify any updated AST transform provider JARs in `certified-distributions.txt`, verify Jackson codec inventories, and retest on that latest patch. Staying on the latest patch of each supported minor is mandatory so Triumph Reload stays verified against security updates users adopt immediately.
+
+`gradle.properties` tracks the Spring Boot and Groovy versions that the latest supported `grails-bom` pins, because the Grails modules always resolve to those. Do not move it ahead of `grails-bom`: `verifyCompatibility` rejects the skew. When newer Spring Boot or Groovy patches exist, verify them in the `latest-framework-patches` lane of `.github/workflows/verification.yml` (every module except the Grails ones), and keep that lane's `-PspringBootVersion` and `-PgroovyVersion` on the latest published patches.
 
 ## Comparison runs
 

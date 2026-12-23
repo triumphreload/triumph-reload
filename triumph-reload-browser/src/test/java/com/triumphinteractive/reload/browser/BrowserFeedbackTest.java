@@ -17,7 +17,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.opentest4j.AssertionFailedError;
+import org.opentest4j.TestAbortedException;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -38,6 +41,7 @@ class BrowserFeedbackTest {
     void restoreProperties() {
         System.clearProperty(BrowserConfig.ENABLED);
         System.clearProperty(BrowserConfig.PATH);
+        System.clearProperty(BrowserReloadListener.SOURCE_ROOTS);
     }
 
     @Test
@@ -277,6 +281,217 @@ class BrowserFeedbackTest {
         assertEquals(stylesheet, bus.replayAfter(checkpoint));
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "C:\\work\\shop\\src\\main\\resources\\static\\css\\site.css, /css/site.css",
+        "/home/me/shop/src/main/resources/static/css/site.css, /css/site.css",
+        "/home/me/shop/src/main/resources/static/site.css, /site.css",
+        "/home/me/shop/src/main/resources/public/css/site.css, /css/site.css",
+        "/home/me/shop/src/main/resources/resources/css/site.css, /css/site.css",
+        "/home/me/shop/src/main/resources/META-INF/resources/css/site.css, /css/site.css",
+        "/home/me/shop/src/main/resources/static/vendor/static/site.css, /vendor/static/site.css",
+        "/home/static/shop/src/main/resources/static/css/site.css, /css/site.css",
+        "/home/me/shop/src/main/webapp/css/site.css, /css/site.css",
+        "C:\\work\\shop\\grails-app\\assets\\stylesheets\\theme\\site.css, /assets/theme/site.css",
+        "/work/src/main/webapp/inner/src/main/resources/static/css/site.css, /css/site.css",
+        "/work/src/main/webapp/inner/grails-app/assets/stylesheets/site.css, /assets/site.css",
+        "/work/src/main/resources/static/inner/src/main/webapp/css/site.css, /css/site.css",
+        "/work/grails-app/assets/inner/src/main/resources/public/site.css, /site.css",
+        "/work/src/main/webapp/src/main/webapp/css/site.css, /css/site.css",
+        "/work/src/main/webapp/static/css/site.css, /static/css/site.css"
+    })
+    void mapsStylesheetFilesToServedUrls(final String file, final String expected) {
+        assertEquals(java.util.Optional.of(expected), BrowserReloadListener.webPath(file, List.of()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "/home/me/shop/src/main/resources/templates/mail.css",
+        "/work/src/main/webapp/inner/src/main/resources/templates/mail.css",
+        "/home/me/shop/other/site.css",
+        "/home/public/shop/other/site.css",
+        "/srv/static/checkout/shop/css/site.css",
+        "/home/me/shop/web/static/css/site.css",
+        "C:\\public\\shop\\css\\site.css",
+        "site.css"
+    })
+    void unmappedStylesheetReloadsThePageWithoutLeakingItsPath(final String file) {
+        assertEquals(java.util.Optional.empty(), BrowserReloadListener.webPath(file, List.of()));
+        final BrowserEventBus bus = new BrowserEventBus();
+        final BrowserReloadListener listener = new BrowserReloadListener(bus);
+        // One mapped file must not hide the unmapped one.
+        listener.onClassified(new ChangeSet(List.of(css().changes().getFirst(),
+            new FileChange(Path.of(file), ChangeKind.MODIFIED, null, null))), ReloadTier.RESOURCE);
+        listener.onReloadCompleted(ReloadTier.RESOURCE, true, "committed", Duration.ZERO);
+
+        assertEquals("reload", bus.last().type());
+        assertFalse(bus.last().data().contains(".css"), bus.last().data());
+    }
+
+    @Test
+    void configuredResourceRootMapsItsStaticFolder(@TempDir final Path temp) {
+        final Path root = temp.resolve("src/main/webapp/inner/web").toAbsolutePath();
+        final List<Path> roots = List.of(temp.toAbsolutePath(), root);
+        assertEquals(java.util.Optional.of("/css/site.css"),
+            BrowserReloadListener.webPath(root.resolve("static/css/site.css").toString(), roots));
+        assertEquals(java.util.Optional.empty(),
+            BrowserReloadListener.webPath(root.resolve("templates/static/site.css").toString(), roots));
+        assertEquals(java.util.Optional.empty(), BrowserReloadListener.webPath(
+            temp.resolve("website/static/site.css").toString(), List.of(temp.resolve("web").toAbsolutePath())));
+
+        // The conventional meaning of a folder stays when that folder is also a configured root.
+        final Path assets = temp.resolve("grails-app/assets/stylesheets").toAbsolutePath();
+        assertEquals(java.util.Optional.of("/assets/site.css"),
+            BrowserReloadListener.webPath(assets.resolve("site.css").toString(), List.of(assets, temp.toAbsolutePath())));
+        final Path webapp = temp.resolve("src/main/webapp").toAbsolutePath();
+        assertEquals(java.util.Optional.of("/static/site.css"),
+            BrowserReloadListener.webPath(webapp.resolve("static/site.css").toString(), List.of(webapp)));
+
+        System.setProperty(BrowserReloadListener.SOURCE_ROOTS, temp.resolve("src/main/java") + ";" + root);
+        final BrowserEventBus bus = new BrowserEventBus();
+        final BrowserReloadListener listener = new BrowserReloadListener(bus);
+        listener.onClassified(new ChangeSet(List.of(new FileChange(
+            root.resolve("static/css/site.css"), ChangeKind.MODIFIED, null, null))), ReloadTier.RESOURCE);
+        listener.onReloadCompleted(ReloadTier.RESOURCE, true, "committed", Duration.ZERO);
+        assertEquals("stylesheet", bus.last().type());
+        assertEquals(BrowserJson.stylesheets(List.of("/css/site.css")), bus.last().data());
+    }
+
+    @Test
+    void relativeStylesheetLinksResolveAgainstTheDocumentBase(@TempDir final Path temp) throws Exception {
+        final String files = BrowserJson.quote(BrowserJson.stylesheets(List.of("/css/site.css")));
+        final String assertions = """
+            const swap = (page, base, contextLink) => {
+              location.href = page;
+              document.baseURI = new URL(base, page).href;
+              let href = contextLink;
+              document.querySelectorAll = () => [
+                {getAttribute: () => href, setAttribute: (name, value) => { href = value; }}];
+              const before = reloads;
+              handlers.stylesheet({data: %1$s});
+              return {href, reloaded: reloads > before};
+            };
+            const expectSwap = (page, base, link) => {
+              const result = swap(page, base, link);
+              assert.equal(result.reloaded, false, page + ' ' + base + ' ' + link);
+              assert.equal(new URL(result.href).pathname, '%2$s/css/site.css');
+              assert.ok(new URL(result.href).searchParams.get('triumph'));
+            };
+            expectSwap('http://localhost%2$s/orders/42/edit', '%2$s/', 'css/site.css');
+            expectSwap('http://localhost%2$s/orders/42/edit', '', '../../css/site.css');
+            expectSwap('http://localhost%2$s/orders/42/edit', '%2$s/orders/', '../css/site.css?v=1');
+            // The page address alone would resolve this link to the changed file, but the base does not.
+            assert.equal(swap('http://localhost%2$s/page', '%2$s/themes/', 'css/site.css').reloaded, true);
+            const foreign = swap('http://localhost%2$s/page', 'http://cdn.invalid%2$s/', 'css/site.css');
+            assert.equal(foreign.reloaded, true, 'another origin is not this application');
+            assert.equal(foreign.href, 'css/site.css');
+            """;
+        for (final String contextPath : List.of("", "/shop")) {
+            runClient(temp, contextPath, assertions.formatted(files, contextPath));
+        }
+    }
+
+    @Test
+    void placeholderTextInAConfiguredPathIsNotReplaced() {
+        final BrowserConfig config = BrowserConfig.from(null, "/__CONTEXT_PATH__");
+        assertEquals("/__CONTEXT_PATH__", config.path());
+        final String source = BrowserClientScript.source(config, "/__EVENTS_URL__$1");
+
+        assertTrue(source.contains("var eventsUrl = \"/__CONTEXT_PATH__/events\";"), source);
+        assertTrue(source.contains("var contextPath = \"/__EVENTS_URL__$1\";"), source);
+    }
+
+    @Test
+    void watchedAbsoluteStylesheetHotSwapsWithoutAReload(@TempDir final Path temp) throws Exception {
+        final Path stylesheet = temp.resolve("src/main/resources/static/css/my site.css").toAbsolutePath();
+        final BrowserEventBus bus = new BrowserEventBus();
+        final BrowserReloadListener listener = new BrowserReloadListener(bus);
+        listener.onClassified(new ChangeSet(List.of(new FileChange(stylesheet, ChangeKind.MODIFIED, null, null))),
+            ReloadTier.RESOURCE);
+        listener.onReloadCompleted(ReloadTier.RESOURCE, true, "committed", Duration.ZERO);
+        assertEquals("stylesheet", bus.last().type());
+        for (final String contextPath : List.of("", "/shop")) {
+            runClient(temp, contextPath, """
+                let own = '%1$s/css/my%%20site.css?v=1';
+                let other = '/vendor/css/my%%20site.css';
+                document.querySelectorAll = () => [
+                  {getAttribute: () => own, setAttribute: (name, value) => { own = value; }},
+                  {getAttribute: () => other, setAttribute: (name, value) => { other = value; }}
+                ];
+                handlers.stylesheet({data: %2$s});
+                assert.equal(reloads, 0, 'a served stylesheet must swap without a page reload');
+                assert.ok(new URL(own, location.href).searchParams.get('triumph'));
+                assert.equal(other, '/vendor/css/my%%20site.css', 'another stylesheet must stay untouched');
+                """.formatted(contextPath, BrowserJson.quote(bus.last().data())));
+        }
+    }
+
+    private static void runClient(final Path temp, final String contextPath, final String assertions) throws Exception {
+        final String harness = """
+            const assert = require('node:assert/strict');
+            const handlers = {};
+            let reloads = 0;
+            global.window = {};
+            global.document = { getElementById: () => null, querySelectorAll: () => [] };
+            global.location = {href: 'http://localhost/page', reload: () => { reloads++; }};
+            global.EventSource = class { addEventListener(name, callback) { handlers[name] = callback; }};
+            """;
+        runNode(Files.writeString(temp.resolve("client.cjs"),
+            harness + BrowserClientScript.source(CONFIG, contextPath) + assertions));
+    }
+
+    private static void runNode(final Path script) throws Exception {
+        requireNode(System.getenv("CI"), nodeAvailable());
+        final ProcessResult result = run(Duration.ofSeconds(15), "node", script.toString());
+        assertTrue(result.exited(), () -> "client test timed out: " + result.output());
+        assertEquals(0, result.exitCode(), result::output);
+    }
+
+    private record ProcessResult(boolean exited, int exitCode, String output) {
+    }
+
+    /** Reads the merged output on another thread, so neither a hang nor a full pipe defeats the timeout. */
+    private static ProcessResult run(final Duration timeout, final String... command)
+        throws java.io.IOException, InterruptedException {
+        final Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        final Thread drain = Thread.ofVirtual().start(() -> {
+            try {
+                process.getInputStream().transferTo(output);
+            } catch (final java.io.IOException closed) {
+                // The process was destroyed; what it wrote so far is still reported.
+            }
+        });
+        try {
+            final boolean exited = process.waitFor(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (exited) {
+                drain.join(Duration.ofSeconds(10));
+            }
+            return new ProcessResult(exited, exited ? process.exitValue() : -1, output.toString(StandardCharsets.UTF_8));
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    @Test
+    void childProcessTimeoutHoldsForHangingAndTalkativeProcesses(@TempDir final Path temp) throws Exception {
+        requireNode(System.getenv("CI"), nodeAvailable());
+        final Path hanging = Files.writeString(temp.resolve("hang.cjs"),
+            "console.log('started'); setInterval(() => {}, 1000);");
+        final long started = System.nanoTime();
+        final ProcessResult hung = run(Duration.ofSeconds(2), "node", hanging.toString());
+        assertFalse(hung.exited());
+        assertTrue(Duration.ofNanos(System.nanoTime() - started).toSeconds() < 30, "the timeout had no effect");
+
+        // More output than a pipe holds blocks the child unless someone reads while it runs.
+        final Path talkative = Files.writeString(temp.resolve("talk.cjs"),
+            "process.stdout.write('x'.repeat(1 << 20)); process.stderr.write('y'.repeat(1 << 20));");
+        final ProcessResult talked = run(Duration.ofSeconds(15), "node", talkative.toString());
+        assertTrue(talked.exited());
+        assertEquals(0, talked.exitCode());
+        assertEquals(2 << 20, talked.output().length());
+    }
+
     @Test
     void stylesheetSwapPreservesQueryParametersAndFragment(@TempDir final Path temp) throws Exception {
         final String harness = """
@@ -300,19 +515,8 @@ class BrowserFeedbackTest {
             assert.notEqual(url.searchParams.get('triumph'), 'old');
             assert.equal(url.searchParams.getAll('triumph').length, 1);
             """;
-        Assumptions.assumeTrue(nodeAvailable(), "node is not available on PATH");
-        final Path script = Files.writeString(temp.resolve("client-test.cjs"),
-            harness + BrowserClientScript.source(CONFIG) + assertions);
-        final Process process = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).start();
-        try {
-            assertTrue(process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS), "client test timed out");
-            assertEquals(0, process.exitValue(), new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
-        } finally {
-            if (process.isAlive()) {
-                process.destroyForcibly();
-                process.waitFor();
-            }
-        }
+        runNode(Files.writeString(temp.resolve("client-test.cjs"),
+            harness + BrowserClientScript.source(CONFIG) + assertions));
     }
 
     @Test
@@ -389,7 +593,6 @@ class BrowserFeedbackTest {
 
     @Test
     void stylesheetBatchReloadsWhenAnImportedFileHasNoLink(@TempDir final Path temp) throws Exception {
-        Assumptions.assumeTrue(nodeAvailable(), "node is not available on PATH");
         final String harness = """
             const assert = require('node:assert/strict');
             const handlers = {};
@@ -409,18 +612,8 @@ class BrowserFeedbackTest {
             handlers.stylesheet({data: JSON.stringify({files: ['assets/imported.css', 'assets/site.css']})});
             assert.equal(reloads, 2, 'match state must not leak between changed files');
             """;
-        final Path script = Files.writeString(temp.resolve("partial-css.cjs"),
-            harness + BrowserClientScript.source(CONFIG) + assertions);
-        final Process process = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).start();
-        try {
-            assertTrue(process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS), "client test timed out");
-            assertEquals(0, process.exitValue(), new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
-        } finally {
-            if (process.isAlive()) {
-                process.destroyForcibly();
-                process.waitFor();
-            }
-        }
+        runNode(Files.writeString(temp.resolve("partial-css.cjs"),
+            harness + BrowserClientScript.source(CONFIG) + assertions));
     }
 
     @Test
@@ -522,9 +715,9 @@ class BrowserFeedbackTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"theme/site.css", "/theme/site.css", "src/main/resources/static/theme/site.css", "site.css"})
+    @ValueSource(strings = {"theme/site.css", "/theme/site.css", "src/main/resources/static/theme/site.css", "site.css",
+        "other/static/theme/site.css"})
     void stylesheetIdentityNeverSwapsUnrelatedBasename(final String changed, @TempDir final Path temp) throws Exception {
-        Assumptions.assumeTrue(nodeAvailable(), "node is not available on PATH");
         final BrowserEventBus bus = new BrowserEventBus();
         final BrowserReloadListener listener = new BrowserReloadListener(bus);
         listener.onClassified(new ChangeSet(List.of(new FileChange(Path.of(changed), ChangeKind.MODIFIED, null, null))),
@@ -547,7 +740,7 @@ class BrowserFeedbackTest {
             + BrowserJson.quote(bus.last().data()) + "});\n"
             + "assert.equal(href, '/vendor/site.css', 'unrelated stylesheet must not be swapped');\n"
             + "assert.equal(reloads, 1, 'unknown or imported CSS mapping must reload the page');\n"
-            + (changed.equals("theme/site.css") || changed.equals("/theme/site.css") ? """
+            + (changed.startsWith("src/main/resources/static/") ? """
                 let theme = '/theme/site.css?mode=dark#layer';
                 let external = 'http://cdn.invalid/theme/site.css';
                 document.querySelectorAll = () => [
@@ -564,18 +757,8 @@ class BrowserFeedbackTest {
                 assert.ok(new URL(theme).searchParams.get('triumph'));
                 assert.equal(new URL(theme).hash, '#layer');
                 """ : "");
-        final Path script = Files.writeString(temp.resolve("css-identity.cjs"),
-            harness + BrowserClientScript.source(CONFIG) + assertions);
-        final Process process = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).start();
-        try {
-            assertTrue(process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS), "client test timed out");
-            assertEquals(0, process.exitValue(), new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
-        } finally {
-            if (process.isAlive()) {
-                process.destroyForcibly();
-                process.waitFor();
-            }
-        }
+        runNode(Files.writeString(temp.resolve("css-identity.cjs"),
+            harness + BrowserClientScript.source(CONFIG) + assertions));
     }
 
     @SuppressWarnings("removal")
@@ -926,9 +1109,17 @@ class BrowserFeedbackTest {
             };
 
             @Override public java.io.PrintWriter getWriter() { return disconnected; }
+
+            @Override public jakarta.servlet.ServletOutputStream getOutputStream() {
+                throw new IllegalStateException("A filter already uses the writer");
+            }
         };
-        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> servlet.service(request, response));
-        assertEquals(200, response.getStatus());
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> serveUntilTheStreamEnds(servlet, request, response));
+            assertEquals(200, response.getStatus());
+        } finally {
+            servlet.destroy();
+        }
     }
 
     @ParameterizedTest
@@ -963,7 +1154,7 @@ class BrowserFeedbackTest {
             }
         };
         try {
-            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> servlet.service(request, response));
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> serveUntilTheStreamEnds(servlet, request, response));
         } finally {
             servlet.closeStreams();
         }
@@ -1000,7 +1191,7 @@ class BrowserFeedbackTest {
                 }
             }
         };
-        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> servlet.service(request, response));
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> serveUntilTheStreamEnds(servlet, request, response));
         final List<String> ids = response.getContentAsString().lines()
             .filter(line -> line.startsWith("id: ")).map(line -> line.substring(4)).toList();
         assertEquals(List.of("2", "3"), ids, response.getContentAsString());
@@ -1019,6 +1210,16 @@ class BrowserFeedbackTest {
         assertEquals("text/event-stream", response.getContentType().split(";", 2)[0]);
     }
 
+    /** The request thread returns before the first write, so this also waits for the completion of the request. */
+    private static void serveUntilTheStreamEnds(final BrowserEventsServlet servlet, final MockHttpServletRequest request,
+        final MockHttpServletResponse response) throws Exception {
+        servlet.service(request, response);
+        while (request.isAsyncStarted()) {
+            Thread.sleep(5);
+        }
+        assertEquals(0, servlet.openStreams());
+    }
+
     private static String contentAsStringUnchecked(final MockHttpServletResponse response) {
         try {
             return response.getContentAsString();
@@ -1027,17 +1228,34 @@ class BrowserFeedbackTest {
         }
     }
 
+    /** Skips the calling test without Node.js on a developer machine, but fails it in CI so coverage can't vanish. */
+    private static void requireNode(final String ci, final boolean available) {
+        final boolean runningInCi = ci != null && !ci.isBlank() && !"false".equalsIgnoreCase(ci.trim());
+        if (runningInCi) {
+            assertTrue(available, "node is not available on PATH, but CI must run the browser client tests");
+        }
+        Assumptions.assumeTrue(available, "node is not available on PATH");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "TRUE", "1", "github"})
+    void missingNodeFailsInCi(final String ci) {
+        assertThrows(AssertionFailedError.class, () -> requireNode(ci, false));
+        assertDoesNotThrow(() -> requireNode(ci, true));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " ", "false"})
+    void missingNodeSkipsOutsideCi(final String ci) {
+        assertThrows(TestAbortedException.class, () -> requireNode(ci, false));
+        assertDoesNotThrow(() -> requireNode(ci, true));
+    }
+
     private static boolean nodeAvailable() {
         try {
-            final Process probe = new ProcessBuilder("node", "--version").redirectErrorStream(true).start();
-            try {
-                probe.getInputStream().readAllBytes();
-                return probe.waitFor(10, java.util.concurrent.TimeUnit.SECONDS) && probe.exitValue() == 0;
-            } finally {
-                if (probe.isAlive()) {
-                    probe.destroyForcibly();
-                }
-            }
+            final ProcessResult probe = run(Duration.ofSeconds(10), "node", "--version");
+            return probe.exited() && probe.exitCode() == 0;
         } catch (final java.io.IOException missing) {
             return false;
         } catch (final InterruptedException interrupted) {
@@ -1061,6 +1279,6 @@ class BrowserFeedbackTest {
     }
 
     private static ChangeSet css() {
-        return new ChangeSet(List.of(new FileChange(Path.of("site.css"), ChangeKind.MODIFIED, null, null)));
+        return new ChangeSet(List.of(new FileChange(Path.of("src/main/resources/static/site.css"), ChangeKind.MODIFIED, null, null)));
     }
 }

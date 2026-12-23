@@ -1,16 +1,20 @@
 package com.triumphinteractive.reload.browser;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * Browser client that refreshes after a committed reload and shows compile failures.
  */
 public final class BrowserClientScript {
     static final String MARKER = "triumph-browser-client";
-    private static final String PLACEHOLDER = "__EVENTS_URL__";
+    private static final Pattern PLACEHOLDER = Pattern.compile("__EVENTS_URL__|__CONTEXT_PATH__");
     private static final String SOURCE = """
         (function () {
           if (window.__triumphBrowser) { return; }
           window.__triumphBrowser = true;
           var eventsUrl = __EVENTS_URL__;
+          var contextPath = __CONTEXT_PATH__;
           var overlayId = "triumph-reload-overlay";
           function clearOverlay() {
             var existing = document.getElementById(overlayId);
@@ -64,10 +68,11 @@ public final class BrowserClientScript {
               var name = String(files[i] || "");
               if (name.indexOf("/") < 0) { location.reload(); return; }
               if (name.charAt(0) !== "/") { name = "/" + name; }
+              name = contextPath + name;
               for (var j = 0; j < links.length; j++) {
                 var href = links[j].getAttribute("href") || "";
-                var url = new URL(href, location.href);
-                if (url.origin === new URL(location.href).origin && url.pathname === name) {
+                var url = new URL(href, document.baseURI || location.href);
+                if (url.origin === new URL(location.href).origin && decodeURIComponent(url.pathname) === name) {
                   url.searchParams.set("triumph", String(Date.now()));
                   links[j].setAttribute("href", url.href);
                   swapped = true;
@@ -114,7 +119,20 @@ public final class BrowserClientScript {
      * @return JavaScript source
      */
     public static String source(final BrowserConfig config) {
-        return SOURCE.replace(PLACEHOLDER, BrowserJson.quote(config.eventsPath()));
+        return source(config, "");
+    }
+
+    /**
+     * Client source for an application served under a servlet context path.
+     *
+     * @param config active browser configuration, whose path already includes the context path
+     * @param contextPath servlet context path, or an empty string for the root context
+     * @return JavaScript source
+     */
+    static String source(final BrowserConfig config, final String contextPath) {
+        // One pass, so a configured path that looks like a placeholder is not replaced again.
+        return PLACEHOLDER.matcher(SOURCE).replaceAll(match -> Matcher.quoteReplacement(BrowserJson.quote(
+            match.group().equals("__EVENTS_URL__") ? config.eventsPath() : contextPath)));
     }
 
     /**

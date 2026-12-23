@@ -1,1 +1,5 @@
 description = 'Framework-neutral source file watching and debouncing'
+
+dependencies {
+    implementation project(':triumph-reload-core')
+}

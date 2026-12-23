@@ -12,10 +12,16 @@ import org.gradle.api.tasks.SourceSet;
 import org.gradle.jvm.toolchain.JavaLanguageVersion;
 import org.gradle.testfixtures.ProjectBuilder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -37,6 +43,7 @@ final class TriumphReloadPluginTest {
                 .replace('\\', '/')).toList());
         assertEquals(Duration.ofMillis(300), extension.getPollInterval().get());
         assertEquals(Duration.ofMillis(75), extension.getQuietPeriod().get());
+        assertEquals(Set.of(), extension.getAdditionalWatchedExtensions().get());
         assertEquals(8080, extension.getPort().get());
         assertEquals("java", extension.getFramework().get());
         assertEquals("launcher", extension.getAttach().get());
@@ -44,6 +51,25 @@ final class TriumphReloadPluginTest {
         assertEquals(TriumphReloadLauncher.class.getName(), runTask.getMainClass().get());
         assertTrue(runTask.getJvmArgs().contains("-XX:TieredStopAtLevel=1"));
         assertInstanceOf(TriumphReloadInfoTask.class, project.getTasks().getByName("triumphReloadInfo"));
+    }
+
+    @Test
+    void launcherKeepsSourceRootsThatDoNotExistYet(@TempDir final Path directory) {
+        final String property = "triumph.reload.source-roots";
+        final String previous = System.getProperty(property);
+        final Path missing = directory.resolve("missing");
+        try {
+            System.setProperty(property, directory + ";" + missing);
+            assertEquals(List.of(directory, missing), TriumphReloadLauncher.sourceRoots());
+            System.setProperty(property, missing.toString());
+            assertThrows(IllegalStateException.class, TriumphReloadLauncher::sourceRoots);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
     }
 
     @Test
@@ -137,16 +163,34 @@ final class TriumphReloadPluginTest {
     }
 
     @Test
-    void reportsRepositoryRequirementWhenTheProjectHasNoRepositories() {
+    void evaluatesWithoutProjectRepositories() {
         final Project project = ProjectBuilder.builder().build();
         project.getPluginManager().apply(TriumphReloadPlugin.class);
 
-        final GradleException exception = assertThrows(GradleException.class,
-            () -> ((ProjectInternal) project).evaluate());
+        assertDoesNotThrow(() -> ((ProjectInternal) project).evaluate());
+        assertTrue(project.getRepositories().isEmpty());
+    }
 
-        assertNotNull(exception.getCause());
-        assertEquals("Triumph Reload requires a dependency repository for its runtime. "
-            + "Add `repositories { mavenCentral() }` to the consumer project.", exception.getCause().getMessage());
+    @Test
+    void describesWhetherTheBootRunRuntimeSupportsEnhancedRedefinition() {
+        final List<String> jbr = TriumphReloadInfoTask.describeRuntime(
+            "/jdks/jbr/bin/java", "JetBrains", "21.0.9+1-b1", 21);
+        assertEquals("bootRun JVM: /jdks/jbr/bin/java", jbr.get(0));
+        assertEquals("bootRun JVM vendor: JetBrains", jbr.get(1));
+        assertEquals("bootRun JVM version: 21.0.9+1-b1", jbr.get(2));
+        assertEquals("bootRun JVM is JetBrains Runtime: true", jbr.get(3));
+        assertTrue(jbr.get(4).startsWith("enhanced class redefinition: true"), jbr::toString);
+
+        final List<String> other = TriumphReloadInfoTask.describeRuntime(
+            "/jdks/other/bin/java", "Amazon Corretto", "21.0.9+1", 21);
+        assertEquals("bootRun JVM is JetBrains Runtime: false", other.get(3));
+        assertTrue(other.get(4).startsWith("enhanced class redefinition: false"), other::toString);
+
+        final List<String> unsupportedMajor = TriumphReloadInfoTask.describeRuntime(
+            "/jdks/jbr17/bin/java", "JetBrains", "17.0.9+1", 17);
+        assertEquals("bootRun JVM is JetBrains Runtime: true", unsupportedMajor.get(3));
+        assertTrue(unsupportedMajor.get(4).startsWith("enhanced class redefinition: false"),
+            unsupportedMajor::toString);
     }
 
     @Test
@@ -175,6 +219,7 @@ final class TriumphReloadPluginTest {
         extension.getOutputDirectory().set(customOutput);
         extension.getPollInterval().set(Duration.ofSeconds(1));
         extension.getQuietPeriod().set(Duration.ofMillis(50));
+        extension.getAdditionalWatchedExtensions().addAll("json", ".SQL");
         extension.getPort().set(9090);
         extension.getMainClass().set("example.Application");
 
@@ -184,12 +229,35 @@ final class TriumphReloadPluginTest {
         assertEquals(customOutput.getAsFile().getAbsolutePath(), infoTask.getOutputDirectory().get());
         assertEquals(Duration.ofSeconds(1), infoTask.getPollInterval().get());
         assertEquals(Duration.ofMillis(50), infoTask.getQuietPeriod().get());
+        assertEquals(Set.of("json", ".SQL"), infoTask.getAdditionalWatchedExtensions().get());
         assertEquals(9090, infoTask.getPort().get());
         assertEquals("example.Application", infoTask.getMainClass().get());
         assertEquals("java", infoTask.getFramework().get());
         assertEquals("launcher", infoTask.getAttach().get());
         final JavaExec runTask = project.getTasks().named("triumphReloadRun", JavaExec.class).get();
         assertEquals(TriumphReloadLauncher.class.getName(), runTask.getMainClass().get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bootRun", "triumphReloadRun"})
+    void infoTaskReportsTheWatchedExtensionsOfTheTaskThatRunsTheApplication(final String taskName) {
+        final Project project = ProjectBuilder.builder().build();
+        project.getPluginManager().apply(TriumphReloadPlugin.class);
+        final TriumphReloadExtension extension = project.getExtensions().getByType(TriumphReloadExtension.class);
+        final JavaExec other = project.getTasks().named("triumphReloadRun", JavaExec.class).get();
+        other.systemProperty("triumph.reload.additionalWatchedExtensions", "other");
+        final JavaExec runTask = project.getTasks().maybeCreate(taskName, JavaExec.class);
+        final TriumphReloadInfoTask infoTask = (TriumphReloadInfoTask) project.getTasks()
+            .getByName("triumphReloadInfo");
+
+        runTask.systemProperty("triumph.reload.additionalWatchedExtensions", "json,.SQL");
+        assertEquals(Set.of("json", ".SQL"), infoTask.getAdditionalWatchedExtensions().get());
+        runTask.jvmArgs("-Dtriumph.reload.additionalWatchedExtensions=webp");
+        assertEquals(Set.of("webp"), infoTask.getAdditionalWatchedExtensions().get());
+
+        extension.getAdditionalWatchedExtensions().add("txt");
+        assertEquals(Set.of("txt"), infoTask.getAdditionalWatchedExtensions().get(),
+            "the argument from the extension replaces the property of the task");
     }
 
     @Test

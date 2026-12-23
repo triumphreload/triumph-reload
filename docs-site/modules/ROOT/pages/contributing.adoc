@@ -19,20 +19,20 @@ Build this documentation explicitly with `./gradlew :docs-site:antora`. Open `bu
 
 == Install a Contributor Checkout
 
-The `2.0.x` development branch targets Grails 9 / Spring Boot 4.2 / Groovy 6 (while `1.0.x` maintains Grails 8 / Spring Boot 4.1 / Groovy 5). To test changes from a local checkout, publish all eight artifacts and the plugin marker to Maven Local:
+The default branch is `1.0.x` (Grails 8, Spring Boot 4.1); `2.0.x` covers Grails 9 and Spring Boot 4.2. Maintainers carry shared fixes from `1.0.x` to `2.0.x`. To test changes from a local checkout, publish all eight modules and the plugin marker to Maven Local:
 
 [listing]
 ----
 ./gradlew :triumph-reload-core:publishToMavenLocal :triumph-reload-browser:publishToMavenLocal :triumph-reload-watch:publishToMavenLocal :triumph-reload-agent:publishToMavenLocal :triumph-reload-engine:publishToMavenLocal :triumph-reload-spring:publishToMavenLocal :triumph-reload-grails:publishToMavenLocal :triumph-reload-gradle:publishToMavenLocal
 ----
 
-Add `mavenLocal()` to both `pluginManagement.repositories` in the consumer's `settings.gradle` and `repositories` in its `build.gradle`, then apply `id 'com.triumphinteractive.reload' version '2.0.0-M1'` (or the current branch version). Keep all Triumph dependencies on that same version. The public xref:getting-started.adoc[installation guide] uses the release repositories instead.
+Add `mavenLocal()` to both `pluginManagement.repositories` in the consumer's `settings.gradle` and `repositories` in its `build.gradle`, then apply `id 'com.triumphinteractive.reload' version '<version>'` with the version from the checkout's root `gradle.properties`. Keep all Triumph dependencies on that same version. The public xref:getting-started.adoc[installation guide] uses the release repositories instead.
 
 == Release Checklist
 
-Cut `2.0.x` releases on `2.0.x` (and `1.0.x` releases on `1.0.x`). Maintainers track manual snapshot and release workflows in {repo-url}/RELEASING.md[RELEASING.md].
+Cut each release on its own line, `1.0.x` or `2.0.x`. The public repository starts with one reviewed snapshot commit, not the private development history. Maintainers track manual snapshot and release workflows in {repo-url}/RELEASING.md[RELEASING.md].
 
-. Set the shared root version when cutting a release; all seven implementation artifacts and the Gradle plugin must match. Finalize the xref:changelog.adoc[changelog] and compatibility limits.
+. Set the shared root version when cutting a release; all eight published modules, including the Gradle plugin, must match. Finalize the xref:changelog.adoc[changelog] and compatibility limits.
 . Follow {repo-url}/RELEASING.md[RELEASING.md] for local test-repository publication, the release build, and Nmcp ZIP inspection. Verify POM metadata, sources, Javadoc, and signatures for a signed release.
 . A maintainer must verify the Sonatype namespace, supply Central Portal and Plugin Portal credentials, and supply the GPG key/passphrase through environment or user-level Gradle properties, never this repository.
 . Publish only when authorized: Central validation and explicit release first, then Plugin Portal after implementation coordinates resolve. Published versions are immutable; corrections need a new version.

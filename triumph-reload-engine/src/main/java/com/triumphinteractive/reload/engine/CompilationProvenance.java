@@ -61,16 +61,13 @@ public final class CompilationProvenance {
     private static String sourceDigest(final List<Path> roots) throws IOException {
         final List<Path> files = new ArrayList<>();
         for (final Path root : roots) {
-            if (!Files.isDirectory(root)) {
+            if (!SourceTree.isPlainDirectory(root)) {
                 continue;
             }
-            try (Stream<Path> paths = Files.walk(root)) {
-                files.addAll(paths.filter(Files::isRegularFile)
-                    .filter(path -> {
-                        final String name = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
-                        return name.endsWith(".java") || name.endsWith(".groovy");
-                    }).toList());
-            }
+            files.addAll(SourceTree.files(root, root, directory -> false, path -> {
+                final String name = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                return name.endsWith(".java") || name.endsWith(".groovy");
+            }));
         }
         return digest(files);
     }

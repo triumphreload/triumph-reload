@@ -15,6 +15,7 @@ import com.triumphinteractive.reload.engine.TransactionalContextRebuildHandler;
 public final class SpringContextRebuildHandler implements TransactionalContextRebuildHandler {
     private final ContextRebuilder contextRebuilder;
     private final Function<List<Path>, ContextRebuilder.RebuildRequest> requestFactory;
+    private final Runnable cancellation;
     private ContextRebuilder.RebuildRequest pendingRecovery;
     private String pendingReplacementFailure;
 
@@ -28,8 +29,28 @@ public final class SpringContextRebuildHandler implements TransactionalContextRe
         final ContextRebuilder contextRebuilder,
         final Function<List<Path>, ContextRebuilder.RebuildRequest> requestFactory
     ) {
+        this(contextRebuilder, requestFactory, () -> { });
+    }
+
+    /**
+     * Creates a handler whose rebuild can be cancelled.
+     *
+     * @param cancellation ends the rebuild that is under way, without waiting for it
+     */
+    SpringContextRebuildHandler(
+        final ContextRebuilder contextRebuilder,
+        final Function<List<Path>, ContextRebuilder.RebuildRequest> requestFactory,
+        final Runnable cancellation
+    ) {
         this.contextRebuilder = Objects.requireNonNull(contextRebuilder, "contextRebuilder");
         this.requestFactory = Objects.requireNonNull(requestFactory, "requestFactory");
+        this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
+    }
+
+    /** Not synchronized, because the rebuild that it ends holds the lock. */
+    @Override
+    public void cancelRebuild() {
+        cancellation.run();
     }
 
     /**
@@ -48,7 +69,7 @@ public final class SpringContextRebuildHandler implements TransactionalContextRe
         if (attempt.recoveryRequired()) {
             pendingRecovery = request;
             pendingReplacementFailure = attempt.result().failureReason();
-            return ContextReplacementOutcome.recoveryRequired(outcome);
+            return ContextReplacementOutcome.recoveryRequired(outcome, attempt.recoverableOverflow());
         }
         pendingRecovery = null;
         pendingReplacementFailure = null;
@@ -68,16 +89,13 @@ public final class SpringContextRebuildHandler implements TransactionalContextRe
     }
 
     private static RebuildOutcome map(final RebuildResult result) {
-        final String cacheDetail = result.cachedDefinitionSnapshotMeasured()
-            ? "bean-definition snapshot cache hit=" + result.cachedDefinitionSnapshotHit()
-            : "bean-definition snapshot cache not measured";
         if (result.success()) {
             return RebuildOutcome.success(
                 result.duration(),
-                "Rebuilt Spring context with " + result.beanDefinitionCount() + " bean definition(s); " + cacheDetail + '.');
+                "Rebuilt Spring context with " + result.beanDefinitionCount() + " bean definition(s).");
         }
         return RebuildOutcome.failure(
             result.duration(),
-            "Spring context rebuild failed; " + cacheDetail + ": " + result.failureReason());
+            "Spring context rebuild failed: " + result.failureReason());
     }
 }

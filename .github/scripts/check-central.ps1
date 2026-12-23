@@ -13,7 +13,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Plugin') {
     if ($Version.EndsWith('-SNAPSHOT')) {
         throw 'Plugin Portal publication requires a release version.'
     }
-    $Coordinates = @('core', 'watch', 'agent', 'engine', 'spring', 'grails').ForEach({
+    # Every module that build.gradle publishes. test-check-central.ps1 fails when the two lists differ.
+    $Coordinates = @('core', 'browser', 'watch', 'agent', 'engine', 'spring', 'grails', 'gradle').ForEach({
         "com.triumphinteractive.reload:triumph-reload-${_}:$Version"
     })
     [xml] $pom = Get-Content -LiteralPath $PluginPom -Raw

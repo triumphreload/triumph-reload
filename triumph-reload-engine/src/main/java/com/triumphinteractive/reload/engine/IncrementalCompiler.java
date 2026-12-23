@@ -817,15 +817,13 @@ public final class IncrementalCompiler implements AutoCloseable {
             return null;
         }
         final String fileName = source.getFileName().toString();
-        if (!fileName.endsWith(".groovy")) {
-            return null;
-        }
-        final String simpleName = fileName.substring(0, fileName.length() - 7);
-        final String packageName = groovyPackageName(Files.readString(source, StandardCharsets.UTF_8));
+        final String simpleName = fileName.substring(0, fileName.length() - ".groovy".length());
+        final String packageName = packageName(Files.readString(source, StandardCharsets.UTF_8));
         return packageName.isEmpty() ? simpleName : packageName + "." + simpleName;
     }
 
-    private static String groovyPackageName(final String source) {
+    /** Returns the declared package of a Java or Groovy source, or an empty string. */
+    static String packageName(final String source) {
         int index = 0;
         while (index < source.length()) {
             index = skipWhitespaceAndComments(source, index);
@@ -1086,7 +1084,8 @@ public final class IncrementalCompiler implements AutoCloseable {
             + diagnostic.getMessage(Locale.ROOT);
     }
 
-    private static boolean isGroovySource(final Path path) {
+    /** The one definition of a Groovy source, also on file systems that preserve an extension like GROOVY. */
+    static boolean isGroovySource(final Path path) {
         final Path fileName = path.getFileName();
         return fileName != null && fileName.toString().toLowerCase(Locale.ROOT).endsWith(".groovy");
     }

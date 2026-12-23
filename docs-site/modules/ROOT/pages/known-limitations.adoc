@@ -10,9 +10,17 @@ Multiple top-level classes in one Groovy source prevent reuse of the published b
 
 Reload compilation detects compiler settings from published classes separately for javac and groovyc. Processors supplied only through Gradle's `annotationProcessor` configuration, such as Lombok, don't run during reload compilation.
 
+== Multi-Project Builds
+
+Triumph watches only the source roots of the project that applies the plugin. Edits in projects that it depends on don't reload and aren't reported. Restart `bootRun` to apply them. Adding their directories to `triumphReload.sourceRoots` isn't a workaround, because their classes would be compiled into the application's output and shadow the originals. See xref:configuration.adoc#multi-project-builds[Multi-Project Builds] for the recommended setup.
+
 == Startup Effects
 
 A `grails-app/init` `BootStrap` edit replaces the Grails context. The previous context closes first, so `BootStrap.destroy` runs once, then the replacement runs `BootStrap.init` once. `dbCreate` `create` and `create-drop` recreate the schema, so seeds are not duplicated. `update` and `none` keep the schema, so a second init can insert again, the same as a process restart. Constructors and class initializers still aren't rerun for existing instances during in-place redefinition.
+
+A Spring Boot context rebuild runs the application's `main` method again. Other work in `main` therefore repeats, and code that blocks after `SpringApplication.run` is interrupted when a later rebuild replaces that run. The first `SpringApplication` that `main` runs, on the same thread, is the one that is rebuilt. If `main` starts it on another thread, Triumph stops that application before it has a context, the rebuild fails with a message, and the running application stays up. Restart the JVM to apply such an edit. Further applications that a rebuilt application starts on other threads are closed when it is replaced or closed. One whose context is still being refreshed at that moment is stopped at once, and closed as soon as its refresh returns. Triumph doesn't close those of the very first start, because it didn't start that application.
+
+A replacement that isn't ready within `triumph.reload.spring.startupTimeoutSeconds` (default `300`) is cancelled and can't become active later. If the previous context was already closed by then, Triumph starts the previous application again. A runner or listener that ignores interrupts can keep its thread alive, but Triumph closes its context and frees the port without waiting for it. If the context is still being refreshed, Triumph stops its web server and other lifecycle beans, and destroys its remaining beans as soon as the refresh returns, even when an `@EventListener` for `ContextRefreshedEvent` blocked it. A `main` method that calls `System.exit`, for example when startup fails, also ends the development JVM.
 
 == Grails Native Watcher
 
@@ -38,6 +46,8 @@ Plain Java Spring `@RestController` singletons can add new standard MVC mapping 
 
 Context rebuilds retain the PID, not bean state or uninterrupted availability. GORM closes before replacement registration, and URL mapping discovery requires exclusive handoff. Neither a bound loopback port nor the H2 create-drop application proves zero-downtime, in-flight preservation, in-place GORM identity, schema migration, or data preservation. The loopback holder's lack of connection admission limits remains a local resource-exhaustion concern.
 
-Watcher overflow recovery rescans committed sources and existing watched resources but doesn't detect resources deleted during the overflow window. Missing source roots or compilation failure leave the batch unapplied.
+Watcher overflow recovery compares every source and watched resource with the content that was last applied, so unchanged files don't cause a rebuild and deleted ones are detected. Triumph first repairs its directory watches, which includes directories created during the overflow, and retries those that can't be watched yet. If a source root that existed at startup is missing, resource changes in the remaining roots still apply, but structural edits fail until it returns. Triumph then compares the affected files again.
+
+Symbolic links and Windows directory junctions inside a source root aren't watched or followed, and neither is a source root that is one itself. Sources that are only reachable through a link aren't compiled, and such resources aren't published.
 
 Source: {repo-url}/README.md[README] and {repo-url}/COMPATIBILITY.md[compilation limit].

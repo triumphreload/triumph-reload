@@ -115,8 +115,28 @@ final class GormCompileScope {
         Map<String, byte[]> publishedPrevious,
         PublishedReferenceIndex index,
         ClassLoader loader,
-        Function<Set<String>, Set<Path>> staticImportLookup
+        Function<Set<String>, Set<Path>> staticImportLookup,
+        List<Path> sourceRoots
     ) {
+        Inputs {
+            sourceRoots = sourceRoots == null ? List.of() : List.copyOf(sourceRoots);
+        }
+
+        Inputs(
+            final List<Path> universe,
+            final List<Path> requested,
+            final Map<Path, byte[]> committed,
+            final Map<Path, Set<String>> oldOwnership,
+            final Map<Path, Set<String>> newOwnership,
+            final Map<String, byte[]> compilerPrevious,
+            final Map<String, byte[]> publishedPrevious,
+            final PublishedReferenceIndex index,
+            final ClassLoader loader,
+            final Function<Set<String>, Set<Path>> staticImportLookup
+        ) {
+            this(universe, requested, committed, oldOwnership, newOwnership,
+                compilerPrevious, publishedPrevious, index, loader, staticImportLookup, List.of());
+        }
     }
 
     record Selection(
@@ -267,7 +287,7 @@ final class GormCompileScope {
             final Map<Path, GormSourceModel.Facts> newFacts = new LinkedHashMap<>();
             for (final Path path : universe) {
                 final byte[] oldBytes = committed.get(path);
-                final byte[] nextBytes = Files.readAllBytes(path);
+                final byte[] nextBytes = ReloadEngine.readGuardedSource(path, inputs.sourceRoots());
                 if (oldBytes == null || (!changed.equals(path) && !Arrays.equals(oldBytes, nextBytes))) {
                     return blocked("gorm-profile-unfrozen-source");
                 }

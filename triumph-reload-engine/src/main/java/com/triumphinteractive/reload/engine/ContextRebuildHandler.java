@@ -29,4 +29,14 @@ public interface ContextRebuildHandler {
     default boolean requiresRebuild(final List<Path> changedSources) {
         return false;
     }
+
+    /**
+     * Ends a rebuild that is under way, and prevents every later one, because the engine is closing.
+     *
+     * <p>The engine calls this from another thread, before it waits for the reload that called
+     * {@link #rebuild(List)}. A handler that waits for application code must make that call return. This method
+     * must not wait itself. The default does nothing.</p>
+     */
+    default void cancelRebuild() {
+    }
 }

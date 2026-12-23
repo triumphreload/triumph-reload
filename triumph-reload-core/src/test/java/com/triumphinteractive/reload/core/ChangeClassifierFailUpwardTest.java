@@ -117,6 +117,79 @@ class ChangeClassifierFailUpwardTest {
             new FileChange(wrapper, ChangeKind.MODIFIED, new byte[0], new byte[0])))));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "src/main/java/com/acme/gradle/Foo.java",
+        "src/main/groovy/com/acme/gradle/Foo.groovy",
+        "src/main/resources/gradle/settings.yml",
+        "src/integrationTest/resources/com/acme/gradle/data.yml",
+        "grails-app/services/com/acme/gradle/FooService.groovy",
+        "src/main/resources/com/acme/gradle/template.gradle",
+        "src/main/resources/gradle/libs.versions.toml",
+        "src/test/resources/gradle/libs.versions.toml",
+        "grails-app/conf/gradle/libs.versions.toml",
+        "src/test/resources/gradle/catalogs/tools.versions.toml",
+        "grails-app/conf/gradle/tools.versions.toml",
+        "src/main/resources/gradle/catalogs/tools.toml",
+        "src/main/resources/gradle/dependency-locks/runtimeClasspath.lockfile",
+        "src/test/resources/gradle/dependency-locks/testCompileClasspath.lockfile",
+        "grails-app/conf/gradle/catalogs/tools.toml",
+        "build/classes/java/main/com/acme/gradle/Foo.class",
+        "com/acme/gradle/Foo.java",
+        "com/acme/gradle/Foo.class"
+    })
+    @DisplayName("application packages and folders named gradle do not force a JVM restart")
+    void applicationGradleFoldersDoNotForceRestart(final String path) {
+        assertEquals(ReloadTier.CONTEXT_REBUILD, classifyPath(path));
+        assertEquals(ReloadTier.CONTEXT_REBUILD, classifyAbsolute(path));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "templates/gradle/x.html",
+        "src/main/resources/templates/gradle/x.html",
+        "src/main/resources/static/gradle/site.css",
+        "grails-app/views/gradle/index.gsp"
+    })
+    @DisplayName("presentation files in a folder named gradle stay at the resource tier")
+    void presentationGradleFoldersStayResources(final String path) {
+        assertEquals(ReloadTier.RESOURCE, classifyPath(path));
+        assertEquals(ReloadTier.RESOURCE, classifyAbsolute(path));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "gradle/wrapper/gradle-wrapper.properties",
+        "gradle/libs.versions.toml",
+        "gradle/tools.versions.toml",
+        "module/gradle/libs.versions.toml",
+        "libs.versions.toml",
+        "build-logic/libs.versions.toml",
+        "gradle/publishing.gradle",
+        "gradle/verification-metadata.xml",
+        "module/gradle/wrapper/gradle-wrapper.properties",
+        "gradle/scripts/publishing.gradle",
+        "gradle/scripts/deep/publishing.gradle.kts",
+        "gradle/catalogs/tools.versions.toml",
+        "gradle/catalogs/tools.toml",
+        "gradle/dependency-locks/testCompileClasspath.lockfile",
+        "module/gradle/dependency-locks/testCompileClasspath.lockfile",
+        "module/gradle/publishing.gradle",
+        "module/gradle/scripts/publishing.gradle"
+    })
+    @DisplayName("real Gradle metadata still forces a JVM restart")
+    void gradleMetadataForcesRestart(final String path) {
+        assertEquals(ReloadTier.JVM_RESTART, classifyPath(path));
+        assertEquals(ReloadTier.JVM_RESTART, classifyAbsolute(path));
+        assertEquals(ReloadTier.JVM_RESTART, classifier.classify(new ChangeSet(List.of(new FileChange(
+            absolute("Users", "src", "checkout").resolve(path), ChangeKind.MODIFIED, new byte[0], new byte[0])))));
+    }
+
+    private ReloadTier classifyAbsolute(final String path) {
+        return classifier.classify(new ChangeSet(List.of(new FileChange(
+            absolute("Users", "gradle", "checkout").resolve(path), ChangeKind.MODIFIED, new byte[0], new byte[0]))));
+    }
+
     @Test
     @DisplayName("presentation directories under the project root stay resources")
     void projectRelativePresentationDirectoryStaysResource() {

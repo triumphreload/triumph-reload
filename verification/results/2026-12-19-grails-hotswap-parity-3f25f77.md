@@ -38,11 +38,11 @@ During the initial combined session run (`session-part1`), all 3 Triumph saves q
 
 ## What changed since `2026-12-19-grails-hotswap-overhead.md`
 
-1. `2031890` — Preserved compiled GSP template caches on proven isolated `TagLib` closure literal edits.
-2. `5eddb28` — Eliminated redundant GORM finder verification, I/O, and snapshot overhead (byte-certified Grails/Groovy JAR cache, single-pass `Files.walkFileTree` + parallel `PublishedClassBytes` preload, Pass 1→2 reuse with fresh pre-publication verification, linear identifier scan, unchanged caller retention, finder-specific framework scope).
-3. `61e95f6` — Overlapped speculative Groovy worker compilation with the watcher quiet period and GORM finder selection, plus system launch-root caching (retaining full Groovy `Phases.ALL`).
-4. `e4de19d` — Accepted `purpose=speculative` worker logs in comparison worker ownership verification.
-5. `3f25f77` — Proved controller `this.render(Map|literal)`, `this.request` attribute calls, and Grails 8 exception-handler `Method.invoke` array stores in `GrailsRequestExecution` while rejecting arbitrary array stores, escaping maps, slot-0 overwrites, and unrelated receivers.
+1. `2031890`: Preserved compiled GSP template caches on proven isolated `TagLib` closure literal edits.
+2. `5eddb28`: Eliminated redundant GORM finder verification, I/O, and snapshot overhead (byte-certified Grails/Groovy JAR cache, single-pass `Files.walkFileTree` + parallel `PublishedClassBytes` preload, Pass 1→2 reuse with fresh pre-publication verification, linear identifier scan, unchanged caller retention, finder-specific framework scope).
+3. `61e95f6`: Overlapped speculative Groovy worker compilation with the watcher quiet period and GORM finder selection, plus system launch-root caching (retaining full Groovy `Phases.ALL`).
+4. `e4de19d`: Accepted `purpose=speculative` worker logs in comparison worker ownership verification.
+5. `3f25f77`: Proved controller `this.render(Map|literal)`, `this.request` attribute calls, and Grails 8 exception-handler `Method.invoke` array stores in `GrailsRequestExecution` while rejecting arbitrary array stores, escaping maps, slot-0 overwrites, and unrelated receivers.
 
 ## Run details
 

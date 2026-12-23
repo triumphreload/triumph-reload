@@ -3,13 +3,17 @@ package com.triumphinteractive.reload.agent;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.security.ProtectionDomain;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.function.Predicate;
 
 /** Definition-time evidence, separate from the diagnostic cache of attempted transformations. */
 public final class DefinedClassBytes {
@@ -19,7 +23,7 @@ public final class DefinedClassBytes {
     private static final long BYTE_LIMIT = 32L * 1024 * 1024;
     private static final byte[] AMBIGUOUS = new byte[0];
     private static final ClassBytesCache PENDING = new ClassBytesCache(ClassBytesCache.DEFAULT_MAX_ENTRIES, BYTE_LIMIT);
-    private static final Map<Class<?>, byte[]> LIVE = new WeakHashMap<>();
+    private static final RetainedBytes LIVE = new RetainedBytes(ClassBytesCache.DEFAULT_MAX_ENTRIES, BYTE_LIMIT);
     private static final Map<ClassLoader, ObservationHistory> OBSERVED = new WeakHashMap<>();
     private static final Map<Class<?>, Long> INVALIDATIONS = new WeakHashMap<>();
     private static final ThreadLocal<RedefinitionScope> ENGINE_REDEFINITIONS = new ThreadLocal<>();
@@ -36,7 +40,9 @@ public final class DefinedClassBytes {
             findLoadedClass = null;
             warnLookupUnavailable();
         }
+        // Load the helper classes now rather than inside a class file transformation.
         new ObservationHistory(50_000).first(DefinedClassBytes.class.getName());
+        LIVE.contains(DefinedClassBytes.class);
     }
 
     private static void warnLookupUnavailable() {
@@ -109,7 +115,7 @@ public final class DefinedClassBytes {
             final boolean first = OBSERVED.computeIfAbsent(loader, ignored -> new ObservationHistory(50_000)).first(name);
             if (!first || !eligible) {
                 PENDING.take(loader, name);
-                LIVE.keySet().removeIf(type -> type.getClassLoader() == loader && type.getName().equals(name));
+                LIVE.removeIf(type -> type.getClassLoader() == loader && type.getName().equals(name));
                 return;
             }
             PENDING.recordShared(loader, name, snapshot);
@@ -128,10 +134,10 @@ public final class DefinedClassBytes {
     /** Promotes a sole recorded attempt only after the caller supplies its successfully loaded class. */
     public static synchronized void prepare(final Collection<Class<?>> types) {
         for (final Class<?> type : types) {
-            if (!LIVE.containsKey(type)) {
+            if (!LIVE.contains(type)) {
                 final byte[] bytes = PENDING.take(type.getClassLoader(), type.getName());
                 if (bytes != null && bytes.length > 0) {
-                    retain(type, bytes);
+                    LIVE.put(type, bytes);
                 }
             }
         }
@@ -168,7 +174,7 @@ public final class DefinedClassBytes {
         }
         replacements.forEach((type, bytes) -> {
             PENDING.take(type.getClassLoader(), type.getName());
-            retain(type, bytes.clone());
+            LIVE.put(type, bytes.clone());
         });
         return CommitStatus.COMMITTED;
     }
@@ -199,18 +205,114 @@ public final class DefinedClassBytes {
             return;
         }
         PENDING.take(type.getClassLoader(), type.getName());
-        retain(type, bytes.clone());
+        LIVE.put(type, bytes.clone());
     }
 
     public record RedefinitionScope(Map<Class<?>, byte[]> replacements, Map<Class<?>, Long> epochs) { }
 
-    private static void retain(final Class<?> type, final byte[] bytes) {
-        LIVE.put(type, bytes);
-        long retained = LIVE.values().stream().mapToLong(value -> value.length).sum();
-        final var oldest = LIVE.entrySet().iterator();
-        while ((LIVE.size() > ClassBytesCache.DEFAULT_MAX_ENTRIES || retained > BYTE_LIMIT) && oldest.hasNext()) {
-            retained -= oldest.next().getValue().length;
-            oldest.remove();
+    /**
+     * Class bytes by weakly held class, bounded by entry count and total size. The least recently used entry
+     * is evicted first, never the one that was just added. Callers synchronize on {@link DefinedClassBytes}.
+     */
+    static final class RetainedBytes {
+        private final int maxEntries;
+        private final long maxBytes;
+        private final Map<ClassKey, byte[]> entries = new LinkedHashMap<>(16, 0.75F, true);
+        private final ReferenceQueue<Class<?>> unloaded = new ReferenceQueue<>();
+        private long totalBytes;
+
+        RetainedBytes(final int maxEntries, final long maxBytes) {
+            this.maxEntries = maxEntries;
+            this.maxBytes = maxBytes;
+        }
+
+        byte[] get(final Class<?> type) {
+            removeUnloaded();
+            return entries.get(new ClassKey(type, null));
+        }
+
+        boolean contains(final Class<?> type) {
+            removeUnloaded();
+            return entries.containsKey(new ClassKey(type, null));
+        }
+
+        /** Replaces the bytes of a class. Bytes that alone exceed the limit are not kept, and evict nothing else. */
+        void put(final Class<?> type, final byte[] bytes) {
+            remove(type);
+            if (bytes.length > maxBytes) {
+                return;
+            }
+            entries.put(new ClassKey(type, unloaded), bytes);
+            totalBytes += bytes.length;
+            final var oldest = entries.values().iterator();
+            while (entries.size() > maxEntries || totalBytes > maxBytes) {
+                totalBytes -= oldest.next().length;
+                oldest.remove();
+            }
+        }
+
+        void remove(final Class<?> type) {
+            removeUnloaded();
+            discard(new ClassKey(type, null));
+        }
+
+        void removeIf(final Predicate<Class<?>> condition) {
+            removeUnloaded();
+            entries.entrySet().removeIf(entry -> {
+                final Class<?> type = entry.getKey().get();
+                if (type == null || !condition.test(type)) {
+                    return false;
+                }
+                totalBytes -= entry.getValue().length;
+                return true;
+            });
+        }
+
+        int size() {
+            removeUnloaded();
+            return entries.size();
+        }
+
+        long totalBytes() {
+            removeUnloaded();
+            return totalBytes;
+        }
+
+        private void removeUnloaded() {
+            for (Object key = unloaded.poll(); key != null; key = unloaded.poll()) {
+                discard(key);
+            }
+        }
+
+        private void discard(final Object key) {
+            final byte[] removed = entries.remove(key);
+            if (removed != null) {
+                totalBytes -= removed.length;
+            }
+        }
+    }
+
+    /** Identifies a class without keeping it loaded. */
+    private static final class ClassKey extends WeakReference<Class<?>> {
+        private final int hashCode;
+
+        private ClassKey(final Class<?> type, final ReferenceQueue<Class<?>> unloaded) {
+            super(type, unloaded);
+            hashCode = System.identityHashCode(type);
+        }
+
+        @Override
+        public int hashCode() {
+            return hashCode;
+        }
+
+        @Override
+        public boolean equals(final Object other) {
+            if (this == other) {
+                return true;
+            }
+            final Class<?> type = get();
+            return type != null && other instanceof ClassKey key && type == key.get();
         }
     }
 
