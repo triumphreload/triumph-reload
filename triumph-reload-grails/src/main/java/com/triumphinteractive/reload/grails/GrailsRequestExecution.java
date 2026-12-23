@@ -16,6 +16,8 @@ import org.objectweb.asm.AnnotationVisitor;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.ConstantDynamic;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -23,6 +25,7 @@ import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.FrameNode;
 import org.objectweb.asm.tree.IincInsnNode;
 import org.objectweb.asm.tree.InsnNode;
@@ -57,8 +60,79 @@ public final class GrailsRequestExecution {
     private static final java.util.Map<Class<?>, ConcurrentHashMap<String, Observation>> CALLS =
         java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    // SoftReference instances created by each class's own generated $getCallSiteArray().
+    // Keyed weakly by Class<?> so retired application classloaders are reclaimed.
+    private static final java.util.Map<Class<?>, KnownCallSiteRefs> KNOWN_CALL_SITE_REFS =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
     private static ConcurrentHashMap<String, Observation> callsFor(final Class<?> owner) {
         return CALLS.computeIfAbsent(owner, ignored -> new ConcurrentHashMap<>());
+    }
+
+    private static KnownCallSiteRefs knownCallSiteRefs(final Class<?> owner) {
+        return KNOWN_CALL_SITE_REFS.computeIfAbsent(owner, ignored -> new KnownCallSiteRefs());
+    }
+
+    private static final class KnownCallSiteRefs {
+        private volatile java.lang.ref.WeakReference<java.lang.ref.SoftReference<?>> latest =
+            new java.lang.ref.WeakReference<>(null);
+        private final java.util.Map<java.lang.ref.SoftReference<?>, Boolean> refs = new java.util.WeakHashMap<>();
+
+        void record(final java.lang.ref.SoftReference<?> ref) {
+            synchronized (refs) {
+                refs.put(ref, Boolean.TRUE);
+                latest = new java.lang.ref.WeakReference<>(ref);
+            }
+        }
+
+        boolean contains(final Object ref) {
+            if (ref == latest.get()) {
+                return true;
+            }
+            synchronized (refs) {
+                return refs.containsKey(ref);
+            }
+        }
+    }
+
+    /**
+     * Called by instrumented {@code $getCallSiteArray()} right before {@code PUTSTATIC $callSiteArray}.
+     * Registers genuine {@link java.lang.ref.SoftReference} instances created by the generated helper so
+     * concurrent threads reading the field recognize them without a race.
+     */
+    public static void recordCallSiteReference(final java.lang.ref.SoftReference<?> ref, final Class<?> owner) {
+        if (owner == null) {
+            return;
+        }
+        if (ref == null || ref.getClass() != java.lang.ref.SoftReference.class) {
+            callsFor(owner).put(VETO, Observation.VETOED);
+            return;
+        }
+        final Object target = ref.get();
+        if (target != null && target.getClass() != org.codehaus.groovy.runtime.callsite.CallSiteArray.class) {
+            callsFor(owner).put(VETO, Observation.VETOED);
+            return;
+        }
+        knownCallSiteRefs(owner).record(ref);
+    }
+
+    /**
+     * Called by instrumented {@code $getCallSiteArray()} right before {@code SoftReference.get()} on the
+     * exact reference object about to be dereferenced. Any externally replaced or subclassed reference
+     * permanently vetoes the class before {@code get()} executes.
+     */
+    public static void checkCallSiteReference(final Object ref, final Class<?> owner) {
+        if (ref == null || owner == null) {
+            return;
+        }
+        if (ref.getClass() != java.lang.ref.SoftReference.class || !knownCallSiteRefs(owner).contains(ref)) {
+            callsFor(owner).put(VETO, Observation.VETOED);
+            return;
+        }
+        final Object target = ((java.lang.ref.SoftReference<?>) ref).get();
+        if (target != null && target.getClass() != org.codehaus.groovy.runtime.callsite.CallSiteArray.class) {
+            callsFor(owner).put(VETO, Observation.VETOED);
+        }
     }
 
     private static final java.util.Set<String> PACKAGES = ConcurrentHashMap.newKeySet();
@@ -206,10 +280,54 @@ public final class GrailsRequestExecution {
         final String owner = reader.getClassName();
         final ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
         final boolean[] modified = {false};
+        final boolean[] hasStaticSoftRefCallSiteField = {false};
         reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override public org.objectweb.asm.FieldVisitor visitField(final int access, final String name,
+                final String desc, final String signature, final Object value) {
+                if (name.equals(CALL_SITE_FIELD) && (access & Opcodes.ACC_STATIC) != 0
+                    && desc.equals("L" + SOFT_REFERENCE + ";")) {
+                    hasStaticSoftRefCallSiteField[0] = true;
+                }
+                return super.visitField(access, name, desc, signature, value);
+            }
+
             @Override public MethodVisitor visitMethod(final int access, final String name, final String desc,
                 final String signature, final String[] exceptions) {
                 final MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (hasStaticSoftRefCallSiteField[0] && name.equals(GET_CALL_SITES)
+                    && desc.equals("()[Lorg/codehaus/groovy/runtime/callsite/CallSite;")
+                    && (access & Opcodes.ACC_STATIC) != 0 && (access & Opcodes.ACC_ABSTRACT) == 0) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override public void visitMethodInsn(final int opcode, final String mOwner,
+                            final String mName, final String mDesc, final boolean isInterface) {
+                            if (opcode == Opcodes.INVOKEVIRTUAL && mOwner.equals(SOFT_REFERENCE)
+                                && mName.equals("get") && mDesc.equals("()Ljava/lang/Object;")) {
+                                modified[0] = true;
+                                super.visitInsn(Opcodes.DUP);
+                                super.visitLdcInsn(Type.getObjectType(owner));
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                    Type.getInternalName(GrailsRequestExecution.class),
+                                    "checkCallSiteReference", "(Ljava/lang/Object;Ljava/lang/Class;)V", false);
+                            }
+                            super.visitMethodInsn(opcode, mOwner, mName, mDesc, isInterface);
+                        }
+
+                        @Override public void visitFieldInsn(final int opcode, final String fOwner,
+                            final String fName, final String fDesc) {
+                            if (opcode == Opcodes.PUTSTATIC && fOwner.equals(owner)
+                                && fName.equals(CALL_SITE_FIELD) && fDesc.equals("L" + SOFT_REFERENCE + ";")) {
+                                modified[0] = true;
+                                super.visitInsn(Opcodes.DUP);
+                                super.visitLdcInsn(Type.getObjectType(owner));
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                    Type.getInternalName(GrailsRequestExecution.class),
+                                    "recordCallSiteReference",
+                                    "(Ljava/lang/ref/SoftReference;Ljava/lang/Class;)V", false);
+                            }
+                            super.visitFieldInsn(opcode, fOwner, fName, fDesc);
+                        }
+                    };
+                }
                 final boolean observeCommand = owner.endsWith("Command") && (name.equals("validate")
                     || name.equals("getConstraintsMap") || name.equals("getConstraints"))
                     || owner.contains("Command$__clinit__closure") && name.equals("doCall");
@@ -348,6 +466,10 @@ public final class GrailsRequestExecution {
         if (hasCacheAnnotation(classNode.visibleAnnotations) || hasCacheAnnotation(classNode.invisibleAnnotations)) {
             return true;
         }
+        // The edited method and the Grails trait delegates it may use can all open with this call.
+        if (callsOwnCallSiteArray(classNode) && !hasGeneratedCallSiteArray(classNode)) {
+            return true;
+        }
         boolean unsafe = false;
         for (final MethodNode methodNode : classNode.methods) {
             if (!edited.equals(methodNode.name + methodNode.desc)) {
@@ -365,10 +487,11 @@ public final class GrailsRequestExecution {
             final int firstLocalSlot = firstNonParameterSlot(methodNode);
             final Map<Integer, Integer> slotWrites = countSlotWrites(methodNode);
             final Set<AbstractInsnNode> safeGetCallSiteArrayCalls = Collections.newSetFromMap(new IdentityHashMap<>());
-            final int callSiteLocal = webMethod
-                ? findCallSiteArrayLocal(methodNode, classNode.name, firstLocalSlot, slotWrites, targetedLabels,
-                    safeGetCallSiteArrayCalls)
-                : -1;
+            // Classic Groovy opens every method with this prologue, even one that only returns a literal.
+            // Its helpers are proven above to be the compiler's own, so it cannot run application code or
+            // retain the value. Using a call site still needs its own proof.
+            final int callSiteLocal = findCallSiteArrayLocal(methodNode, classNode.name, firstLocalSlot,
+                slotWrites, targetedLabels, safeGetCallSiteArrayCalls);
             final Set<AbstractInsnNode> safeArrayStores = Collections.newSetFromMap(new IdentityHashMap<>());
             final Set<AbstractInsnNode> safeCreateMapCalls = Collections.newSetFromMap(new IdentityHashMap<>());
             final Set<AbstractInsnNode> safeSiteLoads = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -450,7 +573,7 @@ public final class GrailsRequestExecution {
                     callSiteLoaded = true;
                     callSiteIndex = null;
                 } else if (insn instanceof LdcInsnNode ldc) {
-                    if (ldc.cst instanceof org.objectweb.asm.ConstantDynamic) {
+                    if (ldc.cst instanceof ConstantDynamic) {
                         unsafe = true;
                     }
                     callSiteIndex = callSiteLoaded && ldc.cst instanceof Integer number && number >= 0 ? number : null;
@@ -486,7 +609,7 @@ public final class GrailsRequestExecution {
                     }
                 } else if (insn instanceof MethodInsnNode call) {
                     if (call.owner.equals(classNode.name) && call.name.equals("$getCallSiteArray")) {
-                        unsafe |= !webMethod || callSiteLocal < 0 || !safeGetCallSiteArrayCalls.contains(call);
+                        unsafe |= callSiteLocal < 0 || !safeGetCallSiteArrayCalls.contains(call);
                     } else {
                         unsafe |= !webMethod || !switch (call.owner) {
                             case "org/codehaus/groovy/runtime/callsite/CallSite" ->
@@ -617,6 +740,172 @@ public final class GrailsRequestExecution {
             safeGetCallSiteArrayCalls.add(initCall);
         }
         return found;
+    }
+
+    private static final String GET_CALL_SITES = "$getCallSiteArray";
+    private static final String CREATE_CALL_SITES = "$createCallSiteArray";
+    private static final String CALL_SITE_FIELD = "$callSiteArray";
+    private static final String CALL_SITE_ARRAY = "org/codehaus/groovy/runtime/callsite/CallSiteArray";
+    private static final String SOFT_REFERENCE = "java/lang/ref/SoftReference";
+    private static final int GENERATED_ACCESS = Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
+
+    private static boolean callsOwnCallSiteArray(final ClassNode classNode) {
+        for (final MethodNode method : classNode.methods) {
+            for (final AbstractInsnNode insn : method.instructions) {
+                if (insn instanceof MethodInsnNode call && call.owner.equals(classNode.name)
+                    && call.name.equals(GET_CALL_SITES)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Proves that {@code $getCallSiteArray()} and every helper below it are exactly what Groovy's
+     * {@code CallSiteWriter} emits: a lazily created {@code CallSiteArray} of literal names, held by a
+     * private {@code SoftReference} field that other methods may only clear directly. Any runtime
+     * replacement of {@code $callSiteArray} through handles, reflection, dynamic dispatch, or another
+     * class is vetoed by {@link #checkCallSiteReference(Object, Class)} before {@code SoftReference.get()} runs.
+     */
+    private static boolean hasGeneratedCallSiteArray(final ClassNode classNode) {
+        final String owner = classNode.name;
+        final String referenceType = "L" + SOFT_REFERENCE + ";";
+        boolean declared = false;
+        for (final FieldNode field : classNode.fields) {
+            if (field.name.equals(CALL_SITE_FIELD)) {
+                if (declared || field.access != GENERATED_ACCESS || !field.desc.equals(referenceType)
+                    || field.value != null) {
+                    return false;
+                }
+                declared = true;
+            }
+        }
+        if (!declared) {
+            return false;
+        }
+        final String getDescriptor = "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;";
+        int creators = 0;
+        for (final MethodNode method : classNode.methods) {
+            if (method.name.startsWith(CREATE_CALL_SITES)) {
+                creators++;
+            }
+            if (!method.name.equals(GET_CALL_SITES) || !method.desc.equals(getDescriptor)) {
+                for (final AbstractInsnNode insn : method.instructions) {
+                    // The compiler's __$swapInit() clears the reference. That only makes the helpers run again.
+                    if (insn instanceof FieldInsnNode access && access.name.equals(CALL_SITE_FIELD)
+                        && (access.getOpcode() != Opcodes.PUTSTATIC || access.getPrevious() == null
+                            || access.getPrevious().getOpcode() != Opcodes.ACONST_NULL)) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        final String field = " " + owner + "." + CALL_SITE_FIELD + ":" + referenceType;
+        final String createDescriptor = "()L" + CALL_SITE_ARRAY + ";";
+        if (!List.of(
+            Opcodes.GETSTATIC + field,
+            Opcodes.IFNULL + " 8",
+            Opcodes.GETSTATIC + field,
+            Opcodes.INVOKEVIRTUAL + " " + SOFT_REFERENCE + ".get()Ljava/lang/Object;",
+            Opcodes.CHECKCAST + " " + CALL_SITE_ARRAY,
+            Opcodes.DUP + "",
+            Opcodes.ASTORE + " 0",
+            Opcodes.IFNONNULL + " 15",
+            Opcodes.INVOKESTATIC + " " + owner + "." + CREATE_CALL_SITES + createDescriptor,
+            Opcodes.ASTORE + " 0",
+            Opcodes.NEW + " " + SOFT_REFERENCE,
+            Opcodes.DUP + "",
+            Opcodes.ALOAD + " 0",
+            Opcodes.INVOKESPECIAL + " " + SOFT_REFERENCE + ".<init>(Ljava/lang/Object;)V",
+            Opcodes.PUTSTATIC + field,
+            Opcodes.ALOAD + " 0",
+            Opcodes.GETFIELD + " " + CALL_SITE_ARRAY + ".array:[Lorg/codehaus/groovy/runtime/callsite/CallSite;",
+            Opcodes.ARETURN + "").equals(generatedCode(classNode, GET_CALL_SITES, getDescriptor))) {
+            return false;
+        }
+
+        // Groovy starts another numbered helper after every 5000 names. Without names there is none.
+        final String namesDescriptor = "([Ljava/lang/String;)V";
+        final List<String> chunkCalls = new ArrayList<>();
+        int size = 0;
+        for (int chunk = 1; chunk < creators; chunk++) {
+            final String name = CREATE_CALL_SITES + "_" + chunk;
+            final List<String> code = generatedCode(classNode, name, namesDescriptor);
+            final List<String> expected = new ArrayList<>();
+            for (int remaining = code.size() / 4; remaining > 0; remaining--) {
+                expected.addAll(List.of(Opcodes.ALOAD + " 0", "int " + size++, "string", Opcodes.AASTORE + ""));
+            }
+            expected.add(Opcodes.RETURN + "");
+            if (!code.equals(expected)) {
+                return false;
+            }
+            chunkCalls.add(Opcodes.ALOAD + " 0");
+            chunkCalls.add(Opcodes.INVOKESTATIC + " " + owner + "." + name + namesDescriptor);
+        }
+        final List<String> create = new ArrayList<>(List.of(
+            "int " + size, Opcodes.ANEWARRAY + " java/lang/String", Opcodes.ASTORE + " 0"));
+        create.addAll(chunkCalls);
+        create.addAll(List.of(
+            Opcodes.NEW + " " + CALL_SITE_ARRAY,
+            Opcodes.DUP + "",
+            "class L" + owner + ";",
+            Opcodes.ALOAD + " 0",
+            Opcodes.INVOKESPECIAL + " " + CALL_SITE_ARRAY + ".<init>(Ljava/lang/Class;[Ljava/lang/String;)V",
+            Opcodes.ARETURN + ""));
+        return create.equals(generatedCode(classNode, CREATE_CALL_SITES, createDescriptor));
+    }
+
+    /**
+     * Renders a generated helper with one entry per instruction, or nothing when it is missing or is not a
+     * plain private synthetic method. A jump names the index of its target. Constants that Groovy versions
+     * encode differently read the same, and an instruction the helpers never use reads as {@code "?"}.
+     */
+    private static List<String> generatedCode(final ClassNode classNode, final String name, final String descriptor) {
+        final List<String> code = new ArrayList<>();
+        for (final MethodNode method : classNode.methods) {
+            if (!method.name.equals(name) || !method.desc.equals(descriptor)) {
+                continue;
+            }
+            if (method.access != GENERATED_ACCESS || !method.tryCatchBlocks.isEmpty()) {
+                return List.of();
+            }
+            final Map<LabelNode, Integer> targets = new IdentityHashMap<>();
+            int position = 0;
+            for (final AbstractInsnNode insn : method.instructions) {
+                if (insn instanceof LabelNode label) {
+                    targets.put(label, position);
+                } else if (insn.getOpcode() >= 0) {
+                    position++;
+                }
+            }
+            for (final AbstractInsnNode insn : method.instructions) {
+                if (insn.getOpcode() >= 0) {
+                    code.add(generatedInstruction(insn, targets));
+                }
+            }
+        }
+        return code;
+    }
+
+    private static String generatedInstruction(final AbstractInsnNode insn, final Map<LabelNode, Integer> targets) {
+        final int constant = nonNegativeIntConstant(insn);
+        if (constant >= 0) {
+            return "int " + constant;
+        }
+        final int opcode = insn.getOpcode();
+        return switch (insn) {
+            case InsnNode ignored -> Integer.toString(opcode);
+            case VarInsnNode variable -> opcode + " " + variable.var;
+            case TypeInsnNode type -> opcode + " " + type.desc;
+            case JumpInsnNode jump -> opcode + " " + targets.get(jump.label);
+            case FieldInsnNode field -> opcode + " " + field.owner + "." + field.name + ":" + field.desc;
+            case MethodInsnNode call when !call.itf -> opcode + " " + call.owner + "." + call.name + call.desc;
+            case LdcInsnNode ldc when ldc.cst instanceof String -> "string";
+            case LdcInsnNode ldc when ldc.cst instanceof Type type -> "class " + type.getDescriptor();
+            default -> "?";
+        };
     }
 
     private static final String RESPONSE_RENDERER_HELPER =

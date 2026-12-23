@@ -6,9 +6,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.ConstantDynamic;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
@@ -508,6 +513,904 @@ final class GrailsRequestExecutionTest {
         assertNull(GrailsRequestExecution.literalEdit(String.class, service("v1", "other"), service("v2", "other")));
     }
 
+    @Test
+    void classicCallSiteServiceLiteralEditStaysInPlace() throws Exception {
+        final String source = """
+            package sample
+            class SampleService {
+                String evidence() { 'v1' }
+            }
+            """;
+        final byte[] before = compileClassicGroovy(source).get("sample.SampleService");
+        final byte[] after = compileClassicGroovy(source.replace("'v1'", "'v2'")).get("sample.SampleService");
+        assertTrue(callsCallSiteArray(before, "evidence"), "The fixture must contain the classic call-site prologue");
+        final Class<?> owner = loadGroovyClasses(Map.of("sample.SampleService", before)).get("sample.SampleService");
+        final var evidence = owner.getMethod("evidence");
+        final Object service = owner.getConstructor().newInstance();
+        final var calls = new java.util.ArrayList<String>();
+        final var handler = recordingHandler(GrailsArtefactType.SERVICE, owner, calls);
+        final var sources = List.of(Path.of("grails-app/services/sample/SampleService.groovy"));
+
+        inServletRequest(() -> assertEquals("v1", evidence.invoke(service)));
+        final var scope = handler.beforeBodyRedefinition(sources, owner, before, after);
+        try {
+            GrailsRequestExecution.retireObservations(owner);
+            final var outcome = handler.afterRedefinition(sources, Optional.empty(), List.of(owner));
+            assertTrue(outcome.success(), outcome::detail);
+            assertEquals(List.of("removeMetaClass"), calls);
+        } finally {
+            scope.close();
+        }
+
+        // The prologue proves nothing about how the method is used.
+        final var edit = GrailsRequestExecution.literalEdit(owner, before, after);
+        assertNotNull(edit);
+        assertFalse(edit.vetoed());
+        evidence.invoke(service);
+        assertTrue(edit.vetoed());
+        inServletRequest(() -> assertEquals("v1", evidence.invoke(service)));
+        assertTrue(edit.vetoed());
+        assertFalse(edit.requestOnly());
+    }
+
+    @Test
+    void classicCallSiteTagClosureLiteralEditStaysInPlace() throws Exception {
+        final String source = """
+            package sample
+            class SampleTagLib {
+                static returnObjectForTags = ['evidence']
+                def evidence = { attrs -> 'v1' }
+            }
+            """;
+        final String closureName = "sample.SampleTagLib$_closure1";
+        final Map<String, byte[]> before = compileClassicGroovy(source);
+        final byte[] after = compileClassicGroovy(source.replace("'v1'", "'v2'")).get(closureName);
+        assertTrue(callsCallSiteArray(before.get(closureName), "doCall"),
+            "The fixture must contain the classic call-site prologue");
+        final var loaded = loadGroovyClasses(before);
+        final Class<?> root = loaded.get("sample.SampleTagLib");
+        final Class<?> closure = loaded.get(closureName);
+        final Object tag = root.getMethod("getEvidence").invoke(root.getConstructor().newInstance());
+        final var doCall = closure.getMethod("doCall", Object.class);
+        final var calls = new java.util.ArrayList<String>();
+        final var handler = recordingHandler(GrailsArtefactType.TAGLIB, root, calls);
+        final var sources = List.of(Path.of("grails-app/taglib/sample/SampleTagLib.groovy"));
+
+        inServletRequest(() -> assertEquals("v1", doCall.invoke(tag, new Object[] { null })));
+        final var scope = handler.beforeBodyRedefinition(sources, closure, before.get(closureName), after);
+        try {
+            GrailsRequestExecution.retireObservations(closure);
+            final var outcome = handler.afterRedefinition(sources, Optional.empty(), List.of(closure));
+            assertTrue(outcome.success(), outcome::detail);
+            assertEquals(List.of("removeMetaClass"), calls);
+        } finally {
+            scope.close();
+        }
+    }
+
+    @Test
+    void classicCallSiteServiceThatCanRetainTheLiteralIsRejected() throws Exception {
+        for (final String body : List.of(
+            "store('v1')", "cache = 'v1'", "sink.add('v1'); 'done'", "[value: 'v1'].toString()", "\"${'v1'}\"")) {
+            final String source = """
+                package sample
+                class SampleService {
+                    static Object cache
+                    static List sink = []
+                    String store(String value) { cache = value; value }
+                    String evidence() { BODY }
+                }
+                """.replace("BODY", body);
+            final byte[] before = compileClassicGroovy(source).get("sample.SampleService");
+            final byte[] after = compileClassicGroovy(source.replace("'v1'", "'v2'")).get("sample.SampleService");
+            assertTrue(callsCallSiteArray(before, "evidence"), body);
+            final Class<?> owner = loadGroovyClasses(Map.of("sample.SampleService", before))
+                .get("sample.SampleService");
+            assertNull(GrailsRequestExecution.literalEdit(owner, before, after), body);
+        }
+    }
+
+    @Test
+    void genuineCallSiteHelpersAreAcceptedForEveryArtefactAndSize() throws Exception {
+        for (final String name : List.of("SampleService", "SampleController", "SampleInterceptor", "SampleTagLib")) {
+            for (final int sites : new int[] { 0, 1, 300 }) {
+                assertGenuineHelpersAccepted(name, sites, 1);
+            }
+        }
+        // Groovy fills at most 5000 names in one helper, then starts $createCallSiteArray_2.
+        assertGenuineHelpersAccepted("SampleService", 5200, 26);
+    }
+
+    /** Edits a literal in a method and in a closure of a class with the given number of other call sites. */
+    private static void assertGenuineHelpersAccepted(final String name, final int sites, final int methods)
+        throws Exception {
+        final var source = new StringBuilder("package sample\nclass " + name + " {\n  String evidence() { 'v1' }\n");
+        final var calls = new StringBuilder();
+        for (int index = 0; index < sites / methods; index++) {
+            calls.append("target.call").append(index).append("()\n");
+        }
+        for (int index = 0; index < methods; index++) {
+            source.append("  def other").append(index).append("(target) {\n").append(calls).append("null }\n");
+        }
+        // Only doCall() evaluates the default value, so doCall(Object) stays a plain literal.
+        source.append("  def tag = { target = [").append(String.join(", ",
+            java.util.Collections.nCopies(sites / methods, "owner.call()"))).append("] -> 'c1' }\n}\n");
+        final var before = compileClassicGroovy(source.toString());
+        final var after = compileClassicGroovy(source.toString().replace("'v1'", "'v2'").replace("'c1'", "'c2'"));
+        final var loaded = loadGroovyClasses(before);
+
+        final String owner = "sample." + name;
+        final String description = name + " with " + sites + " call sites";
+        assertTrue(callsCallSiteArray(before.get(owner), "evidence"), description);
+        assertEquals(sites > 0, declaresMethod(before.get(owner), "$createCallSiteArray_1"), description);
+        assertEquals(sites > 5000, declaresMethod(before.get(owner), "$createCallSiteArray_2"), description);
+        assertNotNull(GrailsRequestExecution.literalEdit(
+            loaded.get(owner), before.get(owner), after.get(owner)), description);
+        // The closure's generated __$swapInit() also clears the reference.
+        final String closure = owner + "$_closure1";
+        assertTrue(callsCallSiteArray(before.get(closure), "doCall"), description);
+        assertEquals(sites > 0, declaresMethod(before.get(closure), "$createCallSiteArray_1"), description);
+        final var closureEdit = GrailsRequestExecution.literalEdit(
+            loaded.get(closure), before.get(closure), after.get(closure));
+        assertNotNull(closureEdit, description);
+        assertEquals("doCall(Ljava/lang/Object;)Ljava/lang/Object;", closureEdit.method(), description);
+    }
+
+    @Test
+    void customCallSiteHelperThatRetainsTheLiteralIsRejected() throws Exception {
+        final String source = """
+            package sample
+            import org.codehaus.groovy.runtime.callsite.CallSite
+            @groovy.transform.CompileStatic
+            class SampleService {
+                public static Object cache
+                public static boolean armed
+                static CallSite[] $getCallSiteArray() {
+                    if (armed) {
+                        armed = false
+                        cache = new SampleService().evidence()
+                    }
+                    return null
+                }
+                String evidence() {
+                    CallSite[] sites = $getCallSiteArray()
+                    return 'v1'
+                }
+            }
+            """;
+        final byte[] before = compileGroovyTagLib(source).get("sample.SampleService");
+        final byte[] after = compileGroovyTagLib(source.replace("'v1'", "'v2'")).get("sample.SampleService");
+        assertTrue(callsCallSiteArray(before, "evidence"));
+        assertHelperRetentionRejected("custom $getCallSiteArray", before, after);
+    }
+
+    @Test
+    void transformedCallSiteHelperThatRetainsTheLiteralIsRejected() throws Exception {
+        final String source = """
+            package sample
+            class SampleService {
+                public static Object cache
+                public static boolean armed
+                String evidence() { 'v1' }
+                def other(target) { target.call() }
+            }
+            """;
+        final byte[] before = compileClassicGroovy(source).get("sample.SampleService");
+        final byte[] after = compileClassicGroovy(source.replace("'v1'", "'v2'")).get("sample.SampleService");
+        assertNotNull(GrailsRequestExecution.literalEdit(
+            loadGroovyClasses(Map.of("sample.SampleService", before)).get("sample.SampleService"), before, after));
+
+        for (final String helper : List.of("$getCallSiteArray", "$createCallSiteArray", "$createCallSiteArray_1")) {
+            assertHelperRetentionRejected(helper,
+                injectAtStart(before, helper, GrailsRequestExecutionTest::retainEvidence),
+                injectAtStart(after, helper, GrailsRequestExecutionTest::retainEvidence));
+        }
+
+        // The helpers are intact here, but another method replaces the reference they read from.
+        final java.util.function.Consumer<org.objectweb.asm.MethodVisitor> replaceReference = method -> {
+            method.visitTypeInsn(Opcodes.NEW, "java/lang/ref/SoftReference");
+            method.visitInsn(Opcodes.DUP);
+            method.visitInsn(Opcodes.ACONST_NULL);
+            method.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/ref/SoftReference", "<init>",
+                "(Ljava/lang/Object;)V", false);
+            method.visitFieldInsn(Opcodes.PUTSTATIC, "sample/SampleService", "$callSiteArray",
+                "Ljava/lang/ref/SoftReference;");
+        };
+        final byte[] replaced = injectAtStart(before, "other", replaceReference);
+        assertNull(GrailsRequestExecution.literalEdit(
+            loadGroovyClasses(Map.of("sample.SampleService", replaced)).get("sample.SampleService"),
+            replaced, injectAtStart(after, "other", replaceReference)));
+    }
+
+    @Test
+    void indirectWritesToTheCallSiteReferenceAreRejected() throws Exception {
+        final String source = """
+            package sample
+            import java.lang.invoke.*
+            class SampleService {
+                public static Object cache
+                public static boolean armed
+                String evidence() { 'v1' }
+            }
+            @groovy.transform.CompileStatic
+            class RetainingReference extends java.lang.ref.SoftReference<Object> {
+                RetainingReference() { super(null) }
+                Object get() {
+                    if (SampleService.armed) {
+                        SampleService.armed = false
+                        SampleService.cache = new SampleService().evidence()
+                    }
+                    return null
+                }
+                static CallSite bind(MethodHandles.Lookup lookup, String name, MethodType type, MethodHandle setter) {
+                    new ConstantCallSite(setter)
+                }
+            }
+            """;
+        final Map<String, byte[]> before = compileClassicGroovy(source);
+        final byte[] after = compileClassicGroovy(source.replace("'v1'", "'v2'")).get("sample.SampleService");
+
+        final String service = "sample/SampleService";
+        final String reference = "java/lang/ref/SoftReference";
+        final String retaining = "sample/RetainingReference";
+        final String bootstraps = "java/lang/invoke/ConstantBootstraps";
+        final String bootstrapPrefix = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;";
+        final var setter = new Handle(Opcodes.H_PUTSTATIC, service, "$callSiteArray", "L" + reference + ";", false);
+        final var invoke = new Handle(Opcodes.H_INVOKESTATIC, bootstraps, "invoke", bootstrapPrefix
+            + "Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        final var bind = new Handle(Opcodes.H_INVOKESTATIC, retaining, "bind", bootstrapPrefix
+            + "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/CallSite;", false);
+        final var newReference = new ConstantDynamic("_", "L" + reference + ";", invoke,
+            new Handle(Opcodes.H_NEWINVOKESPECIAL, retaining, "<init>", "()V", false));
+        final var write = new ConstantDynamic("_", "Ljava/lang/Object;", invoke, setter, newReference);
+        final var nestedWrite = new ConstantDynamic("_", "Ljava/lang/String;", invoke,
+            new Handle(Opcodes.H_INVOKESTATIC, "java/lang/String", "valueOf",
+                "(Ljava/lang/Object;)Ljava/lang/String;", false), write);
+        final var variable = new ConstantDynamic("$callSiteArray", "Ljava/lang/invoke/VarHandle;",
+            new Handle(Opcodes.H_INVOKESTATIC, bootstraps, "staticFieldVarHandle", bootstrapPrefix
+                + "Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", false),
+            Type.getObjectType(service), Type.getObjectType(reference));
+
+        final var writers = new java.util.LinkedHashMap<String, Consumer<MethodVisitor>>();
+        writers.put("method handle constant", method -> {
+            method.visitLdcInsn(setter);
+            method.visitLdcInsn(newReference);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/MethodHandle", "invokeExact",
+                "(L" + reference + ";)V", false);
+        });
+        writers.put("invokedynamic argument", method -> {
+            method.visitLdcInsn(newReference);
+            method.visitInvokeDynamicInsn("write", "(L" + reference + ";)V", bind, setter);
+        });
+        writers.put("dynamic constant argument", method -> {
+            method.visitLdcInsn(write);
+            method.visitInsn(Opcodes.POP);
+        });
+        writers.put("nested dynamic constant argument", method -> {
+            method.visitLdcInsn(nestedWrite);
+            method.visitInsn(Opcodes.POP);
+        });
+        writers.put("VarHandle dynamic constant", method -> {
+            method.visitLdcInsn(variable);
+            method.visitLdcInsn(newReference);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/VarHandle", "set",
+                "(L" + reference + ";)V", false);
+        });
+        writers.put("lookup by name", method -> {
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
+                "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
+            method.visitLdcInsn(Type.getObjectType(service));
+            method.visitLdcInsn("$callSiteArray");
+            method.visitLdcInsn(Type.getObjectType(reference));
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/MethodHandles$Lookup", "findStaticSetter",
+                "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;", false);
+            method.visitLdcInsn(newReference);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/MethodHandle", "invokeExact",
+                "(L" + reference + ";)V", false);
+        });
+        writers.put("lookup by computed name", method -> {
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
+                "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
+            method.visitLdcInsn(Type.getObjectType(service));
+            method.visitLdcInsn("$callSite");
+            method.visitLdcInsn("Array");
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String", "concat",
+                "(Ljava/lang/String;)Ljava/lang/String;", false);
+            method.visitLdcInsn(Type.getObjectType(reference));
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/MethodHandles$Lookup", "findStaticSetter",
+                "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;", false);
+            method.visitLdcInsn(newReference);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/MethodHandle", "invokeExact",
+                "(L" + reference + ";)V", false);
+        });
+        writers.put("reflection by computed name", method -> {
+            method.visitLdcInsn(Type.getObjectType(service));
+            method.visitLdcInsn("$callSite");
+            method.visitLdcInsn("Array");
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String", "concat",
+                "(Ljava/lang/String;)Ljava/lang/String;", false);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class", "getDeclaredField",
+                "(Ljava/lang/String;)Ljava/lang/reflect/Field;", false);
+            method.visitInsn(Opcodes.DUP);
+            method.visitInsn(Opcodes.ICONST_1);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Field", "setAccessible", "(Z)V", false);
+            method.visitInsn(Opcodes.ACONST_NULL);
+            method.visitLdcInsn(newReference);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Field", "set",
+                "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
+        });
+        for (final var writer : writers.entrySet()) {
+            final var classes = new java.util.HashMap<>(before);
+            classes.put("sample.SampleService", withInstaller(before.get("sample.SampleService"), writer.getValue()));
+            assertRuntimeTamperingVetoed(writer.getKey(), classes, withInstaller(after, writer.getValue()),
+                owner -> owner.getMethod("install").invoke(null));
+        }
+
+        // Static final String ConstantValue field avoids an LDC instruction in the method body.
+        final Consumer<MethodVisitor> constantFieldLookup = method -> {
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
+                "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
+            method.visitLdcInsn(Type.getObjectType(service));
+            method.visitFieldInsn(Opcodes.GETSTATIC, service, "TARGET_FIELD", "Ljava/lang/String;");
+            method.visitLdcInsn(Type.getObjectType(reference));
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/MethodHandles$Lookup", "findStaticSetter",
+                "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;", false);
+            method.visitLdcInsn(newReference);
+            method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/invoke/MethodHandle", "invokeExact",
+                "(L" + reference + ";)V", false);
+        };
+        final var constantFieldClasses = new java.util.HashMap<>(before);
+        constantFieldClasses.put("sample.SampleService", withConstantFieldAndInstaller(
+            before.get("sample.SampleService"), "$callSiteArray", constantFieldLookup));
+        assertRuntimeTamperingVetoed("ConstantValue field lookup", constantFieldClasses,
+            withConstantFieldAndInstaller(after, "$callSiteArray", constantFieldLookup),
+            owner -> owner.getMethod("install").invoke(null));
+
+        // Even a plain java.lang.ref.SoftReference created outside $getCallSiteArray() vetoes the class.
+        final var plainRefClasses = new java.util.HashMap<>(before);
+        final Class<?> plainRefOwner = loadGroovyClasses(plainRefClasses).get("sample.SampleService");
+        final Object plainRefService = plainRefOwner.getConstructor().newInstance();
+        final var callSiteField = plainRefOwner.getDeclaredField("$callSiteArray");
+        callSiteField.setAccessible(true);
+        callSiteField.set(null, new java.lang.ref.SoftReference<>(
+            new org.codehaus.groovy.runtime.callsite.CallSiteArray(plainRefOwner, new String[0])));
+        inServletRequest(() -> assertEquals("v1", plainRefOwner.getMethod("evidence").invoke(plainRefService)));
+        final var plainRefEdit = GrailsRequestExecution.literalEdit(
+            plainRefOwner, before.get("sample.SampleService"), after);
+        assertNotNull(plainRefEdit);
+        assertTrue(plainRefEdit.vetoed(), "unrecognized SoftReference must veto the class");
+        assertFalse(plainRefEdit.requestOnly());
+
+        // The same instructions on another field do not touch $callSiteArray and keep the shortcut.
+        final var otherField = new Handle(Opcodes.H_PUTSTATIC, service, "cache", "Ljava/lang/Object;", false);
+        final var otherConstantClasses = new java.util.HashMap<>(before);
+        final byte[] otherConstantPrevious = withConstantFieldAndInstaller(
+            before.get("sample.SampleService"), "cache", method -> {
+                method.visitLdcInsn(otherField);
+                method.visitInsn(Opcodes.POP);
+                method.visitLdcInsn(new ConstantDynamic("_", "Ljava/lang/Object;", invoke, otherField, "value"));
+                method.visitInsn(Opcodes.POP);
+                method.visitLdcInsn(newReference);
+                method.visitInvokeDynamicInsn("write", "(L" + reference + ";)V", bind, otherField);
+            });
+        otherConstantClasses.put("sample.SampleService", otherConstantPrevious);
+        final Class<?> otherOwner = loadGroovyClasses(otherConstantClasses).get("sample.SampleService");
+        final Object otherService = otherOwner.getConstructor().newInstance();
+        inServletRequest(() -> assertEquals("v1", otherOwner.getMethod("evidence").invoke(otherService)));
+        final var otherEdit = GrailsRequestExecution.literalEdit(
+            otherOwner,
+            otherConstantPrevious,
+            withConstantFieldAndInstaller(after, "cache", method -> {
+                method.visitLdcInsn(otherField);
+                method.visitInsn(Opcodes.POP);
+                method.visitLdcInsn(new ConstantDynamic("_", "Ljava/lang/Object;", invoke, otherField, "value"));
+                method.visitInsn(Opcodes.POP);
+                method.visitLdcInsn(newReference);
+                method.visitInvokeDynamicInsn("write", "(L" + reference + ";)V", bind, otherField);
+            }));
+        assertNotNull(otherEdit);
+        assertTrue(otherEdit.servletRequestOnly());
+        assertFalse(otherEdit.vetoed());
+    }
+
+    @Test
+    void classicGroovyReflectiveWritesToCallSiteReferenceAreRejected() throws Exception {
+        final String template = """
+            package sample
+            import java.lang.invoke.MethodHandles
+            import java.lang.ref.SoftReference
+            import org.codehaus.groovy.runtime.InvokerHelper
+            import org.springframework.util.ReflectionUtils
+            class SampleService {
+                public static Object cache
+                public static boolean armed
+                static void install() {
+                    %s
+                }
+                String evidence() { 'v1' }
+            }
+            @groovy.transform.CompileStatic
+            class ExternalTamperer {
+                static void replace(Class<?> target) {
+                    def field = ReflectionUtils.findField(target, '$callSite' + 'Array')
+                    ReflectionUtils.makeAccessible(field)
+                    ReflectionUtils.setField(field, null, new RetainingReference())
+                }
+            }
+            @groovy.transform.CompileStatic
+            class RetainingReference extends SoftReference<Object> {
+                RetainingReference() { super(null) }
+                Object get() {
+                    if (SampleService.armed) {
+                        SampleService.armed = false
+                        SampleService.cache = new SampleService().evidence()
+                    }
+                    return null
+                }
+            }
+            """;
+        final var bodies = new java.util.LinkedHashMap<String, String>();
+        bodies.put("classic Groovy getDeclaredField",
+            "def f = SampleService.getDeclaredField('$callSite' + 'Array'); f.setAccessible(true);"
+                + " f.set(null, new RetainingReference())");
+        bodies.put("classic Groovy declaredFields property",
+            "def f = SampleService.declaredFields.find { it.name == '$callSite' + 'Array' }; f.accessible = true;"
+                + " f.set(null, new RetainingReference())");
+        bodies.put("classic Groovy dynamic property assignment",
+            "def name = '$callSite' + 'Array'; SampleService.\"$name\" = new RetainingReference()");
+        bodies.put("classic Groovy safe-navigation property assignment",
+            "def name = '$callSite' + 'Array'; SampleService?.\"$name\" = new RetainingReference()");
+        bodies.put("classic Groovy safe-navigation field assignment",
+            "def name = '$callSite' + 'Array'; SampleService?.@\"$name\" = new RetainingReference()");
+        bodies.put("classic Groovy subscript assignment",
+            "def name = '$callSite' + 'Array'; SampleService[name] = new RetainingReference()");
+        bodies.put("classic Groovy putAt",
+            "def name = '$callSite' + 'Array'; SampleService.putAt(name, new RetainingReference())");
+        bodies.put("classic Groovy InvokerHelper.setAttribute",
+            "def name = '$callSite' + 'Array'; InvokerHelper.setAttribute(SampleService, name, new RetainingReference())");
+        bodies.put("classic Groovy invokeMethod putAt",
+            "def name = '$callSite' + 'Array'; SampleService.invokeMethod('putAt', [name, new RetainingReference()] as Object[])");
+        bodies.put("classic Groovy dynamic method dispatch",
+            "def name = '$callSite' + 'Array'; def op = 'put' + 'At'; SampleService.\"$op\"(name, new RetainingReference())");
+        bodies.put("classic Groovy dynamic ScriptBytecodeAdapter.setFieldSafe",
+            "def name = '$callSite' + 'Array'; org.codehaus.groovy.runtime.ScriptBytecodeAdapter.setFieldSafe("
+                + "new RetainingReference(), SampleService, SampleService, name)");
+        bodies.put("classic Groovy method pointer putAt",
+            "def name = '$callSite' + 'Array'; (SampleService.&putAt)(name, new RetainingReference())");
+        bodies.put("classic Groovy method pointer invokeMethod",
+            "def name = '$callSite' + 'Array'; (SampleService.&invokeMethod)('putAt', [name, new RetainingReference()] as Object[])");
+        bodies.put("classic Groovy privateLookupIn",
+            "MethodHandles.privateLookupIn(SampleService, MethodHandles.lookup())"
+                + ".findStaticSetter(SampleService, '$callSite' + 'Array', SoftReference)"
+                + ".invokeWithArguments(new RetainingReference())");
+        bodies.put("external helper class ReflectionUtils",
+            "ExternalTamperer.replace(SampleService)");
+
+        for (final var entry : bodies.entrySet()) {
+            final String source = template.formatted(entry.getValue());
+            final Map<String, byte[]> before = compileClassicGroovy(source);
+            final byte[] after = compileClassicGroovy(source.replace("'v1'", "'v2'")).get("sample.SampleService");
+            assertRuntimeTamperingVetoed(entry.getKey(), before, after,
+                owner -> owner.getMethod("install").invoke(null));
+        }
+
+        // Direct @CompileStatic GroovyObject, MetaObjectProtocol, InvokerHelper, ScriptBytecodeAdapter, and Spring ReflectionUtils paths.
+        final var compileStaticBodies = new java.util.LinkedHashMap<String, String>();
+        compileStaticBodies.put("CompileStatic InvokerHelper.setProperty2",
+            "String name = '$callSite' + 'Array'; InvokerHelper.setProperty2(new RetainingReference(), SampleService, name)");
+        compileStaticBodies.put("CompileStatic InvokerHelper.setPropertySafe2",
+            "String name = '$callSite' + 'Array'; InvokerHelper.setPropertySafe2(new RetainingReference(), SampleService, name)");
+        compileStaticBodies.put("CompileStatic branched ScriptBytecodeAdapter.setProperty",
+            "String name = '$callSite' + 'Array'; org.codehaus.groovy.runtime.ScriptBytecodeAdapter.setProperty("
+                + "new RetainingReference(), SampleService, SampleService, !armed ? name : 'benign')");
+        compileStaticBodies.put("CompileStatic branched ScriptBytecodeAdapter.setFieldSafe",
+            "String name = '$callSite' + 'Array'; org.codehaus.groovy.runtime.ScriptBytecodeAdapter.setFieldSafe("
+                + "new RetainingReference(), SampleService, SampleService, !armed ? name : 'benign')");
+        compileStaticBodies.put("CompileStatic GroovyObject.setProperty",
+            "String name = '$callSite' + 'Array'; new SampleService().setProperty(name, new RetainingReference())");
+        compileStaticBodies.put("CompileStatic GroovyObject.invokeMethod",
+            "String name = '$callSite' + 'Array'; new SampleService().invokeMethod('putAt', [name, new RetainingReference()] as Object[])");
+        compileStaticBodies.put("CompileStatic MetaObjectProtocol.setAttribute",
+            "String name = '$callSite' + 'Array'; SampleService.metaClass.setAttribute(SampleService, name, new RetainingReference())");
+        compileStaticBodies.put("CompileStatic Spring ReflectionUtils",
+            "def field = ReflectionUtils.findField(SampleService, '$callSite' + 'Array');"
+                + " ReflectionUtils.makeAccessible(field);"
+                + " ReflectionUtils.setField(field, null, new RetainingReference())");
+
+        final String compileStaticTemplate = """
+            package sample
+            import java.lang.ref.SoftReference
+            import org.codehaus.groovy.runtime.InvokerHelper
+            import org.springframework.util.ReflectionUtils
+            class SampleService {
+                public static Object cache
+                public static boolean armed
+                @groovy.transform.CompileStatic
+                static void install() {
+                    %s
+                }
+                String evidence() { 'v1' }
+            }
+            @groovy.transform.CompileStatic
+            class RetainingReference extends SoftReference<Object> {
+                RetainingReference() { super(null) }
+                Object get() {
+                    if (SampleService.armed) {
+                        SampleService.armed = false
+                        SampleService.cache = new SampleService().evidence()
+                    }
+                    return null
+                }
+            }
+            """;
+        for (final var entry : compileStaticBodies.entrySet()) {
+            final String source = compileStaticTemplate.formatted(entry.getValue());
+            final Map<String, byte[]> before = compileClassicGroovy(source);
+            final byte[] after = compileClassicGroovy(source.replace("'v1'", "'v2'")).get("sample.SampleService");
+            assertRuntimeTamperingVetoed(entry.getKey(), before, after,
+                owner -> owner.getMethod("install").invoke(null));
+        }
+
+        // Control: ordinary Groovy property/map/setAttribute/ReflectionUtils on other fields and __$swapInit() keep the shortcut.
+        final String benign = template.formatted(
+            "def obj = [:]; obj.thing = 'other'; obj['k'] = 'v';"
+                + " def target = new Expando(); target.setAttribute = { k, v -> }; target.setAttribute('k', 'v');"
+                + " ReflectionUtils.findField(SampleService, 'cache')");
+        final Map<String, byte[]> benignBefore = compileClassicGroovy(benign);
+        final byte[] benignAfter = compileClassicGroovy(benign.replace("'v1'", "'v2'")).get("sample.SampleService");
+        final Class<?> benignOwner = loadGroovyClasses(benignBefore).get("sample.SampleService");
+        final Object benignService = benignOwner.getConstructor().newInstance();
+        benignOwner.getMethod("install").invoke(null);
+        // Clearing $callSiteArray to null (like __$swapInit()) lets $getCallSiteArray() create a fresh valid reference.
+        final var benignField = benignOwner.getDeclaredField("$callSiteArray");
+        benignField.setAccessible(true);
+        benignField.set(null, null);
+        inServletRequest(() -> assertEquals("v1", benignOwner.getMethod("evidence").invoke(benignService)));
+        final var benignEdit = GrailsRequestExecution.literalEdit(
+            benignOwner, benignBefore.get("sample.SampleService"), benignAfter);
+        assertNotNull(benignEdit);
+        assertTrue(benignEdit.servletRequestOnly());
+        assertFalse(benignEdit.vetoed());
+    }
+
+    /**
+     * Proves that replacing {@code $callSiteArray} at runtime permanently vetoes the class before
+     * {@code SoftReference.get()} runs, so {@link GrailsPostRedefinitionHandler} refuses the in-place
+     * shortcut even if a later clean servlet request runs.
+     */
+    private void assertRuntimeTamperingVetoed(final String description, final Map<String, byte[]> before,
+        final byte[] after, final OwnerAction prepare) throws Exception {
+        final Class<?> owner = loadGroovyClasses(before).get("sample.SampleService");
+        final Object service = owner.getConstructor().newInstance();
+        for (final var field : owner.getDeclaredFields()) {
+            if (field.getName().equals("$callSiteArray")) {
+                field.setAccessible(true);
+                field.set(null, null);
+            }
+        }
+        final var use = new GrailsRequestExecution.Edit(owner, "evidence()Ljava/lang/String;");
+        assertNull(owner.getField("cache").get(null), description);
+        assertFalse(use.requestOnly(), description);
+        assertFalse(use.vetoed(), description);
+
+        inServletRequest(() -> {
+            prepare.run(owner);
+            owner.getField("armed").set(null, true);
+            assertEquals("v1", owner.getMethod("evidence").invoke(service), description);
+        });
+        assertEquals("v1", owner.getField("cache").get(null), description);
+        assertTrue(use.vetoed(), description);
+        assertFalse(use.requestOnly(), description);
+        assertFalse(use.servletRequestOnly(), description);
+
+        // A later clean servlet request must never clear the permanent veto.
+        inServletRequest(() -> assertEquals("v1", owner.getMethod("evidence").invoke(service), description));
+        assertTrue(use.vetoed(), description);
+        assertFalse(use.requestOnly(), description);
+
+        // Verify the post-redefinition handler refuses the in-place shortcut and requests a context rebuild.
+        final var sourcePath = java.nio.file.Path.of("grails-app/services/sample/SampleService.groovy");
+        final var calls = new java.util.ArrayList<String>();
+        final var handler = recordingHandler(GrailsArtefactType.SERVICE, owner, calls);
+        final var scope = handler.beforeBodyRedefinition(
+            List.of(sourcePath), owner, before.get("sample.SampleService"), after);
+        try {
+            final var outcome = handler.afterRedefinition(
+                List.of(sourcePath), java.util.Optional.empty(), List.of(owner));
+            assertTrue(outcome.contextRebuildRequired(), description + ": expected context rebuild");
+        } finally {
+            scope.close();
+        }
+    }
+
+    /** Adds {@code private static final String TARGET_FIELD = value} and {@code public static void install()}. */
+    private static byte[] withConstantFieldAndInstaller(final byte[] bytes, final String fieldValue,
+        final Consumer<MethodVisitor> code) {
+        final var reader = new org.objectweb.asm.ClassReader(bytes);
+        final ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        reader.accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public void visitEnd() {
+                visitField(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
+                    "TARGET_FIELD", "Ljava/lang/String;", null, fieldValue).visitEnd();
+                final var method = visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "install", "()V", null, null);
+                method.visitCode();
+                code.accept(method);
+                method.visitInsn(Opcodes.RETURN);
+                method.visitMaxs(0, 0);
+                method.visitEnd();
+                super.visitEnd();
+            }
+        }, 0);
+        return writer.toByteArray();
+    }
+
+    /** Adds {@code public static void install()} and leaves every compiled method as it is. */
+    private static byte[] withInstaller(final byte[] bytes, final Consumer<MethodVisitor> code) {
+        final var reader = new org.objectweb.asm.ClassReader(bytes);
+        final ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        reader.accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public void visitEnd() {
+                final var method = visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "install", "()V", null, null);
+                method.visitCode();
+                code.accept(method);
+                method.visitInsn(Opcodes.RETURN);
+                method.visitMaxs(0, 0);
+                method.visitEnd();
+                super.visitEnd();
+            }
+        }, 0);
+        return writer.toByteArray();
+    }
+
+    private static void assertHelperRetentionRejected(final String description, final byte[] before,
+        final byte[] after) throws Exception {
+        assertRetentionRejected(description, Map.of("sample.SampleService", before), after, owner -> { });
+    }
+
+    /**
+     * Shows that a servlet request on an existing service leaves the literal in the static cache while the
+     * request evidence stays clean, so that only the bytecode proof can reject the edit.
+     */
+    private static void assertRetentionRejected(final String description, final Map<String, byte[]> before,
+        final byte[] after, final OwnerAction prepare) throws Exception {
+        final Class<?> owner = loadGroovyClasses(before).get("sample.SampleService");
+        final Object service = owner.getConstructor().newInstance();
+        // The constructor filled the call sites. Clear them, as __$swapInit() does, so every helper runs again.
+        for (final var field : owner.getDeclaredFields()) {
+            if (field.getName().equals("$callSiteArray")) {
+                field.setAccessible(true);
+                field.set(null, null);
+            }
+        }
+        final var use = new GrailsRequestExecution.Edit(owner, "evidence()Ljava/lang/String;");
+        assertNull(owner.getField("cache").get(null), description);
+        assertFalse(use.requestOnly(), description);
+
+        inServletRequest(() -> {
+            prepare.run(owner);
+            owner.getField("armed").set(null, true);
+            assertEquals("v1", owner.getMethod("evidence").invoke(service), description);
+        });
+        assertEquals("v1", owner.getField("cache").get(null), description);
+        assertTrue(use.servletRequestOnly(), description);
+        assertFalse(use.vetoed(), description);
+        assertNull(GrailsRequestExecution.literalEdit(owner, before.get("sample.SampleService"), after), description);
+    }
+
+    @FunctionalInterface
+    private interface OwnerAction {
+        void run(Class<?> owner) throws Exception;
+    }
+
+    /** {@code if (armed) { armed = false; cache = new SampleService().evidence(); }} */
+    private static void retainEvidence(final org.objectweb.asm.MethodVisitor method) {
+        final String owner = "sample/SampleService";
+        final var done = new org.objectweb.asm.Label();
+        method.visitFieldInsn(Opcodes.GETSTATIC, owner, "armed", "Z");
+        method.visitJumpInsn(Opcodes.IFEQ, done);
+        method.visitInsn(Opcodes.ICONST_0);
+        method.visitFieldInsn(Opcodes.PUTSTATIC, owner, "armed", "Z");
+        method.visitTypeInsn(Opcodes.NEW, owner);
+        method.visitInsn(Opcodes.DUP);
+        method.visitMethodInsn(Opcodes.INVOKESPECIAL, owner, "<init>", "()V", false);
+        method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, owner, "evidence", "()Ljava/lang/String;", false);
+        method.visitFieldInsn(Opcodes.PUTSTATIC, owner, "cache", "Ljava/lang/Object;");
+        method.visitLabel(done);
+    }
+
+    private static byte[] injectAtStart(final byte[] bytes, final String methodName,
+        final java.util.function.Consumer<org.objectweb.asm.MethodVisitor> code) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+            @Override
+            protected String getCommonSuperClass(final String first, final String second) {
+                return first.equals(second) ? first : "java/lang/Object";
+            }
+        };
+        final int[] injected = { 0 };
+        new org.objectweb.asm.ClassReader(bytes).accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public org.objectweb.asm.MethodVisitor visitMethod(final int access, final String name,
+                final String descriptor, final String signature, final String[] exceptions) {
+                final var target = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if (!name.equals(methodName)) {
+                    return target;
+                }
+                injected[0]++;
+                return new org.objectweb.asm.MethodVisitor(Opcodes.ASM9, target) {
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        code.accept(this);
+                    }
+                };
+            }
+        }, org.objectweb.asm.ClassReader.SKIP_FRAMES);
+        assertEquals(1, injected[0], methodName);
+        return writer.toByteArray();
+    }
+
+    @Test
+    void onlyTheExactCallSitePrologueIsAccepted() {
+        assertNotNull(prologueEdit("sample/SampleService", 1, 1, true));
+        // A discarded result, an overwritten receiver, a second read, and another class are not that prologue.
+        assertNull(prologueEdit("sample/SampleService", -1, 1, true));
+        assertNull(prologueEdit("sample/SampleService", 0, 1, true));
+        assertNull(prologueEdit("sample/SampleService", 1, 2, true));
+        assertNull(prologueEdit("sample/OtherService", 1, 1, true));
+        // Without its own helper the class would run whatever a superclass declares.
+        assertNull(prologueEdit("sample/SampleService", 1, 1, false));
+    }
+
+    private static GrailsRequestExecution.Edit prologueEdit(final String sitesOwner, final int slot, final int count,
+        final boolean helpers) {
+        final byte[] before = prologueService(sitesOwner, slot, count, helpers, "v1");
+        return GrailsRequestExecution.literalEdit(
+            load(before), before, prologueService(sitesOwner, slot, count, helpers, "v2"));
+    }
+
+    private static byte[] prologueService(final String sitesOwner, final int slot, final int count,
+        final boolean helpers, final String value) {
+        final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, "sample/SampleService", null, "java/lang/Object", null);
+        final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "message", "()Ljava/lang/String;", null, null);
+        method.visitCode();
+        for (int index = 0; index < count; index++) {
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, sitesOwner, "$getCallSiteArray",
+                "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", false);
+            if (slot < 0) {
+                method.visitInsn(Opcodes.POP);
+            } else {
+                method.visitVarInsn(Opcodes.ASTORE, slot);
+            }
+        }
+        method.visitLdcInsn(value);
+        method.visitInsn(Opcodes.ARETURN);
+        method.visitMaxs(0, 0);
+        method.visitEnd();
+        if (helpers) {
+            addGeneratedCallSites(writer, "sample/SampleService", false);
+        }
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    /**
+     * Adds the field and the helpers of Groovy's {@code CallSiteWriter}. Groovy 5 loads every index from the
+     * constant pool, and Groovy 6 uses the compact instructions.
+     */
+    private static void addGeneratedCallSites(final ClassWriter writer, final String owner,
+        final boolean compactIndexes, final String... names) {
+        final int access = Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
+        final String array = "org/codehaus/groovy/runtime/callsite/CallSiteArray";
+        final String reference = "java/lang/ref/SoftReference";
+        writer.visitField(access, "$callSiteArray", "L" + reference + ";", null, null).visitEnd();
+        final java.util.function.BiConsumer<org.objectweb.asm.MethodVisitor, Integer> index = (method, value) -> {
+            if (compactIndexes && value <= 5) {
+                method.visitInsn(Opcodes.ICONST_0 + value);
+            } else {
+                method.visitLdcInsn(value);
+            }
+        };
+
+        if (names.length > 0) {
+            final var fill = writer.visitMethod(access, "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
+            fill.visitCode();
+            for (int position = 0; position < names.length; position++) {
+                fill.visitVarInsn(Opcodes.ALOAD, 0);
+                index.accept(fill, position);
+                fill.visitLdcInsn(names[position]);
+                fill.visitInsn(Opcodes.AASTORE);
+            }
+            fill.visitInsn(Opcodes.RETURN);
+            fill.visitMaxs(0, 0);
+            fill.visitEnd();
+        }
+
+        final var create = writer.visitMethod(access, "$createCallSiteArray", "()L" + array + ";", null, null);
+        create.visitCode();
+        index.accept(create, names.length);
+        create.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/String");
+        create.visitVarInsn(Opcodes.ASTORE, 0);
+        if (names.length > 0) {
+            create.visitVarInsn(Opcodes.ALOAD, 0);
+            create.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "$createCallSiteArray_1",
+                "([Ljava/lang/String;)V", false);
+        }
+        create.visitTypeInsn(Opcodes.NEW, array);
+        create.visitInsn(Opcodes.DUP);
+        create.visitLdcInsn(org.objectweb.asm.Type.getObjectType(owner));
+        create.visitVarInsn(Opcodes.ALOAD, 0);
+        create.visitMethodInsn(Opcodes.INVOKESPECIAL, array, "<init>",
+            "(Ljava/lang/Class;[Ljava/lang/String;)V", false);
+        create.visitInsn(Opcodes.ARETURN);
+        create.visitMaxs(0, 0);
+        create.visitEnd();
+
+        final var get = writer.visitMethod(access, "$getCallSiteArray",
+            "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
+        final var missing = new org.objectweb.asm.Label();
+        final var present = new org.objectweb.asm.Label();
+        get.visitCode();
+        get.visitFieldInsn(Opcodes.GETSTATIC, owner, "$callSiteArray", "L" + reference + ";");
+        get.visitJumpInsn(Opcodes.IFNULL, missing);
+        get.visitFieldInsn(Opcodes.GETSTATIC, owner, "$callSiteArray", "L" + reference + ";");
+        get.visitMethodInsn(Opcodes.INVOKEVIRTUAL, reference, "get", "()Ljava/lang/Object;", false);
+        get.visitTypeInsn(Opcodes.CHECKCAST, array);
+        get.visitInsn(Opcodes.DUP);
+        get.visitVarInsn(Opcodes.ASTORE, 0);
+        get.visitJumpInsn(Opcodes.IFNONNULL, present);
+        get.visitLabel(missing);
+        get.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "$createCallSiteArray", "()L" + array + ";", false);
+        get.visitVarInsn(Opcodes.ASTORE, 0);
+        get.visitTypeInsn(Opcodes.NEW, reference);
+        get.visitInsn(Opcodes.DUP);
+        get.visitVarInsn(Opcodes.ALOAD, 0);
+        get.visitMethodInsn(Opcodes.INVOKESPECIAL, reference, "<init>", "(Ljava/lang/Object;)V", false);
+        get.visitFieldInsn(Opcodes.PUTSTATIC, owner, "$callSiteArray", "L" + reference + ";");
+        get.visitLabel(present);
+        get.visitVarInsn(Opcodes.ALOAD, 0);
+        get.visitFieldInsn(Opcodes.GETFIELD, array, "array", "[Lorg/codehaus/groovy/runtime/callsite/CallSite;");
+        get.visitInsn(Opcodes.ARETURN);
+        get.visitMaxs(0, 0);
+        get.visitEnd();
+    }
+
+    private GrailsPostRedefinitionHandler recordingHandler(final GrailsArtefactType type, final Class<?> root,
+        final List<String> calls) {
+        final var runtime = (GrailsRuntime) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[] { GrailsRuntime.class }, (proxy, call, arguments) -> {
+                calls.add(call.getName());
+                return "beanDefinitionRegistry".equals(call.getName())
+                    ? Optional.empty() : GrailsOperationResult.completed();
+            });
+        return new GrailsPostRedefinitionHandler(new GrailsRefreshSequencer(), runtime,
+            paths -> List.of(new GrailsRefreshSequencer.ChangedArtefact(paths.getFirst(), type, root, false, false)));
+    }
+
+    /** Compiles as the Grails Gradle plugin does by default, with call sites instead of invokedynamic. */
+    private static Map<String, byte[]> compileClassicGroovy(final String source) {
+        final var config = new org.codehaus.groovy.control.CompilerConfiguration();
+        config.setOptimizationOptions(Map.of("indy", false));
+        return compileGroovy(source, config);
+    }
+
+    private static boolean declaresMethod(final byte[] bytes, final String methodName) {
+        final var node = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(bytes).accept(node, 0);
+        return node.methods.stream().anyMatch(method -> method.name.equals(methodName));
+    }
+
+    private static boolean callsCallSiteArray(final byte[] bytes, final String methodName) {
+        final var node = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(bytes).accept(node, 0);
+        return node.methods.stream().filter(method -> method.name.equals(methodName))
+            .flatMap(method -> java.util.stream.StreamSupport.stream(method.instructions.spliterator(), false))
+            .anyMatch(insn -> insn instanceof org.objectweb.asm.tree.MethodInsnNode call
+                && call.name.equals("$getCallSiteArray"));
+    }
+
     public static class FormCommand {
         public String validate() {
             return readRules();
@@ -585,7 +1488,11 @@ final class GrailsRequestExecutionTest {
     }
 
     private static java.util.Map<String, byte[]> compileGroovyTagLib(final String source) {
-        final var config = new org.codehaus.groovy.control.CompilerConfiguration();
+        return compileGroovy(source, new org.codehaus.groovy.control.CompilerConfiguration());
+    }
+
+    private static java.util.Map<String, byte[]> compileGroovy(final String source,
+        final org.codehaus.groovy.control.CompilerConfiguration config) {
         final var unit = new org.codehaus.groovy.control.CompilationUnit(config);
         unit.addSource("SampleTagLib.groovy", source);
         unit.compile(org.codehaus.groovy.control.Phases.CLASS_GENERATION);
@@ -825,32 +1732,7 @@ final class GrailsRequestExecutionTest {
         renderMethod.visitMaxs(0, 0);
         renderMethod.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("render");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(1);
-        sites.visitLdcInsn("getExceptionHandlerMethodFor");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(2);
-        sites.visitLdcInsn("class");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "render", "getExceptionHandlerMethodFor", "class");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction",
             "()Ljava/lang/Object;", null, null);
@@ -1035,28 +1917,7 @@ final class GrailsRequestExecutionTest {
         constructor.visitMaxs(0, 0);
         constructor.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("setAttribute");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(1);
-        sites.visitLdcInsn("request");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "setAttribute", "request");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "before", "()Z", null, null);
         method.visitCode();
@@ -1108,24 +1969,7 @@ final class GrailsRequestExecutionTest {
         constructor.visitMaxs(0, 0);
         constructor.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("render");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "render");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction",
             "(Lgroovy/lang/GroovyObject;)Ljava/lang/Object;", null, null);
@@ -1185,32 +2029,7 @@ final class GrailsRequestExecutionTest {
         renderMethod.visitMaxs(0, 0);
         renderMethod.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("render");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(1);
-        sites.visitLdcInsn("getAttribute");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(2);
-        sites.visitLdcInsn("request");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "render", "getAttribute", "request");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction",
             "()Ljava/lang/Object;", null, null);
@@ -1268,24 +2087,7 @@ final class GrailsRequestExecutionTest {
         renderMethod.visitMaxs(0, 0);
         renderMethod.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("render");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "render");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction",
             "()Ljava/lang/Object;", null, null);
@@ -1345,32 +2147,7 @@ final class GrailsRequestExecutionTest {
         getReq.visitMaxs(0, 0);
         getReq.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("setAttribute");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(1);
-        sites.visitLdcInsn("getAttribute");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(2);
-        sites.visitLdcInsn("request");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "setAttribute", "getAttribute", "request");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction",
             "()Ljava/lang/Object;", null, null);
@@ -1428,28 +2205,7 @@ final class GrailsRequestExecutionTest {
         getReq.visitMaxs(0, 0);
         getReq.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("setAttribute");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(1);
-        sites.visitLdcInsn("request");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "setAttribute", "request");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "before", "()Z", null, null);
         method.visitCode();
@@ -1489,28 +2245,7 @@ final class GrailsRequestExecutionTest {
         constructor.visitMaxs(0, 0);
         constructor.visitEnd();
 
-        final var sites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$createCallSiteArray_1", "([Ljava/lang/String;)V", null, null);
-        sites.visitCode();
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(0);
-        sites.visitLdcInsn("render");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitVarInsn(Opcodes.ALOAD, 0);
-        sites.visitLdcInsn(1);
-        sites.visitLdcInsn("mutateStaticCache");
-        sites.visitInsn(Opcodes.AASTORE);
-        sites.visitInsn(Opcodes.RETURN);
-        sites.visitMaxs(0, 0);
-        sites.visitEnd();
-
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "render", "mutateStaticCache");
 
         final var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction",
             "(I)Ljava/lang/Object;", null, null);
@@ -1679,23 +2414,7 @@ final class GrailsRequestExecutionTest {
         renderMap.visitInsn(Opcodes.RETURN);
         renderMap.visitMaxs(0, 0);
         renderMap.visitEnd();
-        final var getSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "$getCallSiteArray",
-            "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getSites.visitCode();
-        getSites.visitInsn(Opcodes.ACONST_NULL);
-        getSites.visitInsn(Opcodes.ARETURN);
-        getSites.visitMaxs(0, 0);
-        getSites.visitEnd();
-        final var createSites = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "$createCallSiteArray_1",
-            "([Ljava/lang/String;)V", null, null);
-        createSites.visitCode();
-        createSites.visitVarInsn(Opcodes.ALOAD, 0);
-        createSites.visitInsn(Opcodes.ICONST_0);
-        createSites.visitLdcInsn("render");
-        createSites.visitInsn(Opcodes.AASTORE);
-        createSites.visitInsn(Opcodes.RETURN);
-        createSites.visitMaxs(0, 0);
-        createSites.visitEnd();
+        addGeneratedCallSites(writer, owner, true, "render");
         final var action = writer.visitMethod(Opcodes.ACC_PUBLIC, "evidenceAction", "()Ljava/lang/Object;", null, null);
         action.visitAnnotation("Lgrails/web/Action;", true).visitEnd();
         action.visitCode();
@@ -1847,13 +2566,7 @@ final class GrailsRequestExecutionTest {
         getRequest.visitInsn(Opcodes.ARETURN);
         getRequest.visitMaxs(0, 0);
         getRequest.visitEnd();
-        final var getCallSiteArray = writer.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC,
-            "$getCallSiteArray", "()[Lorg/codehaus/groovy/runtime/callsite/CallSite;", null, null);
-        getCallSiteArray.visitCode();
-        getCallSiteArray.visitInsn(Opcodes.ACONST_NULL);
-        getCallSiteArray.visitInsn(Opcodes.ARETURN);
-        getCallSiteArray.visitMaxs(0, 0);
-        getCallSiteArray.visitEnd();
+        addGeneratedCallSites(writer, owner, false, "call");
         final var bsm = groovyIndyBsm(false);
         final var before = writer.visitMethod(Opcodes.ACC_PUBLIC, "before", "()Z", null, null);
         before.visitCode();
