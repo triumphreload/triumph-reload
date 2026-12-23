@@ -92,6 +92,10 @@ final class CompilationProvenanceFunctionalTest {
                 mustRunAfter tasks.named('prepareTriumphReloadProvenance')
                 def source = layout.projectDirectory.file('src/main/java/example/Formatted.java').asFile
                 def stamp = providers.gradleProperty('rewrite')
+                // Declaring the rewritten file as an output invalidates Gradle's VFS synchronously
+                // before compileJava runs instead of racing macOS FSEvents.
+                outputs.file(source)
+                outputs.upToDateWhen { false }
                 onlyIf { stamp.isPresent() }
                 doLast {
                     source.setText('package example;\\npublic class Formatted { public static String stamp() { return "'
