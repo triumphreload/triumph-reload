@@ -33,6 +33,63 @@ class RedefinitionServiceTest {
     }
 
     @Test
+    void internalJvmtiErrorIsAFailedResultThatNamesTheClassAndTheCause() {
+        final AtomicInteger attempts = new AtomicInteger();
+        final RedefinitionService service = new RedefinitionService(() -> Optional.of(rejectingInstrumentation(() -> {
+            attempts.incrementAndGet();
+            return new InternalError("class redefinition failed: JVMTI error 113");
+        })));
+
+        final RedefinitionResult result = service.redefine(Map.of(Sample.class, new byte[] {0}));
+
+        assertFalse(result.success());
+        assertEquals(0, result.classCount());
+        assertEquals(1, attempts.get());
+        assertTrue(result.failureReason().contains("internal JVMTI error"), result::failureReason);
+        assertTrue(result.failureReason().contains("JVMTI error 113"), result::failureReason);
+        assertTrue(result.failureReason().contains(SAMPLE), result::failureReason);
+        assertTrue(result.failureReason().contains("CONTEXT_REBUILD"), result::failureReason);
+    }
+
+    @Test
+    void rejectedRequestExceptionIsAFailedResult() {
+        final RedefinitionService service = new RedefinitionService(() -> Optional.of(rejectingInstrumentation(
+            () -> new IllegalArgumentException("invalid class definition"))));
+
+        final RedefinitionResult result = service.redefine(Map.of(Sample.class, new byte[] {0}));
+
+        assertFalse(result.success());
+        assertTrue(result.failureReason().contains("IllegalArgumentException: invalid class definition"),
+            result::failureReason);
+    }
+
+    @Test
+    void failingJvmErrorsStillPropagate() {
+        for (final Error fatal : List.of(new OutOfMemoryError("injected"), new StackOverflowError("injected"))) {
+            final RedefinitionService service = new RedefinitionService(
+                () -> Optional.of(rejectingInstrumentation(() -> fatal)));
+
+            assertSame(fatal, org.junit.jupiter.api.Assertions.assertThrows(fatal.getClass(),
+                () -> service.redefine(Map.of(Sample.class, new byte[] {0}))));
+        }
+    }
+
+    private static Instrumentation rejectingInstrumentation(final java.util.function.Supplier<Throwable> rejection) {
+        return (Instrumentation) Proxy.newProxyInstance(
+            RedefinitionServiceTest.class.getClassLoader(),
+            new Class<?>[] {Instrumentation.class},
+            (proxy, method, arguments) -> {
+                if (method.getName().equals("isModifiableClass")) {
+                    return true;
+                }
+                if (method.getName().equals("redefineClasses")) {
+                    throw rejection.get();
+                }
+                throw new UnsupportedOperationException(method.getName());
+            });
+    }
+
+    @Test
     void batchLookupTakesOneSnapshotAndMatchesExactDefiningLoader() throws Exception {
         final URL location = RedefinitionServiceTest.class.getProtectionDomain().getCodeSource().getLocation();
         try (URLClassLoader first = new URLClassLoader(new URL[] {location}, null);

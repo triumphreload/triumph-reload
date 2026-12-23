@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -20,6 +19,7 @@ import com.triumphinteractive.reload.agent.EnhancedRuntimeRequirement;
 import com.triumphinteractive.reload.agent.RedefinitionService;
 import com.triumphinteractive.reload.core.ReloadListener;
 import com.triumphinteractive.reload.core.ReloadTier;
+import com.triumphinteractive.reload.core.SourceRootsProperty;
 import com.triumphinteractive.reload.engine.EngineConfig;
 import com.triumphinteractive.reload.engine.EnhancedRedefinitionPolicy;
 import com.triumphinteractive.reload.engine.ReloadEngine;
@@ -38,7 +38,6 @@ import com.triumphinteractive.reload.engine.ReloadEngine;
  */
 public final class GrailsReloadAttacher {
     private static final String ATTACH = "triumph.reload.attach";
-    private static final String SOURCE_ROOTS = "triumph.reload.source-roots";
     private static final String OUTPUT_DIRECTORY = "triumph.reload.output-directory";
     private static final String RESOURCE_OUTPUT_DIRECTORY = "triumph.reload.resource-output-directory";
     private static final String APPLICATION_MAIN_CLASS = "triumph.reload.application-main-class";
@@ -382,9 +381,9 @@ public final class GrailsReloadAttacher {
         return prefix.isEmpty() ? Set.of() : Set.of(prefix);
     }
 
-    /** Returns every configured root. The watcher picks up a root that does not exist yet once it is created. */
-    private static List<Path> sourceRoots() {
-        final List<Path> roots = Arrays.stream(requiredProperty(SOURCE_ROOTS).split(";"))
+    /** Returns every configured root, none of them blank. The watcher picks up a root once it is created. */
+    static List<Path> sourceRoots() {
+        final List<Path> roots = SourceRootsProperty.required().stream()
             .map(Path::of)
             .map(Path::toAbsolutePath)
             .map(Path::normalize)

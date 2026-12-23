@@ -32,13 +32,32 @@ public final class StartupProvenanceProbe {
                 if (arguments[0].equals("custom")) {
                     require(EarlyDefinitions.appendCalled, "Instrumentation append hook was not exercised");
                 }
+                require(TriumphAgent.startupEvidenceBlocker().orElseThrow().contains(arguments[0].equals("custom")
+                    ? "java.system.class.loader" : "java.nio.file.spi.DefaultFileSystemProvider"),
+                    "The blocker must name the startup hook: " + TriumphAgent.startupEvidenceBlocker());
             } finally {
                 EarlyDefinitions.releaseWinner.countDown();
                 EarlyDefinitions.releaseContender.countDown();
                 EarlyDefinitions.thread.join(10_000);
                 contender.join(10_000);
             }
+        } else if (arguments[0].equals("earlier") || arguments[0].equals("tool-options")) {
+            final Class<?> type = new RaceLoader(directory).define(Files.readAllBytes(directory.resolve("first.class")));
+            require(type.getMethod("value").invoke(null).equals(2), "The earlier agent did not start");
+            require(DefinedClassBytes.get(type).isEmpty(), "An agent that started earlier leaves no trusted evidence");
+            final String reason = TriumphAgent.startupEvidenceBlocker().orElseThrow();
+            require(reason.contains("another Java agent starts before the Triumph agent"
+                + " (-javaagent:earlier.jar=<hidden>). "), reason);
+            requireNoSecret(reason, directory);
+        } else if (arguments[0].equals("slash-main")) {
+            final String reason = TriumphAgent.startupEvidenceBlocker().orElseThrow();
+            require(reason.equals("the JVM was not started from a plain main class or an executable jar"), reason);
+            require(System.getProperty("sun.java.command").contains(StartupProvenanceTest.SECRET),
+                "The command of this JVM must hold the secret that the reason leaves out");
+            requireNoSecret(reason, directory);
         } else {
+            require(TriumphAgent.startupEvidenceBlocker().isEmpty(),
+                "A trusted startup has no blocker: " + TriumphAgent.startupEvidenceBlocker());
             final Class<?> type = new RaceLoader(directory).define(Files.readAllBytes(directory.resolve("first.class")));
             final boolean launcher = arguments[0].equals("launcher");
             require(type.getMethod("value").invoke(null).equals(launcher ? 2 : 1), "Unexpected running body");
@@ -193,6 +212,13 @@ public final class StartupProvenanceProbe {
             final java.nio.file.LinkOption... options) { throw new UnsupportedOperationException(); }
         @Override public void setAttribute(final Path path, final String attribute, final Object value,
             final java.nio.file.LinkOption... options) { throw new UnsupportedOperationException(); }
+    }
+
+    /** The reason is repeated in reload results and in the browser, so it must hold nothing confidential. */
+    private static void requireNoSecret(final String reason, final Path directory) {
+        require(!reason.contains(StartupProvenanceTest.SECRET) && !reason.contains("token=")
+            && !reason.contains("api-key") && !reason.contains(directory.toString()),
+            "The reason repeats an agent option, an application argument, or a path: " + reason);
     }
 
     private static void require(final boolean condition, final String message) {

@@ -20,6 +20,11 @@ public final class DefinedClassBytes {
     private static volatile MethodHandle findLoadedClass;
     private static final java.util.concurrent.atomic.AtomicBoolean LOOKUP_WARNING =
         new java.util.concurrent.atomic.AtomicBoolean();
+    /** Set once the saturation of any history has been reported. Tests reset it. */
+    static final java.util.concurrent.atomic.AtomicBoolean SATURATION_WARNING =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    /** Class names remembered for one class loader before its history stops accepting new ones. */
+    static final int OBSERVATION_LIMIT = 50_000;
     private static final long BYTE_LIMIT = 32L * 1024 * 1024;
     private static final byte[] AMBIGUOUS = new byte[0];
     private static final ClassBytesCache PENDING = new ClassBytesCache(ClassBytesCache.DEFAULT_MAX_ENTRIES, BYTE_LIMIT);
@@ -41,8 +46,13 @@ public final class DefinedClassBytes {
             warnLookupUnavailable();
         }
         // Load the helper classes now rather than inside a class file transformation.
-        new ObservationHistory(50_000).first(DefinedClassBytes.class.getName());
+        new ObservationHistory(OBSERVATION_LIMIT).first(DefinedClassBytes.class.getName());
         LIVE.contains(DefinedClassBytes.class);
+    }
+
+    /** Callers synchronize on {@link DefinedClassBytes}. */
+    private static ObservationHistory history(final ClassLoader loader) {
+        return OBSERVED.computeIfAbsent(loader, ignored -> new ObservationHistory(OBSERVATION_LIMIT));
     }
 
     private static void warnLookupUnavailable() {
@@ -85,7 +95,7 @@ public final class DefinedClassBytes {
         for (final Class<?> type : types) {
             final ClassLoader loader = type.getClassLoader();
             if (loader != null) {
-                OBSERVED.computeIfAbsent(loader, ignored -> new ObservationHistory(50_000)).first(type.getName());
+                history(loader).first(type.getName());
                 PENDING.recordShared(loader, type.getName(), AMBIGUOUS);
                 LIVE.remove(type);
             }
@@ -103,7 +113,7 @@ public final class DefinedClassBytes {
             && location.getPath().endsWith("/");
         if (!eligible) {
             synchronized (DefinedClassBytes.class) {
-                if (OBSERVED.computeIfAbsent(loader, ignored -> new ObservationHistory(50_000)).first(name)) {
+                if (history(loader).first(name)) {
                     return;
                 }
             }
@@ -112,7 +122,7 @@ public final class DefinedClassBytes {
             return;
         }
         synchronized (DefinedClassBytes.class) {
-            final boolean first = OBSERVED.computeIfAbsent(loader, ignored -> new ObservationHistory(50_000)).first(name);
+            final boolean first = history(loader).first(name);
             if (!first || !eligible) {
                 PENDING.take(loader, name);
                 LIVE.removeIf(type -> type.getClassLoader() == loader && type.getName().equals(name));
@@ -152,7 +162,7 @@ public final class DefinedClassBytes {
 
     public static synchronized void invalidated(final Class<?> type) {
         INVALIDATIONS.put(type, invalidationEpoch(type) + 1);
-        OBSERVED.computeIfAbsent(type.getClassLoader(), ignored -> new ObservationHistory(50_000)).first(type.getName());
+        history(type.getClassLoader()).first(type.getName());
         PENDING.take(type.getClassLoader(), type.getName());
         LIVE.remove(type);
     }
@@ -316,6 +326,12 @@ public final class DefinedClassBytes {
         }
     }
 
+    /**
+     * The class names one class loader has tried to define. It never forgets a name, because a forgotten
+     * name could let a repeated definition pass as the first one. Once full, it therefore refuses every
+     * new name: such a class has no definition evidence, and its first edit rebuilds the application
+     * context instead of reloading in place.
+     */
     static final class ObservationHistory {
         private final int limit;
         private final Set<String> names = new HashSet<>();
@@ -329,11 +345,29 @@ public final class DefinedClassBytes {
             }
             if (names.size() == limit) {
                 saturated = true;
+                warnSaturated(limit);
                 return false;
             }
             return names.add(name);
         }
 
+        boolean saturated() { return saturated; }
+
         int size() { return names.size(); }
+
+        /**
+         * Reports the first saturation in this JVM. This runs inside a class file transformation, so the
+         * message is built with plain method calls rather than a string concatenation call site.
+         */
+        private static void warnSaturated(final int limit) {
+            if (SATURATION_WARNING.compareAndSet(false, true)) {
+                System.err.println("Triumph: definition evidence history is full after "
+                    .concat(Integer.toString(limit))
+                    .concat(" class names from one class loader; live definition evidence is UNKNOWN for classes"
+                        + " that this loader defines from now on, so the first edit of such a class rebuilds the"
+                        + " application context instead of reloading in place. A context rebuild that replaces"
+                        + " the class loader, or a restart, starts a new history."));
+            }
+        }
     }
 }

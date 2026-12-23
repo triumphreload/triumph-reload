@@ -65,10 +65,10 @@ final class TriumphReloadPluginFunctionalTest {
         final Path output = projectDirectory.resolve("build/classes/java/main");
 
         ConsumerBuild.runner(projectDirectory, "classes", "--stacktrace").build();
-        assertTrue(CompilationProvenance.matches(List.of(generatedRoot), output));
+        assertTrue(certified(List.of(generatedRoot), output));
 
         ConsumerBuild.runner(projectDirectory, "classes", "-PgeneratedValue=two", "--stacktrace").build();
-        assertTrue(CompilationProvenance.matches(List.of(generatedRoot), output));
+        assertTrue(certified(List.of(generatedRoot), output));
     }
 
     @Test
@@ -103,8 +103,7 @@ final class TriumphReloadPluginFunctionalTest {
 
         assertEquals(TaskOutcome.FROM_CACHE, cachedBuild.task(":compileJava").getOutcome());
         assertEquals(TaskOutcome.FROM_CACHE, cachedBuild.task(":compileGroovy").getOutcome());
-        assertTrue(CompilationProvenance.matches(
-            List.of(javaRoot, groovyRoot), projectDirectory.resolve("build/classes/java/main")));
+        assertTrue(certified(List.of(javaRoot, groovyRoot), projectDirectory.resolve("build/classes/java/main")));
     }
 
     @Test
@@ -134,12 +133,13 @@ final class TriumphReloadPluginFunctionalTest {
 
         final Path output = projectDirectory.resolve("build/classes/java/main");
         assertFalse(Files.exists(output.resolve(CompilationProvenance.FILE_NAME)));
+        assertFalse(Files.exists(marker()));
         Files.writeString(groovyRoot.resolve("example/GroovyType.groovy"),
             "package example\nclass GroovyType { int afterDirectJavaCompile }\n");
 
         ConsumerBuild.runner(projectDirectory, "classes", "--configuration-cache", "--stacktrace").build();
 
-        assertTrue(CompilationProvenance.matches(List.of(javaRoot, groovyRoot), output));
+        assertTrue(certified(List.of(javaRoot, groovyRoot), output));
 
         Files.writeString(groovyRoot.resolve("example/GroovyType.groovy"),
             "package example\nclass GroovyType {\n");
@@ -149,7 +149,7 @@ final class TriumphReloadPluginFunctionalTest {
 
         ConsumerBuild.runner(projectDirectory, "classes", "--configuration-cache", "--stacktrace").build();
 
-        assertTrue(CompilationProvenance.matches(List.of(javaRoot, groovyRoot), output));
+        assertTrue(certified(List.of(javaRoot, groovyRoot), output));
     }
 
     @Test
@@ -539,6 +539,20 @@ final class TriumphReloadPluginFunctionalTest {
             "bootRun", "-PoverrideLauncher=true", "--stacktrace").build().getOutput();
         assertTrue(Path.of(reported(stored, "bootRun JVM: ")).startsWith(reported(run, "TESTKIT_BOOT_JAVA_HOME=")),
             "the info task must report the runtime that actually runs bootRun");
+    }
+
+    /** The record of the compilation, which the plugin keeps outside the class output. */
+    private Path marker() {
+        return projectDirectory.resolve("build/tmp/triumphReload/compilation.provenance");
+    }
+
+    private boolean certified(final List<Path> sourceRoots, final Path output) throws IOException {
+        try (var classOutputs = Files.walk(projectDirectory.resolve("build/classes"))) {
+            assertEquals(List.of(), classOutputs
+                .filter(path -> path.getFileName().toString().equals(CompilationProvenance.FILE_NAME)).toList(),
+                "the class output must hold nothing but what the compiler wrote");
+        }
+        return CompilationProvenance.matches(sourceRoots, output, marker());
     }
 
     private static String reported(final String output, final String label) {

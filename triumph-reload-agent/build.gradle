@@ -15,15 +15,17 @@ tasks.withType(Test).configureEach {
 
 tasks.register('jbrTest', Test) {
     group = 'verification'
-    description = 'Runs opt-in enhanced JBR definition races and metadata non-mutation probes.'
+    description = 'Runs opt-in enhanced JBR definition races and metadata non-mutation probes. -Ptriumph.jbrTestVersion selects JBR 21 (default) or 25.'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     include '**/DefinitionLoadingTest.class'
     dependsOn tasks.named('jar')
     systemProperty 'triumph.packagedAgent', tasks.named('jar', Jar).get().archiveFile.get().asFile
+    // The runtime is resolved when the task runs, so without this a run on the other JBR line would be up to date.
+    inputs.property('triumph.jbrTestVersion', rootProject.jbrTestVersion)
     doFirst {
         systemProperty 'triumph.jbrJava', javaToolchains.launcherFor {
-            languageVersion = JavaLanguageVersion.of(21)
+            languageVersion = JavaLanguageVersion.of(rootProject.jbrTestVersion)
             vendor = JvmVendorSpec.JETBRAINS
         }.get().executablePath.asFile.absolutePath
     }

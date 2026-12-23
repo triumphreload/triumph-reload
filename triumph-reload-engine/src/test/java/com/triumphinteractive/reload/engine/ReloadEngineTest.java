@@ -3765,6 +3765,60 @@ final class ReloadEngineTest {
     }
 
     @Test
+    void internalErrorFromRedefineClassesIsAFailedReloadThatRestoresClassOutput() throws Exception {
+        final AtomicInteger attempts = new AtomicInteger();
+        final java.util.concurrent.atomic.AtomicBoolean reject = new java.util.concurrent.atomic.AtomicBoolean(true);
+        final java.lang.instrument.Instrumentation instrumentation = (java.lang.instrument.Instrumentation)
+            java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[] {java.lang.instrument.Instrumentation.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("isModifiableClass")) {
+                        return true;
+                    }
+                    if (method.getName().equals("redefineClasses")) {
+                        attempts.incrementAndGet();
+                        if (reject.get()) {
+                            throw new InternalError("class redefinition failed: JVMTI error 113");
+                        }
+                        return null;
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+        final Fixture fixture = createFixture(
+            "return \"one\";",
+            false,
+            new com.triumphinteractive.reload.agent.RedefinitionService(() -> Optional.of(instrumentation))::redefine);
+        final Path output = temporaryDirectory.resolve("classes");
+        final Map<Path, byte[]> originalOutput = snapshotClassOutput(output);
+        try (URLClassLoader loader = fixture.loader(); ReloadEngine engine = fixture.engine()) {
+            Class.forName("example.Reloadable", true, loader);
+            fixture.writeMethod("return \"two\";");
+
+            final ReloadOutcome outcome = engine.reloadNow(List.of(fixture.source()));
+
+            assertFalse(outcome.applied(), outcome::detail);
+            assertEquals(ReloadTier.CONTEXT_REBUILD, outcome.tier());
+            assertTrue(outcome.detail().contains("internal JVMTI error"), outcome::detail);
+            assertTrue(outcome.detail().contains("JVMTI error 113"), outcome::detail);
+            assertEquals(1, attempts.get(), "a rejected request installed nothing, so there is nothing to restore");
+            assertClassOutputEquals(originalOutput, output);
+            // The listener is told, so the edit is not silently lost.
+            assertEquals(0, fixture.listener().completedReloads.get());
+            assertEquals(1, fixture.listener().failedReloads.get());
+            final com.triumphinteractive.reload.core.ReloadDecision decision = fixture.listener().decisions.getLast();
+            assertFalse(decision.applied());
+            assertTrue(decision.detail().contains("JVMTI error 113"), decision::detail);
+
+            // The engine keeps working: the same edit applies once the JVM accepts it.
+            reject.set(false);
+            final ReloadOutcome retried = engine.reloadNow(List.of(fixture.source()));
+            assertTrue(retried.applied(), retried::detail);
+            assertEquals(2, attempts.get());
+        }
+    }
+
+    @Test
     void thrownRedefinerRestoresOutputAndMarksUnrecoverableWhenCompensationAlsoThrows() throws Exception {
         final Fixture fixture = createFixture(
             "return \"one\";",

@@ -45,6 +45,20 @@ public final class ChangeClassifier {
         ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map");
 
     /**
+     * Configuration and source extensions that a presentation directory name never downgrades to a
+     * published resource. The running context or a framework may already have read such a
+     * configuration file, wherever it sits.
+     *
+     * <p>The source extensions are a guard of this classifier alone. The engine hands {@code .java} and
+     * {@code .groovy} sources to its compiler before it asks for a resource tier, so for them this list
+     * changes nothing in a running application. It decides only for a caller that classifies such a
+     * path as a resource, and for the sources that the engine does not compile.</p>
+     */
+    private static final List<String> CONTEXT_EXTENSIONS = List.of(
+        ".yml", ".yaml", ".properties", ".xml", ".json", ".toml",
+        ".groovy", ".java", ".kt", ".kts", ".scala");
+
+    /**
      * Classifies every change and returns the highest required reload tier.
      *
      * @param changeSet the batch to classify
@@ -164,9 +178,22 @@ public final class ChangeClassifier {
                 || hasDirectory(path, "messages"));
     }
 
+    /**
+     * Recognises presentation files by extension, or by a presentation directory for other content
+     * such as text templates, images, and fonts.
+     *
+     * <p>The directory alone is not enough for configuration or source. A {@code templates/mail.yml}
+     * or {@code static/routes.properties} may hold values that beans have already read, so it keeps
+     * the rebuild tier. Message bundles are recognised before this method is asked.</p>
+     */
     private static boolean isPresentationResource(final Path path, final String filename) {
-        return hasPresentationExtension(filename)
-            || hasDirectory(path, "views")
+        if (hasPresentationExtension(filename)) {
+            return true;
+        }
+        if (CONTEXT_EXTENSIONS.stream().anyMatch(filename::endsWith)) {
+            return false;
+        }
+        return hasDirectory(path, "views")
             || hasDirectory(path, "templates")
             || hasDirectory(path, "static")
             || hasDirectory(path, "assets")

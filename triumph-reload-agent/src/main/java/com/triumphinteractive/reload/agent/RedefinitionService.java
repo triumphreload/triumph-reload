@@ -31,12 +31,23 @@ public final class RedefinitionService {
         this(InstrumentationHolder::get);
     }
 
-    RedefinitionService(final Supplier<Optional<Instrumentation>> instrumentationSource) {
+    /**
+     * Creates a service backed by the supplied instrumentation, for embedding and for tests.
+     *
+     * @param instrumentationSource returns the instrumentation, or empty while none is attached
+     */
+    public RedefinitionService(final Supplier<Optional<Instrumentation>> instrumentationSource) {
         this.instrumentationSource = Objects.requireNonNull(instrumentationSource, "instrumentationSource");
     }
 
     /**
      * Attempts to redefine all supplied classes atomically.
+     *
+     * <p>A request that the JVM rejects is a failed result, never an exception. That includes the
+     * {@link InternalError} with which the instrumentation reports a JVMTI error code it has no other
+     * exception for, such as {@code JVMTI_ERROR_INTERNAL} from an enhanced runtime. JVMTI installs no
+     * class of a failed request, so the caller only has to undo its own publication. Errors that mean
+     * the JVM itself is failing, such as {@link OutOfMemoryError}, still propagate.</p>
      *
      * @param replacements freshly compiled bytes keyed by their loaded class
      * @return a successful result or a descriptive, non-throwing failure
@@ -87,7 +98,23 @@ public final class RedefinitionService {
             return failure("Linkage failure while redefining " + classNames(replacements)
                 + ": " + error.getClass().getSimpleName()
                 + ". The replacement likely changes schema or dependencies; escalate to CONTEXT_REBUILD.", startedAt);
+        } catch (final InternalError error) {
+            // Not a failing JVM: the instrumentation maps every JVMTI error code without an exception of
+            // its own to InternalError. OutOfMemoryError and StackOverflowError are not caught here.
+            return failure("The JVM rejected the redefinition of " + classNames(replacements)
+                + " with an internal JVMTI error (" + describe(error)
+                + "). No class of a failed request is installed; escalate to CONTEXT_REBUILD.", startedAt);
+        } catch (final RuntimeException exception) {
+            return failure("The JVM rejected the redefinition request for " + classNames(replacements)
+                + " (" + describe(exception) + "); escalate to CONTEXT_REBUILD.", startedAt);
         }
+    }
+
+    private static String describe(final Throwable failure) {
+        final String message = failure.getMessage();
+        return message == null || message.isBlank()
+            ? failure.getClass().getSimpleName()
+            : failure.getClass().getSimpleName() + ": " + message.strip();
     }
 
     /**

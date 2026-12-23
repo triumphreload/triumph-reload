@@ -7,7 +7,7 @@ Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 
 | `1.0.x` | Grails `8.0.2` / `8.1.1` (Groovy 5.1) or Spring Boot `4.1` | `1.0.0-RC4` |
 | `2.0.x` | Grails `9.0.0-M1` (Groovy 6.0) or Spring Boot `4.2` | `2.0.0-M2` |
 
-JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA required. Triumph Reload builds on JBR's class redefinition with an automatic isolated Groovy compiler worker, fail-closed Spring and Grails safety policies, same-PID framework context rebuilds for structural changes, and loopback browser live reload. It is strictly a local development `bootRun` tool and is never intended for production workloads.
+JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK 21/25 build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA required. Triumph Reload builds on JBR's class redefinition with an automatic isolated Groovy compiler worker, fail-closed Spring and Grails safety policies, same-PID framework context rebuilds for structural changes, and loopback browser live reload. It is strictly a local development `bootRun` tool and is never intended for production workloads.
 
 > **Looking for sub-second reloading on every structural change?** Check out [JRebel](https://www.jrebel.com/): its commercial class-versioning engine is built for that. Triumph Reload is free, Apache 2.0 open source: fast in-place reloads (`0.06 to 1.33 s`) for views, resources, body edits, and proven enhanced changes, and clean same-PID context rebuilds (`4.02 to 5.97 s`) when framework structure changes.
 

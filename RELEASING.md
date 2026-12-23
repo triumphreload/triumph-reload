@@ -29,15 +29,9 @@ plugin, and verification-runner test tasks. These are historical local results o
 Grails 8 line, not hosted CI or `2.0.x` Grails 9 results. Current verification status and caveats
 are maintained in [COMPATIBILITY.md](COMPATIBILITY.md).
 
-The [four-way comparison](docs-site/modules/ROOT/pages/comparison.adoc) records the published
-results and method. Keep the current numbers and Gradle-compiled HotSwap/DevTools caveats until
-the incremental-compilation remeasurement replaces them.
-
-A `BootStrap` edit now replaces the Grails context so init and destroy match a restart. The published comparison still records the earlier init-not-rerun cell. DevTools applied every measured edit, won i18n (13 versus
-322 ms), and was roughly equal on domain constraints (35056 versus 36794 ms). Native Grails only
-made GSP edits visible in this application; the static controller probe, abstract GORM service, and
-custom indefinite message cache limit generalization. HotSwap's accepted redefinitions can leave
-framework behavior stale; its applied signature/finder edits were roughly equal to Triumph.
+The [comparison](docs-site/modules/ROOT/pages/comparison.adoc) records the current published
+results and method: the CPU-gated runs of 2026-12-23, measured with incremental compilation. The
+tables of 2026-10-21 and 2026-10-22 used full Gradle compilation and aren't current results.
 
 Active launches require enhanced JBR 21 by default or enhanced JBR 25 by explicit override;
 sources compile for Java 21. Stock JDK application launches are negative controls, not supported

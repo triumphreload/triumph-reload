@@ -1528,11 +1528,12 @@ final class SpringResourceEvictionHandlerTest {
         throws IOException {
         final Path sourceRoot = Files.createDirectories(directory.resolve("src/main/resources/static"));
         final Path outputDirectory = Files.createDirectories(directory.resolve("output"));
-        // Message bundles are rejected before publication, so this uses another properties file.
-        final Path source = sourceRoot.resolve("theme.properties");
-        final Path output = outputDirectory.resolve("theme.properties");
-        final Path secondSource = sourceRoot.resolve("labels.properties");
-        final Path secondOutput = outputDirectory.resolve("labels.properties");
+        // A message bundle is rejected before publication, and other configuration in a presentation
+        // directory rebuilds the context. So this uses a resource for which Spring exposes no cache.
+        final Path source = sourceRoot.resolve("theme.txt");
+        final Path output = outputDirectory.resolve("theme.txt");
+        final Path secondSource = sourceRoot.resolve("labels.txt");
+        final Path secondOutput = outputDirectory.resolve("labels.txt");
         if (!deletion) {
             Files.writeString(source, "message=new");
             Files.writeString(secondSource, "label=new");
@@ -1592,9 +1593,10 @@ final class SpringResourceEvictionHandlerTest {
     private static void assertZeroCacheRollbackFailure(final Path directory, final boolean deletion) throws IOException {
         final Path sourceRoot = Files.createDirectories(directory.resolve("src/main/resources/static"));
         final Path outputDirectory = Files.createDirectories(directory.resolve("output"));
-        // Message bundles are rejected before publication, so this uses another properties file.
-        final Path source = sourceRoot.resolve("theme.properties");
-        final Path output = outputDirectory.resolve("theme.properties");
+        // A message bundle is rejected before publication, and other configuration in a presentation
+        // directory rebuilds the context. So this uses a resource for which Spring exposes no cache.
+        final Path source = sourceRoot.resolve("theme.txt");
+        final Path output = outputDirectory.resolve("theme.txt");
         if (!deletion) {
             Files.writeString(source, "message=new");
         }

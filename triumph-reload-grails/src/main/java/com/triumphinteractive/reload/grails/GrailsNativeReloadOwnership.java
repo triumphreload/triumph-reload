@@ -19,6 +19,11 @@ final class GrailsNativeReloadOwnership {
     private GrailsNativeReloadOwnership() {
     }
 
+    /** Returns whether this JVM has taken the development reloading of Grails out of {@code GrailsApp}. */
+    static synchronized boolean claimed() {
+        return installed;
+    }
+
     static synchronized void configure(final boolean active) {
         if (!active || "keep".equalsIgnoreCase(System.getProperty(PROPERTY)) || installed) {
             return;

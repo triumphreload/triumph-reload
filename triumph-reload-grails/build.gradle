@@ -49,15 +49,20 @@ tasks.named('check') {
 
 tasks.register('jbrTest', Test) {
     group = 'verification'
-    description = 'Redefines already-used GORM data services on enhanced JBR.'
+    description = 'Redefines already-used GORM data services on enhanced JBR. -Ptriumph.jbrTestVersion selects JBR 21 (default) or 25.'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     include '**/GrailsGormDataServiceJbrTest.class'
     javaLauncher = javaToolchains.launcherFor {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(rootProject.jbrTestVersion)
         vendor = JvmVendorSpec.JETBRAINS
     }
     dependsOn ':triumph-reload-agent:jar'
     jvmArgs '-XX:+AllowEnhancedClassRedefinition',
         "-javaagent:${project(':triumph-reload-agent').tasks.named('jar', Jar).get().archiveFile.get().asFile}"
+}
+
+// As in the agent and the engine: a build that asks for the JBR tests runs this one with them.
+if (providers.gradleProperty('triumph.jbrTests').getOrElse('false').toBoolean()) {
+    tasks.named('check') { dependsOn tasks.named('jbrTest') }
 }

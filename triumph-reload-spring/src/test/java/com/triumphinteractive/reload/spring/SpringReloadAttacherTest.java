@@ -69,6 +69,19 @@ final class SpringReloadAttacherTest {
     }
 
     @Test
+    void aBlankPlainSourceRootIsNeverTheWorkingDirectory(@TempDir final Path directory) throws Exception {
+        final Path source = Files.createDirectories(directory.resolve("src/main/java")).toAbsolutePath().normalize();
+        final Path resources = directory.resolve("src/main/resources").toAbsolutePath().normalize();
+
+        // Path.of("") is the working directory. As a root, the whole checkout would be watched and compiled.
+        System.setProperty("triumph.reload.source-roots", ";" + source + ";; ;" + resources + ";");
+        assertEquals(java.util.List.of(source, resources), SpringReloadAttacher.sourceRoots());
+
+        System.setProperty("triumph.reload.source-roots", ";; ;");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, SpringReloadAttacher::sourceRoots);
+    }
+
+    @Test
     void attachIsSkippedWhenAutoAttachIsDisabled() {
         System.setProperty("triumph.reload.attach", "launcher");
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {

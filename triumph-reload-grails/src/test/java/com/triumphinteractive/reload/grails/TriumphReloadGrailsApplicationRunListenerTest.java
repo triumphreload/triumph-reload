@@ -22,12 +22,15 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.bootstrap.ConfigurableBootstrapContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
+import com.triumphinteractive.reload.core.SourceRootsProperty;
 import com.triumphinteractive.reload.engine.ReloadEngine;
 
 final class TriumphReloadGrailsApplicationRunListenerTest {
@@ -37,6 +40,7 @@ final class TriumphReloadGrailsApplicationRunListenerTest {
         GrailsLoopbackPortHandoff.resetForTests();
         System.clearProperty("triumph.reload.attach");
         System.clearProperty("triumph.reload.source-roots");
+        System.clearProperty(SourceRootsProperty.ENCODED_NAME);
         System.clearProperty("triumph.reload.output-directory");
         System.clearProperty("triumph.reload.resource-output-directory");
         System.clearProperty("triumph.reload.application-main-class");
@@ -112,6 +116,60 @@ final class TriumphReloadGrailsApplicationRunListenerTest {
     @Test
     void constructsWithSpringApplicationArguments() {
         assertNotNull(new TriumphReloadGrailsApplicationRunListener(new SpringApplication(), new String[] {"--server.port=8099"}));
+    }
+
+    /**
+     * A launcher start is recognized by its source roots. A property that names none must not make the
+     * listener take the reloading of Grails away: the engine can't start without roots, so the
+     * application would have no reloading at all.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {";;;", "   ", "", ";", " ;\t; "})
+    void aSourceRootsPropertyWithoutAnyRootLeavesTheReloadingOfGrailsAlone(final String withoutRoots) {
+        final boolean claimedBefore = GrailsNativeReloadOwnership.claimed();
+        for (final String attach : new String[] {null, "launcher", "LAUNCHER"}) {
+            if (attach == null) {
+                System.clearProperty("triumph.reload.attach");
+            } else {
+                System.setProperty("triumph.reload.attach", attach);
+            }
+            System.setProperty(SourceRootsProperty.NAME, withoutRoots);
+            System.clearProperty(SourceRootsProperty.ENCODED_NAME);
+            assertFalse(SourceRootsProperty.isSet(), "'" + withoutRoots + "'");
+            assertFalse(TriumphReloadGrailsApplicationRunListener.ownsReload(), "'" + withoutRoots + "'");
+            // A blank encoded value next to it is no configuration either.
+            System.setProperty(SourceRootsProperty.ENCODED_NAME, "  ");
+            assertFalse(TriumphReloadGrailsApplicationRunListener.ownsReload(), "'" + withoutRoots + "'");
+
+            // With roots, this call disables the reloading of Grails, or fails without the Triumph agent.
+            new TriumphReloadGrailsApplicationRunListener(new GrailsApp(Object.class), new String[0]).starting(null);
+
+            assertEquals(claimedBefore, GrailsNativeReloadOwnership.claimed(),
+                "the development reloading of Grails must stay as it was for '" + withoutRoots + "'");
+        }
+    }
+
+    @Test
+    void sourceRootsOrAutoAttachMakeTheListenerOwnTheReloading() {
+        // Nothing is configured: an ordinary Grails application.
+        assertFalse(TriumphReloadGrailsApplicationRunListener.ownsReload());
+
+        System.setProperty(SourceRootsProperty.NAME, ";/app/grails-app/controllers;");
+        assertTrue(TriumphReloadGrailsApplicationRunListener.ownsReload());
+        System.clearProperty(SourceRootsProperty.NAME);
+        System.setProperty(SourceRootsProperty.ENCODED_NAME, "/app/grails-app/controllers;/app/src/main/groovy");
+        assertTrue(TriumphReloadGrailsApplicationRunListener.ownsReload());
+        // A damaged encoded value still counts, so that the launcher reports it instead of running without reload.
+        System.setProperty(SourceRootsProperty.ENCODED_NAME, ";;;");
+        assertTrue(TriumphReloadGrailsApplicationRunListener.ownsReload());
+
+        // Roots alone are no launcher start when another attach mode is named.
+        System.setProperty("triumph.reload.attach", "none");
+        assertFalse(TriumphReloadGrailsApplicationRunListener.ownsReload());
+        // Auto attach is recognized without roots. Its attacher reports missing ones.
+        System.clearProperty(SourceRootsProperty.ENCODED_NAME);
+        System.setProperty("triumph.reload.attach", "auto");
+        assertTrue(TriumphReloadGrailsApplicationRunListener.ownsReload());
     }
 
     @Test

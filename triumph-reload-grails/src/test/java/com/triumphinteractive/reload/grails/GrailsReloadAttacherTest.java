@@ -62,6 +62,20 @@ final class GrailsReloadAttacherTest {
     }
 
     @Test
+    void aBlankPlainSourceRootIsNeverTheWorkingDirectory(@TempDir final Path directory) throws Exception {
+        final Path controllers = Files.createDirectories(directory.resolve("grails-app/controllers"))
+            .toAbsolutePath().normalize();
+        final Path resources = directory.resolve("src/main/resources").toAbsolutePath().normalize();
+
+        // Path.of("") is the working directory. As a root, the whole checkout would be watched and compiled.
+        System.setProperty("triumph.reload.source-roots", ";" + controllers + ";; ;" + resources + ";");
+        assertEquals(java.util.List.of(controllers, resources), GrailsReloadAttacher.sourceRoots());
+
+        System.setProperty("triumph.reload.source-roots", ";; ;");
+        assertThrows(IllegalStateException.class, GrailsReloadAttacher::sourceRoots);
+    }
+
+    @Test
     void attachStartsTheEngineWhenAutoAttachIsEnabled(@TempDir final Path temporaryDirectory) throws Exception {
         final Path controllers = temporaryDirectory.resolve("grails-app/controllers");
         final Path resources = temporaryDirectory.resolve("src/main/resources");

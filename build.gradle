@@ -20,6 +20,13 @@ def frameworkVersions = [
 
 ext.frameworkVersions = frameworkVersions
 
+// The JetBrains Runtime line that the jbrTest tasks run on. CI runs them on both supported lines.
+def jbrTestVersion = providers.gradleProperty('triumph.jbrTestVersion').getOrElse('21')
+if (!(jbrTestVersion in ['21', '25'])) {
+    throw new GradleException("Gradle property triumph.jbrTestVersion must be 21 or 25, but was '${jbrTestVersion}'.")
+}
+ext.jbrTestVersion = jbrTestVersion.toInteger()
+
 def directRequestVersions = [
     'org.springframework.boot': frameworkVersions.springBoot,
     'org.apache.grails'       : frameworkVersions.grails,

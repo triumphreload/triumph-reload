@@ -10,7 +10,25 @@ public final class TriumphAgent {
         new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.atomic.AtomicBoolean EVIDENCE_WARNING =
         new java.util.concurrent.atomic.AtomicBoolean();
+    private static volatile String startupEvidenceBlocker;
+
     private TriumphAgent() {
+    }
+
+    /**
+     * Says why this JVM has no definition evidence at all, when that is so.
+     *
+     * <p>The agent only vouches for the bytes of loaded classes when it started first and nothing else
+     * could have loaded or changed a class before it. Otherwise every class lacks evidence, and each
+     * edit of one rebuilds the application context. The reason is printed once at startup. It is kept
+     * here so that the result of every such reload can repeat it.</p>
+     *
+     * @return the reason, or empty when the agent trusts the startup, or was never installed. It names
+     *     the cause without agent options, property values, or the command of the JVM, because it is
+     *     shown in reload results and in the browser
+     */
+    public static java.util.Optional<String> startupEvidenceBlocker() {
+        return java.util.Optional.ofNullable(startupEvidenceBlocker);
     }
 
     /**
@@ -36,17 +54,15 @@ public final class TriumphAgent {
     private static synchronized void install(final Instrumentation instrumentation, final boolean recordDefinitions) {
         try {
             if (instrumentation != null && !InstrumentationHolder.isAvailable()) {
-                final boolean trustedStartup = recordDefinitions && startupPropertiesSafe(System.getProperties())
-                    && soleStartupAgent(
-                    java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments())
-                    && startupConfigurationSafe(System.getProperty("java.system.class.loader"),
-                        System.getProperty("java.security.manager"), System.getProperty("sun.java.command"),
-                        System.getProperty("jdk.module.main"));
+                final String blocker = recordDefinitions ? startupBlocker()
+                    : "the Triumph agent was attached to a running JVM, so it did not observe the classes that"
+                        + " were loaded before it";
+                final boolean trustedStartup = blocker == null;
+                startupEvidenceBlocker = blocker;
                 DefinedClassBytes.initialize(instrumentation);
                 if (recordDefinitions && !trustedStartup && EVIDENCE_WARNING.compareAndSet(false, true)) {
                     System.err.println("Triumph: in-place reloads disabled because base-byte startup provenance "
-                        + "cannot be established (earlier agent, native agent, or custom bootstrap); "
-                        + "live definition evidence is UNKNOWN");
+                        + "cannot be established: " + blocker + "; live definition evidence is UNKNOWN");
                 }
                 instrumentation.addTransformer(ClassBytesCache.agentCache().transformer(trustedStartup), false);
                 DefinedClassBytes.excludeLoaded(instrumentation.getAllLoadedClasses());
@@ -59,23 +75,117 @@ public final class TriumphAgent {
         }
     }
 
-    static boolean soleStartupAgent(final java.util.List<String> arguments) {
-        final var agents = arguments.stream().filter(argument -> argument.startsWith("-javaagent:")).toList();
-        if (agents.isEmpty() || arguments.stream().anyMatch(argument -> nativeAgentUnsafe(argument)
-            || argument.startsWith("-Xrun")
-            || argument.startsWith("-Xbootclasspath") || argument.startsWith("--patch-module")
-            || argument.startsWith("--upgrade-module-path") || startupHookArgument(argument))) {
-            return false;
+    /** Returns why the startup of this JVM can't be trusted, or null when it can. */
+    private static String startupBlocker() {
+        if (!startupPropertiesSafe(System.getProperties())) {
+            return "the system property " + System.getProperties().stringPropertyNames().stream()
+                .filter(TriumphAgent::startupHookProperty).sorted().findFirst().orElse("")
+                + " replaces a JVM service during startup";
         }
-        final String specification = agents.getFirst().substring("-javaagent:".length());
+        final java.util.Optional<String> arguments = startupArgumentsBlocker(
+            java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments());
+        if (arguments.isPresent()) {
+            return arguments.get();
+        }
+        // The command is not repeated: it ends with the arguments of the application, which can be secrets.
+        return startupConfigurationSafe(System.getProperty("java.system.class.loader"),
+            System.getProperty("java.security.manager"), System.getProperty("sun.java.command"),
+            System.getProperty("jdk.module.main")) ? null
+            : "the JVM was not started from a plain main class or an executable jar";
+    }
+
+    /**
+     * Names a JVM argument in a diagnostic without the part of it that can be a secret.
+     *
+     * <p>The reason of {@link #startupEvidenceBlocker()} is printed at startup, repeated in the result of
+     * reloads, and from there shown in the browser. The options of an agent, such as
+     * {@code -javaagent:tracer.jar=token=...}, and the value of a system property must not travel
+     * that far. So an agent is named by its file alone, without its directory, and its options are
+     * replaced by {@code <hidden>}. Every other argument is cut to its name.</p>
+     *
+     * @param argument one JVM argument
+     * @return the argument, reduced to what identifies it
+     */
+    public static String describeArgument(final String argument) {
+        for (final String agent : java.util.List.of("-javaagent:", "-agentpath:", "-agentlib:")) {
+            if (argument.startsWith(agent)) {
+                final String specification = argument.substring(agent.length());
+                final int options = specification.indexOf('=');
+                final String path = (options < 0 ? specification : specification.substring(0, options)).replace('\\', '/');
+                return agent + path.substring(path.lastIndexOf('/') + 1) + (options < 0 ? "" : "=<hidden>");
+            }
+        }
+        if (argument.startsWith("-Xrun")) {
+            final int options = argument.indexOf(':');
+            return options < 0 ? argument : argument.substring(0, options) + ":<hidden>";
+        }
+        // For example -Dname=value, -Xbootclasspath/a:path, and --patch-module=module=path.
+        int end = argument.length();
+        for (final char separator : new char[] {'=', ':'}) {
+            final int index = argument.indexOf(separator);
+            if (index >= 0 && index < end) {
+                end = index;
+            }
+        }
+        return argument.substring(0, end);
+    }
+
+    /**
+     * Returns whether the Triumph agent is the first agent of a JVM with these arguments, and nothing
+     * among them loads or replaces classes before it.
+     *
+     * <p>The build plugin checks the command line of the application with the same rule, so that a
+     * launch that it accepts is one that the agent trusts.</p>
+     *
+     * @param arguments JVM arguments, in command line order
+     * @return whether the agent can vouch for the classes that this JVM loads
+     */
+    public static boolean soleStartupAgent(final java.util.List<String> arguments) {
+        return startupArgumentsBlocker(arguments).isEmpty();
+    }
+
+    /**
+     * Explains why {@link #soleStartupAgent(java.util.List)} rejects the arguments.
+     *
+     * @param arguments JVM arguments, in command line order. The JVM puts the options of
+     *     {@code JAVA_TOOL_OPTIONS} and {@code JDK_JAVA_OPTIONS} before those of the command line
+     * @return the reason, or empty when the arguments are accepted. It names arguments as
+     *     {@link #describeArgument(String)} does, so it holds no agent options, property values, or paths
+     */
+    public static java.util.Optional<String> startupArgumentsBlocker(final java.util.List<String> arguments) {
+        final var agents = arguments.stream().filter(argument -> argument.startsWith("-javaagent:")).toList();
+        if (agents.isEmpty()) {
+            return java.util.Optional.of("the JVM arguments name no -javaagent");
+        }
+        for (final String argument : arguments) {
+            if (nativeAgentUnsafe(argument) || argument.startsWith("-Xrun")) {
+                return java.util.Optional.of("the native agent " + describeArgument(argument)
+                    + " starts before every Java agent");
+            }
+            if (argument.startsWith("-Xbootclasspath") || argument.startsWith("--patch-module")
+                || argument.startsWith("--upgrade-module-path")) {
+                return java.util.Optional.of(describeArgument(argument) + " replaces classes of the JDK");
+            }
+            if (startupHookArgument(argument)) {
+                return java.util.Optional.of(describeArgument(argument) + " replaces a JVM service during startup");
+            }
+        }
+        final String first = agents.getFirst();
+        final String specification = first.substring("-javaagent:".length());
         final int options = specification.indexOf('=');
         final String path = options < 0 ? specification : specification.substring(0, options);
         try (var jar = new java.util.jar.JarFile(path)) {
             final var manifest = jar.getManifest();
-            return manifest != null && TriumphAgent.class.getName().equals(
-                manifest.getMainAttributes().getValue("Premain-Class"));
+            if (manifest != null && TriumphAgent.class.getName().equals(
+                manifest.getMainAttributes().getValue("Premain-Class"))) {
+                return java.util.Optional.empty();
+            }
+            return java.util.Optional.of("another Java agent starts before the Triumph agent ("
+                + describeArgument(first) + "). The Triumph agent must be the first -javaagent. An agent from"
+                + " JAVA_TOOL_OPTIONS or JDK_JAVA_OPTIONS always starts before those of the command line");
         } catch (final java.io.IOException | RuntimeException failure) {
-            return false;
+            // The failure is not repeated either: its message has the whole path of the agent.
+            return java.util.Optional.of("the first Java agent can't be read (" + describeArgument(first) + ")");
         }
     }
 
