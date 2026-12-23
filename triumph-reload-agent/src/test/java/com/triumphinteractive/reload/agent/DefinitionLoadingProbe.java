@@ -41,8 +41,9 @@ public final class DefinitionLoadingProbe {
                 cleanSecond = Math.min(cleanSecond, two.nanos());
             }
         }
-        final long effectiveFirst = cleanFirst != Long.MAX_VALUE ? cleanFirst : first;
-        final long effectiveSecond = cleanSecond != Long.MAX_VALUE ? cleanSecond : second;
+        final boolean bothClean = cleanFirst != Long.MAX_VALUE && cleanSecond != Long.MAX_VALUE;
+        final long effectiveFirst = bothClean ? cleanFirst : first;
+        final long effectiveSecond = bothClean ? cleanSecond : second;
         System.out.printf("definitions=%d seconds=%.6f definitions=%d seconds=%.6f ratio=%.3f%n",
             count, effectiveFirst / 1e9, count * 2, effectiveSecond / 1e9,
             (double) effectiveSecond / effectiveFirst);
@@ -136,6 +137,7 @@ public final class DefinitionLoadingProbe {
     private static void reclaimAndDrain() {
         System.gc();
         ClassBytesCache.agentCache().size();
+        DefinedClassBytes.get(DefinitionLoadingProbe.class);
     }
 
     private static long totalGcCount() {

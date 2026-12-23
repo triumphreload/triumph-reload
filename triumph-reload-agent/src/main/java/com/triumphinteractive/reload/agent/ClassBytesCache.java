@@ -83,10 +83,12 @@ public final class ClassBytesCache {
         final byte[] previous = entries.put(CacheKey.forLoader(definingLoader,
             Objects.requireNonNull(className, "className"), obsoleteLoaders), bytes);
         retainedBytes += bytes.length - (previous == null ? 0 : previous.length);
-        final var oldest = entries.entrySet().iterator();
-        while ((entries.size() > maxEntries || retainedBytes > maxBytes) && oldest.hasNext()) {
-            retainedBytes -= oldest.next().getValue().length;
-            oldest.remove();
+        if (entries.size() > maxEntries || retainedBytes > maxBytes) {
+            final var oldest = entries.entrySet().iterator();
+            while ((entries.size() > maxEntries || retainedBytes > maxBytes) && oldest.hasNext()) {
+                retainedBytes -= oldest.next().getValue().length;
+                oldest.remove();
+            }
         }
     }
 

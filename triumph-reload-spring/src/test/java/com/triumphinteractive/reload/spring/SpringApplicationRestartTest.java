@@ -447,8 +447,12 @@ final class SpringApplicationRestartTest {
                 assertFalse(blocked.isActive(), "a refreshed context must be closed");
                 assertTrue(BlocksWithAPort.destroyed, "its beans must be destroyed");
             }
+            final boolean windows = System.getProperty("os.name", "").startsWith("Windows");
             try (ServerSocket free = new ServerSocket()) {
-                free.setReuseAddress(false);
+                // On POSIX, SO_REUSEADDR=false rejects TIME_WAIT sockets left by get(port) above while
+                // SO_REUSEADDR=true still rejects any active listener on the port. On Windows, SO_REUSEADDR=false
+                // rejects an active listener while still allowing rebinding over TIME_WAIT.
+                free.setReuseAddress(!windows);
                 free.bind(new java.net.InetSocketAddress(port));
             }
 
