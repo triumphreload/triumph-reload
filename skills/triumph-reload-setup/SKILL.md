@@ -12,7 +12,7 @@ Use this skill when adding or migrating a Grails 8+ or Spring Boot 4.1+ Gradle a
 
 - **Development-only:** Triumph Reload is strictly for local `bootRun` development. Never wire it into production `bootJar`, `bootWar`, or production container images.
 - **Supported frameworks:**
-  - `1.0.x` (`1.0.0-RC5`): Grails `8.0.2` / `8.1.1` (Groovy 5.1) or Spring Boot `4.1` (Java apps do not require Groovy).
+  - `1.0.x` (`1.0.0`): Grails `8.0.2` / `8.1.1` (Groovy 5.1) or Spring Boot `4.1` (Java apps do not require Groovy).
   - `2.0.x` (`2.0.0-M3`): Grails `9.0.0-M1` (Groovy 6.0) or Spring Boot `4.2` (Java apps do not require Groovy).
   - Earlier Grails versions are not supported.
 - **Runtime:** JetBrains Runtime (JBR) 21 (default) or 25. JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`). No IntelliJ IDEA license is required, and compilation/production toolchains stay unchanged.
@@ -27,7 +27,7 @@ Grails 8 or Grails 9 application (keep existing Grails plugins; do not add a sep
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-RC5' // use '2.0.0-M3' for Grails 9
+    id 'com.triumphinteractive.reload' version '1.0.0' // use '2.0.0-M3' for Grails 9
 }
 ```
 
@@ -36,7 +36,7 @@ Spring Boot 4.1 or 4.2 application:
 ```groovy
 plugins {
     id 'org.springframework.boot' version '4.1.3' // or '4.2.0' with Triumph '2.0.0-M3'
-    id 'com.triumphinteractive.reload' version '1.0.0-RC5'
+    id 'com.triumphinteractive.reload' version '1.0.0'
 }
 ```
 
@@ -44,7 +44,7 @@ plugins {
 
 ```kotlin
 plugins {
-    id("com.triumphinteractive.reload") version "1.0.0-RC5" // use "2.0.0-M3" for Grails 9 / Boot 4.2
+    id("com.triumphinteractive.reload") version "1.0.0" // use "2.0.0-M3" for Grails 9 / Boot 4.2
 }
 ```
 
@@ -75,7 +75,7 @@ Inspect `build.gradle`, `build.gradle.kts`, `gradle.properties`, `application.ym
 1. **Spring Boot DevTools:** Remove `org.springframework.boot:spring-boot-devtools` from `developmentOnly`, `runtimeOnly`, `implementation`, and any `spring.devtools.*` config. DevTools' `RestartClassLoader` and LiveReload server compete directly with Triumph. Triumph already disables template and static resource caches (`spring.thymeleaf.cache`, `spring.freemarker.cache`, `spring.groovy.template.cache`, `spring.mustache.*.cache`, `spring.web.resources.cache.period`) during `bootRun`.
 2. **HotswapAgent:** Remove all `-XX:HotswapAgent*` JVM options from `bootRun`. The plugin rejects them at launch.
 3. **Competing reload Java agents:** Remove any `-javaagent:` entries for JRebel (`jrebel`), Spring Loaded (`springloaded`), HotswapAgent (`hotswap-agent`), Grails `gragent`, or manually configured `triumph-reload-agent` JARs from `bootRun.jvmArgs`.
-4. **Other third-party `-javaagent:` flags on `bootRun`:** Remove non-essential dev agents (APM, JaCoCo, etc.) from `bootRun`. IntelliJ IDEA debugger agents (`debugger-agent.jar`, `idea_rt.jar`) are permitted automatically, non-competing third-party agents can be explicitly opted in via `triumphReload.allowThirdPartyAgents = true` (`-Ptriumph.reload.allow-third-party-agents=true`), and Triumph places its own `-javaagent` first automatically (`1.0.0-RC5`+ / `2.0.0-M3`+). Avoid putting agents in `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS`, which the JVM starts before command-line agents.
+4. **Other third-party `-javaagent:` flags on `bootRun`:** Remove non-essential dev agents (APM, JaCoCo, etc.) from `bootRun`. IntelliJ IDEA debugger agents (`debugger-agent.jar`, `idea_rt.jar`) are permitted automatically, non-competing third-party agents can be explicitly opted in via `triumphReload.allowThirdPartyAgents = true` (`-Ptriumph.reload.allow-third-party-agents=true`), and Triumph places its own `-javaagent` first automatically (`1.0.0`+ / `2.0.0-M3`+). Avoid putting agents in `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS`, which the JVM starts before command-line agents.
 5. **Redundant JBR flags and launcher overrides:** Remove manual `-XX:+AllowEnhancedClassRedefinition` flags and any non-JBR `bootRun.javaLauncher` overrides so the plugin manages the JBR 21/25 launcher cleanly without touching `compileJava` / `compileGroovy` toolchains.
 6. **Grails native reload watcher:** On Grails 8, Triumph disables `GrailsApp.enableDevelopmentModeWatch` automatically when active. Do not set `-Dtriumph.reload.grails.native-reload=keep`, and remove legacy Grails reload hacks.
 7. **External build watchers:** Do not run a competing `./gradlew -t classes` watcher or IDE auto-HotSwap against a live Triumph `bootRun` session.

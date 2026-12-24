@@ -2,6 +2,12 @@
 
 > For Grails 9 / Spring Boot 4.2 / Groovy 6, see the `2.0.x` branch.
 
+## 1.0.0 (2026-12-24)
+
+- First general-availability release of the `1.0.x` line for Grails `8.0.2` / `8.1.1` (Groovy `5.1.4` / `5.1.5`) and Spring Boot `4.1.3` / `4.1.4` on enhanced JetBrains Runtime (JBR) 21 or 25.
+- Promoted `1.0.0-RC5` to `1.0.0` GA after confirming Grails `8.0.2` / `8.1.1`, Spring Boot `4.1.3` / `4.1.4`, Groovy `5.1.4` / `5.1.5`, ASM `9.11.1`, and JNA `5.19.1` remain the latest published patches on Maven Central.
+- Stabilized `SourceWatcherTest` follow-up edits on returned and late source roots, drained pending class-bytes caches in `DefinitionLoadingProbe`, and switched `DefinitionLoadingProbe` scaling checks to per-thread CPU time to ignore OS preemption on shared CI runners.
+
 ## 1.0.0-RC5 (2026-12-23)
 
 - Published CPU-gated 2026-12-23 scale benchmarks across all 21 Grails 8 edits and the 3-save controller session (`0.06 to 1.33 s` resources/in-place/enhanced, `4.02 to 5.97 s` same-PID context rebuilds; 20 of 21 faster than Spring Boot DevTools including all 11 structural/config edits) plus the 11-edit Grails 9 snapshot.
