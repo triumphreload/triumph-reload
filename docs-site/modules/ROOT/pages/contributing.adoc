@@ -19,7 +19,7 @@ Build this documentation explicitly with `./gradlew :docs-site:antora`. Open `bu
 
 == Install a Contributor Checkout
 
-The default branch is `1.0.x` (Grails 8, Spring Boot 4.1); `2.0.x` covers Grails 9 and Spring Boot 4.2. Maintainers carry shared fixes from `1.0.x` to `2.0.x`. To test changes from a local checkout, publish all eight modules and the plugin marker to Maven Local:
+The default branch is `1.0.x` (Grails 8, Spring Boot 4.1); `2.0.x` covers Grails 9 and Spring Boot 4.2. The two branches are intentionally diverged (separate dependency baselines, `certified-distributions.txt` manifests, CI lanes, and Grails 8/Groovy 5 vs Grails 9/Groovy 6 code), so maintainers carry shared fixes across lines by cherry-picking or porting commits rather than merging branches. To test changes from a local checkout, publish all eight modules and the plugin marker to Maven Local:
 
 [listing]
 ----
