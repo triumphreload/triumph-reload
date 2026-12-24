@@ -387,8 +387,14 @@ class SourceWatcherTest {
             await(() -> containsChange(batches, lost, WatchEventKind.MODIFIED));
 
             batches.clear();
-            Files.writeString(restored, "class Restored { int edited; }");
-            await(() -> containsChange(batches, restored, WatchEventKind.MODIFIED));
+            final Path afterReturn = restored.resolveSibling("AfterReturn.java");
+            Files.writeString(afterReturn, "class AfterReturn {}");
+            await(() -> containsChange(batches, afterReturn, WatchEventKind.CREATED));
+            assertFalse(containsPath(batches, lost), "a root that is back needs no further comparison");
+
+            batches.clear();
+            Files.writeString(afterReturn, "class AfterReturn { int edited; }");
+            await(() -> containsChange(batches, afterReturn, WatchEventKind.MODIFIED));
             assertFalse(containsPath(batches, lost), "a root that is back needs no further comparison");
         }
     }
@@ -407,8 +413,13 @@ class SourceWatcherTest {
             assertFalse(containsPath(batches, late), "every file of a new root is reported, so nothing is lost");
 
             batches.clear();
-            Files.writeString(source, "class Late { int edited; }");
-            await(() -> containsChange(batches, source, WatchEventKind.MODIFIED));
+            final Path afterStart = source.resolveSibling("AfterStart.java");
+            Files.writeString(afterStart, "class AfterStart {}");
+            await(() -> containsChange(batches, afterStart, WatchEventKind.CREATED));
+
+            batches.clear();
+            Files.writeString(afterStart, "class AfterStart { int edited; }");
+            await(() -> containsChange(batches, afterStart, WatchEventKind.MODIFIED));
         }
         assertNoWatcherThread();
     }
