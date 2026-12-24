@@ -16,6 +16,10 @@ public final class DefinitionLoadingProbe {
             semantics();
             return;
         }
+        if (arguments[0].equals("drain-obsolete-loader")) {
+            drainObsoleteLoader();
+            return;
+        }
         final int count = Integer.parseInt(arguments[0]);
         final byte[][] definitions = prebuild(count * 2);
         measure(definitions, count);
@@ -162,6 +166,37 @@ public final class DefinitionLoadingProbe {
         System.gc();
         ClassBytesCache.agentCache().size();
         DefinedClassBytes.pendingSize();
+    }
+
+    private static void drainObsoleteLoader() throws Exception {
+        final byte[] definition = bytes("probe/ObsoleteLoaderTarget");
+        final var weakLoader = defineAndDropLoader(definition);
+        for (int attempt = 0; attempt < 200; attempt++) {
+            System.gc();
+            ClassBytesCache.agentCache().size();
+            DefinedClassBytes.pendingSize();
+            if (weakLoader.get() == null) {
+                for (int drain = 0; drain < 20; drain++) {
+                    ClassBytesCache.agentCache().size();
+                    DefinedClassBytes.pendingSize();
+                }
+                return;
+            }
+            // Allocate without calling Thread.sleep (which loads ContinuationSupport on JDK 25).
+            final byte[] pressure = new byte[1024 * 1024];
+            if (pressure[0] == 1) {
+                throw new AssertionError();
+            }
+        }
+        throw new AssertionError("Temporary ClassLoader was not collected");
+    }
+
+    private static java.lang.ref.WeakReference<ClassLoader> defineAndDropLoader(final byte[] definition) throws Exception {
+        Loader loader = new Loader();
+        loader.define(definition);
+        final var reference = new java.lang.ref.WeakReference<ClassLoader>(loader);
+        loader = null;
+        return reference;
     }
 
     private static long totalGcCount() {

@@ -46,6 +46,7 @@ public final class DefinedClassBytes {
             warnLookupUnavailable();
         }
         // Load the helper classes now rather than inside a class file transformation.
+        ClassBytesCache.warmupReferenceQueue();
         new ObservationHistory(OBSERVATION_LIMIT).first(DefinedClassBytes.class.getName());
         LIVE.contains(DefinedClassBytes.class);
     }
@@ -294,8 +295,17 @@ public final class DefinedClassBytes {
         }
 
         private void removeUnloaded() {
-            for (Object key = unloaded.poll(); key != null; key = unloaded.poll()) {
-                discard(key);
+            final boolean[] polling = ClassBytesCache.POLLING_REFERENCE_QUEUE.get();
+            if (polling[0]) {
+                return;
+            }
+            polling[0] = true;
+            try {
+                for (Object key = unloaded.poll(); key != null; key = unloaded.poll()) {
+                    discard(key);
+                }
+            } finally {
+                polling[0] = false;
             }
         }
 

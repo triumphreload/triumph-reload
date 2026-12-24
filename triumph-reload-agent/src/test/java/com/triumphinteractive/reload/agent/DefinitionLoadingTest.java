@@ -23,6 +23,11 @@ final class DefinitionLoadingTest {
     }
 
     @Test
+    void drainingObsoleteLoadersDoesNotTriggerClassCircularityOnFreshJvm() throws Exception {
+        run("drain-obsolete-loader");
+    }
+
+    @Test
     void rejectedConcurrentDefinitionCannotSupplyWinningClassEvidence() throws Exception {
         run("winner-race");
     }

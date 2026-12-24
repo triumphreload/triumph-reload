@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed a JBR 25 `ClassCircularityError` on `jdk/internal/vm/ContinuationSupport` when `ClassBytesCache` or `DefinedClassBytes` drained its first enqueued `ReferenceQueue` entry, by pre-warming the non-empty `ReferenceQueue.poll()` path before registering the agent transformer and guarding nested `ReferenceQueue.poll()` calls during class transformation.
+
 ## 2.0.0-M3 (2026-12-23)
 
 - A literal edit in a Grails service or tag library that runs only during requests reloads in place again when the application is compiled with classic Groovy call sites (`groovy-callsite`), instead of rebuilding the context.

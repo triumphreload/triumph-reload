@@ -77,4 +77,21 @@ class ClassBytesCacheTest {
 
         assertArrayEquals(new byte[] {1}, cache.get(null, "java.lang.Object").orElseThrow());
     }
+
+    @Test
+    void reentrantRecordWhilePollingReferenceQueueSkipsNestedPoll() {
+        final ClassBytesCache cache = new ClassBytesCache(8);
+        ClassBytesCache.warmupReferenceQueue();
+        final boolean[] polling = ClassBytesCache.POLLING_REFERENCE_QUEUE.get();
+        polling[0] = true;
+        try {
+            cache.record(null, "jdk.internal.vm.ContinuationSupport", new byte[] {1, 2});
+            assertArrayEquals(new byte[] {1, 2},
+                cache.get(null, "jdk.internal.vm.ContinuationSupport").orElseThrow());
+        } finally {
+            polling[0] = false;
+        }
+        assertArrayEquals(new byte[] {1, 2},
+            cache.get(null, "jdk.internal.vm.ContinuationSupport").orElseThrow());
+    }
 }

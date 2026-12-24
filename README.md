@@ -59,7 +59,7 @@ plugins {
 **Requirements:**
 - **Grails:** Grails 9.0.0-M1+ with Groovy 6.0.1+ (Jackson 3.2.4 managed by Grails 9.0.0-M1; verified through 3.3.1).
 - **Spring Boot:** Spring Boot 4.2+ (Java applications do not require Groovy; Jackson 3.1.8 managed by Spring Boot 4.2.0; verified through 3.3.1).
-- **Runtime:** Java 21-compatible classes and JetBrains Runtime 21 (default) or 25 discoverable by Gradle. For Grails 8 and Spring Boot 4.1, use the `1.0.x` release line (`1.0.0-RC5`).
+- **Runtime:** Java 21-compatible classes and JetBrains Runtime 21 (default) or 25 discoverable by Gradle. For Grails 8 and Spring Boot 4.1, use the `1.0.x` release line (`1.0.0`).
 
 If Gradle cannot find JBR locally (or if your `settings.gradle` does not include `mavenCentral()` in `pluginManagement`), configure `settings.gradle`:
 

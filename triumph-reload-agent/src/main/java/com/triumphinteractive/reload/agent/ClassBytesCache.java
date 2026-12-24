@@ -21,6 +21,13 @@ public final class ClassBytesCache {
 
     private static final ClassBytesCache AGENT_CACHE = new ClassBytesCache(DEFAULT_MAX_ENTRIES);
 
+    static final ThreadLocal<boolean[]> POLLING_REFERENCE_QUEUE = new ThreadLocal<>() {
+        @Override
+        protected boolean[] initialValue() {
+            return new boolean[1];
+        }
+    };
+
     private final int maxEntries;
     private final long maxBytes;
     private long retainedBytes;
@@ -125,13 +132,33 @@ public final class ClassBytesCache {
         return entries.size();
     }
 
+    static void warmupReferenceQueue() {
+        // Exercise ReferenceQueue's non-empty poll path (and any JDK synchronization helpers it
+        // loads, such as jdk.internal.vm.ContinuationSupport on Java 25) plus the reentrancy
+        // guard before the ClassFileTransformer is registered.
+        final ReferenceQueue<Object> queue = new ReferenceQueue<>();
+        final WeakReference<Object> reference = new WeakReference<>(new Object(), queue);
+        reference.enqueue();
+        queue.poll();
+        POLLING_REFERENCE_QUEUE.get();
+    }
+
     private void removeObsoleteLoaders() {
-        CacheKey obsolete;
-        while ((obsolete = (CacheKey) obsoleteLoaders.poll()) != null) {
-            final byte[] removed = entries.remove(obsolete);
-            if (removed != null) {
-                retainedBytes -= removed.length;
+        final boolean[] polling = POLLING_REFERENCE_QUEUE.get();
+        if (polling[0]) {
+            return;
+        }
+        polling[0] = true;
+        try {
+            CacheKey obsolete;
+            while ((obsolete = (CacheKey) obsoleteLoaders.poll()) != null) {
+                final byte[] removed = entries.remove(obsolete);
+                if (removed != null) {
+                    retainedBytes -= removed.length;
+                }
             }
+        } finally {
+            polling[0] = false;
         }
     }
 
