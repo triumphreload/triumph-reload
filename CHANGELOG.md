@@ -6,6 +6,7 @@
 
 - First general-availability release of the `1.0.x` line for Grails `8.0.2` / `8.1.1` (Groovy `5.1.4` / `5.1.5`) and Spring Boot `4.1.3` / `4.1.4` on enhanced JetBrains Runtime (JBR) 21 or 25.
 - Promoted `1.0.0-RC5` to `1.0.0` GA after confirming Grails `8.0.2` / `8.1.1`, Spring Boot `4.1.3` / `4.1.4`, Groovy `5.1.4` / `5.1.5`, ASM `9.11.1`, and JNA `5.19.1` remain the latest published patches on Maven Central.
+- Fixed a JBR 25 `ClassCircularityError` on `jdk/internal/vm/ContinuationSupport` when `ClassBytesCache` or `DefinedClassBytes` drained its first enqueued `ReferenceQueue` entry, by pre-warming the non-empty `ReferenceQueue.poll()` path before registering the agent transformer and guarding nested `ReferenceQueue.poll()` calls during class transformation.
 - Stabilized `SourceWatcherTest` follow-up edits on returned and late source roots, drained pending class-bytes caches in `DefinitionLoadingProbe`, and switched `DefinitionLoadingProbe` scaling checks to per-thread CPU time to ignore OS preemption on shared CI runners.
 
 ## 1.0.0-RC5 (2026-12-23)
