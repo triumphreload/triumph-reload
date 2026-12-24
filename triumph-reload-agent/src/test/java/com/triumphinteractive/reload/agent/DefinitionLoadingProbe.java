@@ -137,7 +137,7 @@ public final class DefinitionLoadingProbe {
     private static void reclaimAndDrain() {
         System.gc();
         ClassBytesCache.agentCache().size();
-        DefinedClassBytes.get(DefinitionLoadingProbe.class);
+        DefinedClassBytes.pendingSize();
     }
 
     private static long totalGcCount() {

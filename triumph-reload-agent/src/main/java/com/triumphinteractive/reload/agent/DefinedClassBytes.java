@@ -141,6 +141,11 @@ public final class DefinedClassBytes {
         }
     }
 
+    /** Drains obsolete loader entries from the pending cache and returns its current size. */
+    static synchronized int pendingSize() {
+        return PENDING.size();
+    }
+
     /** Promotes a sole recorded attempt only after the caller supplies its successfully loaded class. */
     public static synchronized void prepare(final Collection<Class<?>> types) {
         for (final Class<?> type : types) {
