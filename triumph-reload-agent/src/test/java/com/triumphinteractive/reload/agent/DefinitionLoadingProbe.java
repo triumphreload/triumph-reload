@@ -24,6 +24,10 @@ public final class DefinitionLoadingProbe {
         long second = Long.MAX_VALUE;
         long cleanFirst = Long.MAX_VALUE;
         long cleanSecond = Long.MAX_VALUE;
+        long firstCpu = Long.MAX_VALUE;
+        long secondCpu = Long.MAX_VALUE;
+        long cleanFirstCpu = Long.MAX_VALUE;
+        long cleanSecondCpu = Long.MAX_VALUE;
         final int repetitions = arguments.length > 1 ? 5 : 1;
         for (int iteration = 0; iteration < repetitions; iteration++) {
             // Reclaim previous temporary ClassLoaders and drain weak reference queues outside
@@ -31,22 +35,42 @@ public final class DefinitionLoadingProbe {
             reclaimAndDrain();
             final Sample one = measureSample(definitions, count);
             first = Math.min(first, one.nanos());
+            if (one.cpuNanos() >= 0) {
+                firstCpu = Math.min(firstCpu, one.cpuNanos());
+            }
             if (one.gcCount() == 0) {
                 cleanFirst = Math.min(cleanFirst, one.nanos());
+                if (one.cpuNanos() >= 0) {
+                    cleanFirstCpu = Math.min(cleanFirstCpu, one.cpuNanos());
+                }
             }
             reclaimAndDrain();
             final Sample two = measureSample(definitions, count * 2);
             second = Math.min(second, two.nanos());
+            if (two.cpuNanos() >= 0) {
+                secondCpu = Math.min(secondCpu, two.cpuNanos());
+            }
             if (two.gcCount() == 0) {
                 cleanSecond = Math.min(cleanSecond, two.nanos());
+                if (two.cpuNanos() >= 0) {
+                    cleanSecondCpu = Math.min(cleanSecondCpu, two.cpuNanos());
+                }
             }
         }
         final boolean bothClean = cleanFirst != Long.MAX_VALUE && cleanSecond != Long.MAX_VALUE;
-        final long effectiveFirst = bothClean ? cleanFirst : first;
-        final long effectiveSecond = bothClean ? cleanSecond : second;
-        System.out.printf("definitions=%d seconds=%.6f definitions=%d seconds=%.6f ratio=%.3f%n",
+        final long wallFirst = bothClean ? cleanFirst : first;
+        final long wallSecond = bothClean ? cleanSecond : second;
+        final long cpuFirst = bothClean ? cleanFirstCpu : firstCpu;
+        final long cpuSecond = bothClean ? cleanSecondCpu : secondCpu;
+        // Prefer per-thread CPU time when samples are well above Windows 15.6 ms tick granularity so
+        // OS preemption from parallel Gradle workers on shared CI VMs does not distort linear scaling.
+        final boolean useCpu = cpuFirst != Long.MAX_VALUE && cpuSecond != Long.MAX_VALUE
+            && cpuFirst >= 50_000_000L && cpuSecond >= 50_000_000L;
+        final long effectiveFirst = useCpu ? cpuFirst : wallFirst;
+        final long effectiveSecond = useCpu ? cpuSecond : wallSecond;
+        System.out.printf("definitions=%d seconds=%.6f definitions=%d seconds=%.6f ratio=%.3f clock=%s%n",
             count, effectiveFirst / 1e9, count * 2, effectiveSecond / 1e9,
-            (double) effectiveSecond / effectiveFirst);
+            (double) effectiveSecond / effectiveFirst, useCpu ? "cpu" : "wall");
         if (arguments.length > 1 && effectiveSecond >= effectiveFirst * 3.5) {
             throw new AssertionError("Definition recording must scale below 3.5x for twice as many classes");
         }
@@ -124,7 +148,7 @@ public final class DefinitionLoadingProbe {
         System.out.println("SEMANTICS PASS: first=null duplicate=defined delegated=parent loader-lock=not-acquired");
     }
 
-    private record Sample(long nanos, long gcCount) { }
+    private record Sample(long nanos, long cpuNanos, long gcCount) { }
 
     private static byte[][] prebuild(final int count) throws Exception {
         final byte[][] definitions = new byte[count][];
@@ -155,16 +179,30 @@ public final class DefinitionLoadingProbe {
         return measureSample(definitions, count).nanos();
     }
 
+    private static long currentThreadCpuNanos() {
+        final var threadBean = java.lang.management.ManagementFactory.getThreadMXBean();
+        if (!threadBean.isCurrentThreadCpuTimeSupported()) {
+            return -1L;
+        }
+        if (!threadBean.isThreadCpuTimeEnabled()) {
+            threadBean.setThreadCpuTimeEnabled(true);
+        }
+        return threadBean.getCurrentThreadCpuTime();
+    }
+
     static Sample measureSample(final byte[][] definitions, final int count) throws Exception {
         final Loader loader = new Loader();
         final long gcBefore = totalGcCount();
+        final long cpuBefore = currentThreadCpuNanos();
         final long start = System.nanoTime();
         for (int index = 0; index < count; index++) {
             loader.define(definitions[index]);
         }
         final long elapsed = System.nanoTime() - start;
+        final long cpuAfter = currentThreadCpuNanos();
+        final long cpuDelta = cpuBefore >= 0 && cpuAfter >= cpuBefore ? cpuAfter - cpuBefore : -1L;
         final long gcDelta = totalGcCount() - gcBefore;
-        return new Sample(elapsed, gcDelta);
+        return new Sample(elapsed, cpuDelta, gcDelta);
     }
 
     static byte[] bytes(final String name) throws Exception {
