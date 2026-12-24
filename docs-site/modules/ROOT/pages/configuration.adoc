@@ -45,7 +45,7 @@ You usually need no configuration. The Gradle plugin supplies the JBR launcher, 
 |Application JVM system property. Lets a lone Grails view or message bundle settle after 15 ms instead of the full 75 ms quiet window. Set to `false` to retain the full wait. See <<change-batching>>.
 
 |`triumph.reload.additionalWatchedExtensions` |None
-|Not in `2.0.0-M2`; available starting with the next release. Application JVM system property, normally set through `triumphReload.additionalWatchedExtensions` in the build. File extensions to watch besides the default ones, separated by commas. See <<watched-extensions>>. An invalid value stops the attach with an error.
+|Application JVM system property, normally set through `triumphReload.additionalWatchedExtensions` in the build. File extensions to watch besides the default ones, separated by commas. See <<watched-extensions>>. An invalid value stops the attach with an error.
 
 |`triumph.reload.grails.native-reload` |Native watcher disabled
 |Application JVM system property. Set to `keep` to retain Grails' native compiler/plugin watcher. Competing reloaders can leave HTTP behavior stale; this isn't an isolation guarantee.
@@ -70,8 +70,6 @@ Passing `-D` to Gradle alone doesn't forward a property to the application JVM. 
 == Java Agent Order
 
 The JVM starts Java agents in the order of its command line. The Triumph agent records the bytes of every class as it is loaded, and it can only vouch for them when it started first. If another agent starts earlier, that agent may already have loaded or changed classes. Triumph then has no evidence for any class: the application runs, but every edit of a class rebuilds the application context (`4.02 to 5.97 s` for the rebuilds in the xref:comparison.adoc[published scale measurements]) instead of reloading in place.
-
-NOTE: The ordering described here is available starting with the next release. In `2.0.0-M2`, an agent in the `jvmArgs` of `bootRun`, including the debugger agent that IntelliJ IDEA adds, starts before the Triumph agent.
 
 * The plugin puts its agent before every other `-javaagent` of `bootRun`: those that the build adds to `jvmArgs`, and those that an IDE adds when it starts the task. You don't add `-javaagent` for Triumph yourself.
 * This also holds for the `jvmArgs` that a `doFirst` action of the build script or of the IDE sets just before the task runs. If such an action puts an agent first, the plugin moves its own agent before it again. If the action replaces the `jvmArgs`, the plugin adds its agent again.
@@ -118,7 +116,7 @@ Every configured source root is watched, including one that doesn't exist yet, s
 [#change-batching]
 == Change Batching
 
-Triumph waits until the watched files have been quiet for 75 ms (`triumphReload.quietPeriod`), so that the files of one save, one refactoring, or one branch switch are reloaded together. Starting with the next release, this wait has an upper bound of ten quiet periods, 750 ms by default. A file that something rewrites continuously, such as a generated file or a log in a source root, therefore can't postpone the reload of your edit forever. The changes that arrived by then are reloaded, and later ones follow in the next batch. A very long burst of changes can so be split into several reloads.
+Triumph waits until the watched files have been quiet for 75 ms (`triumphReload.quietPeriod`), so that the files of one save, one refactoring, or one branch switch are reloaded together. This wait has an upper bound of ten quiet periods, 750 ms by default. A file that something rewrites continuously, such as a generated file or a log in a source root, therefore can't postpone the reload of your edit forever. The changes that arrived by then are reloaded, and later ones follow in the next batch. A very long burst of changes can so be split into several reloads.
 
 Build files aren't watched: `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradle/libs.versions.toml`, and `pom.xml` are outside the source roots, and they change the classpath or the launch of the application. Restart `bootRun` after you change one. If a source root does contain a `gradle.properties` or a `pom.xml`, which have watched extensions, Triumph reports that a change to it needs a restart of the JVM and reloads nothing.
 
@@ -131,8 +129,6 @@ Triumph watches files with these extensions in the source roots. It ignores a ch
 * Views and templates: `gsp`, `gson`, `html`, `htm`, `ftlh`, `ftl`, `mustache`, `peb`
 * Configuration and messages: `properties`, `yml`, `yaml`, `xml`
 * Web assets: `css`, `js`, `map`, `png`, `jpg`, `jpeg`, `gif`, `svg`, `ico`, `woff`, `woff2`, `ttf`
-
-NOTE: `additionalWatchedExtensions` and its system property are available starting with the next release. They aren't in `2.0.0-M2`, where the setting below fails the build and the system property has no effect.
 
 Add others, such as `json`, `sql`, `txt`, or `webp`, in the build of the application:
 
@@ -148,7 +144,7 @@ They extend the default list and can't remove anything from it. Case and a leadi
 If `additionalWatchedExtensions` is empty, a `triumph.reload.additionalWatchedExtensions` system property on the `bootRun` task applies instead, and `triumphReloadInfo` reports it. Otherwise the extension replaces that property. The report doesn't include a property that a JVM argument provider or an environment variable such as `JAVA_TOOL_OPTIONS` adds.
 
 * A change is copied to the runtime output, so the file must be in a resource root such as `src/main/resources`. In a Spring Boot application, a resource in a Java source directory fails the reload, as it does for the default extensions.
-* A file in a `static`, `public`, `templates`, `views`, or `assets` directory is only published, unless it is configuration. Starting with the next release, a `yml`, `yaml`, `properties`, `xml`, `json`, or `toml` file in such a directory rebuilds the application context like anywhere else, because beans may have read it. This also applies to the default extensions. Message bundles (`messages*.properties` and files in an `i18n` directory) are still only published. In `2.0.0-M2`, every such file in one of these directories is only published. None of this concerns `java` and `groovy` sources: Triumph compiles them wherever they are in a source root, before it sorts the remaining files into resources, in `2.0.0-M2` as well.
+* A file in a `static`, `public`, `templates`, `views`, or `assets` directory is only published, unless it is configuration. A `yml`, `yaml`, `properties`, `xml`, `json`, or `toml` file in such a directory rebuilds the application context like anywhere else, because beans may have read it. This also applies to the default extensions. Message bundles (`messages*.properties` and files in an `i18n` directory) are still only published. None of this concerns `java` and `groovy` sources: Triumph compiles them wherever they are in a source root, before it sorts the remaining files into resources.
 * Any other file with an additional extension rebuilds the application context, because beans may have read it.
 * A rebuild doesn't repeat work outside the context. For example, it runs a changed `data.sql` again only if the application runs it at every start.
 * `kt`, `kts`, `scala`, `class`, and `jar` are rejected. Triumph compiles only Java and Groovy, so restart the application after a change to other code.
@@ -186,7 +182,7 @@ include 'app', 'shared'
 // app/build.gradle
 plugins {
     id 'org.springframework.boot' version '4.2.0'
-    id 'com.triumphinteractive.reload' version '2.0.0-M2'
+    id 'com.triumphinteractive.reload' version '2.0.0-M3'
 }
 
 repositories {

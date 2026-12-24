@@ -17,7 +17,7 @@ Paste this into Claude Code, Codex, Cursor, Copilot, or any coding agent (also a
 ```text
 Configure Triumph Reload (development-only code reloading for Grails 9+ or Spring Boot 4.2+ on JetBrains Runtime 21/25) in this project:
 
-1. Apply plugin `id 'com.triumphinteractive.reload' version '2.0.0-M2'` to the runnable Grails 9 or Spring Boot 4.2 application module's build.gradle (or build.gradle.kts).
+1. Apply plugin `id 'com.triumphinteractive.reload' version '2.0.0-M3'` to the runnable Grails 9 or Spring Boot 4.2 application module's build.gradle (or build.gradle.kts).
    - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails 9 apps.
    - Do not add manual `com.triumphinteractive.reload:*` dependencies (the plugin supplies aligned agent, engine, and framework adapters automatically).
    - Ensure `repositories { mavenCentral() }` is present in the app build, and include both `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement { repositories { ... } }` in `settings.gradle` (or `settings.gradle.kts`).
@@ -37,7 +37,7 @@ Add the plugin to your `build.gradle` (keeping your existing Grails plugins and 
 
 ```groovy
 plugins {
-    id 'com.triumphinteractive.reload' version '2.0.0-M2'
+    id 'com.triumphinteractive.reload' version '2.0.0-M3'
 }
 ```
 
@@ -46,7 +46,7 @@ plugins {
 ```groovy
 plugins {
     id 'org.springframework.boot' version '4.2.0'
-    id 'com.triumphinteractive.reload' version '2.0.0-M2'
+    id 'com.triumphinteractive.reload' version '2.0.0-M3'
 }
 ```
 
@@ -59,7 +59,7 @@ plugins {
 **Requirements:**
 - **Grails:** Grails 9.0.0-M1+ with Groovy 6.0.1+ (Jackson 3.2.4 managed by Grails 9.0.0-M1; verified through 3.3.1).
 - **Spring Boot:** Spring Boot 4.2+ (Java applications do not require Groovy; Jackson 3.1.8 managed by Spring Boot 4.2.0; verified through 3.3.1).
-- **Runtime:** Java 21-compatible classes and JetBrains Runtime 21 (default) or 25 discoverable by Gradle. For Grails 8 and Spring Boot 4.1, use the `1.0.x` release line (`1.0.0-RC4`).
+- **Runtime:** Java 21-compatible classes and JetBrains Runtime 21 (default) or 25 discoverable by Gradle. For Grails 8 and Spring Boot 4.1, use the `1.0.x` release line (`1.0.0-RC5`).
 
 If Gradle cannot find JBR locally (or if your `settings.gradle` does not include `mavenCentral()` in `pluginManagement`), configure `settings.gradle`:
 
@@ -77,7 +77,7 @@ plugins {
 
 The plugin selects JBR for `bootRun` (leaving your compilation JDK unchanged), attaches `-XX:+AllowEnhancedClassRedefinition` and the Triumph `-javaagent`, adds the matching Grails or Spring adapter, and configures source roots and watch defaults. Select JBR 25 with `-Ptriumph.reload.jbr-version=25`, or inspect the active setup with `./gradlew triumphReloadInfo`.
 
-Triumph watches Java and Groovy sources, views, configuration, and common web assets. Starting with the release after `2.0.0-M2`, you can add other file types, such as `json` or `sql`, with `triumphReload.additionalWatchedExtensions = ['json', 'sql']`. In `2.0.0-M2` itself, that property doesn't exist and fails the build. The [configuration guide](docs-site/modules/ROOT/pages/configuration.adoc) lists the default extensions.
+Triumph watches Java and Groovy sources, views, configuration, and common web assets. Add other file types, such as `json` or `sql`, with `triumphReload.additionalWatchedExtensions = ['json', 'sql']`. The [configuration guide](docs-site/modules/ROOT/pages/configuration.adoc) lists the default extensions.
 
 ### Multi-project builds
 

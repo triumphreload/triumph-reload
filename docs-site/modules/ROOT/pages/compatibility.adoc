@@ -9,8 +9,8 @@ The records below aren't a platform-wide guarantee. Historical milestone executi
 [cols="1,2,2,1",options="header"]
 |===
 |Line |Frameworks |Jackson 3 coverage |Latest release
-|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+), Spring Boot 4.2+ |Boot manages `3.1.8`; Grails manages `3.2.4`; explicit test lane verifies `3.3.1` |`2.0.0-M2`
-|`1.0.x` |Grails `8.0.2` / `8.1.1` (Groovy `5.1.4`), Spring Boot `4.1.3` |Framework-managed Jackson `3.1.8` / `3.2.4` |`1.0.0-RC4`
+|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+), Spring Boot 4.2+ |Boot manages `3.1.8`; Grails manages `3.2.4`; explicit test lane verifies `3.3.1` |`2.0.0-M3`
+|`1.0.x` |Grails `8.0.2` / `8.1.1` (Groovy `5.1.4`), Spring Boot `4.1.3` |Framework-managed Jackson `3.1.8` / `3.2.4` |`1.0.0-RC5`
 |===
 
 == Recorded Local Executions
@@ -18,6 +18,7 @@ The records below aren't a platform-wide guarantee. Historical milestone executi
 [cols="1,1,2,2,3",options="header"]
 |===
 |Date |Wrapper |Runtime on Windows 11 amd64 |Frameworks |Evidence
+|2026-12-23 |9.9.4 |Corretto 21 host; JBR 21.0.11 applications (`2.0.0-M3`) |Boot 4.2.0 (CI also 4.2.1), Grails 9.0.0-M1, Groovy 6.0.1 (CI and worker cert also 6.0.2), Jackson 3.1.8 / 3.2.4 / 3.3.1 |Full 4-stage reliability and pre-release audit hardening pass, `verifyCompatibility`, all module checks including `jackson331Test` and Grails JBR tests, CPU-gated 11-edit Grails 9 scale snapshot (`e15e294`), publication privacy check, and hosted CI green across Linux, Windows, and macOS JBR 21/25 lanes.
 |2026-12-21 |9.9.4 |Corretto 21 host; JBR 21.0.11 applications (`2.0.0-M2`) |Boot 4.2.0, Grails 9.0.0-M1, Groovy 6.0.1, Jackson 3.1.8 / 3.2.4 / 3.3.1 |`verifyCompatibility`, `:triumph-reload-core:check`, `:triumph-reload-engine:check` + `jackson331Test`, `:triumph-reload-spring:check`, `:triumph-reload-grails:check` + `jbrTest`, publication privacy check, hosted CI `Documentation` + `JBR runtime contract verification` green on `63bb9fa`, and live default Gradle Plugin Portal consumer smoke test verified on published `2.0.0-M2` (Spring Boot `4.2.0`, JBR 21, 1,075 ms).
 |2026-12-20 |9.9.4 |Corretto 21 host; JBR 21.0.11 applications (`6cf71c5`) |Boot 4.2.0, Grails 9.0.0-M1, Groovy 6.0.1, Jackson 3.1.8 / 3.2.4 / 3.3.1 |`verifyCompatibility`, `:triumph-reload-engine:jackson331Test` (1,107/1,107), `:triumph-reload-grails:check` (463/463) + `jbrTest` (8/8), `:triumph-reload-gradle:check`, `proveScaleReloads` (11/11), 11 CPU-gated scale comparison edits, fresh `grails-web` consumer smoke test, and hosted CI `Documentation` + `JBR runtime contract verification` green on `2.0.x`.
 |2026-10-21 |9.8.0 |Corretto 21.0.11 host; JBR 21.0.11+1-b1163.116 applications |Boot 4.1.1, Grails 8.0.0 |Scoped Grails, engine, Spring, Gradle plugin, and verification-runner tests passed. Public proofs passed 28/28; scale proofs 8/8; sample application unit tests 8/8. Not a new root build execution.

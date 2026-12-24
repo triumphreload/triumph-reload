@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0-M3 (2026-12-23)
 
 - A literal edit in a Grails service or tag library that runs only during requests reloads in place again when the application is compiled with classic Groovy call sites (`groovy-callsite`), instead of rebuilding the context.
 - Spring Boot context rebuilds now run the application's own `main` method and `SpringApplication` again instead of refreshing a bare context. `@Scheduled` methods, eager beans, `ApplicationArguments`, runners, initializers, and extra sources keep working after a rebuild, and WebFlux applications rebuild with a reactive context.
@@ -48,6 +48,8 @@
 - CI runs the Grails JBR test with every `-Ptriumph.jbrTests=true` build, and the agent, engine, and Grails JBR tests also on JBR 25 (`-Ptriumph.jbrTestVersion=25`).
 - `certified-distributions.txt` no longer lists the Grails `8.0.0` and `8.1.0` JARs and the Groovy `5.1.3` and `5.1.4` JARs that were certified with them. Those distributions are outside the supported `2.0.x` stack (Grails 9 and Groovy 6 only). The list holds 55 distributions: Grails `9.0.0-M1`, Groovy `6.0.1`, and Groovy `6.0.2`. Grails 8 stays certified on the `1.0.x` line.
 - A unit test covers the classic call site check of the Grails request evidence when the optional `groovy-callsite` module of Groovy 6 is absent.
+- Refreshed CPU-gated Grails 8 (`21/21` scenarios) and Grails 9 (`11/11` scenarios) incremental scale benchmarks after the audit and reload hardening passes (`verification/results/2026-12-23-*`).
+- Updated all pinned GitHub Actions workflow steps across `.github/workflows/*.yml` to the latest verified releases (`actions/checkout` `v7.0.1`, `actions/setup-java` `v6.3.0`, `actions/setup-node` `v7.2.0`, `actions/upload-artifact` `v7.0.2`, and `gradle/actions` `v6.5.0`).
 
 ## 2.0.0-M2 (2026-12-21)
 

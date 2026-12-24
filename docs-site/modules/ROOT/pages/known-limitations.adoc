@@ -6,7 +6,7 @@ Triumph tracks the bytes it defined or successfully redefined each class from, i
 
 == Java Agents and JVM Options
 
-Triumph reloads a class in place only when its agent started before every other agent, so that it saw each class being loaded. Starting with the next release, the plugin puts the Triumph agent first among the `-javaagent` arguments of `bootRun`, before those of the build and of the IDE, including those that a `doFirst` action or a JVM argument provider of the task adds. It can't order what the JVM reads from its environment:
+Triumph reloads a class in place only when its agent started before every other agent, so that it saw each class being loaded. The plugin puts the Triumph agent first among the `-javaagent` arguments of `bootRun`, before those of the build and of the IDE, including those that a `doFirst` action or a JVM argument provider of the task adds. It can't order what the JVM reads from its environment:
 
 * An agent in `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS` always starts before the agents of the command line.
 * A native agent (`-agentpath`, or `-agentlib` other than the `jdwp` debugger), `-Xbootclasspath`, `--patch-module`, `--upgrade-module-path`, a custom system class loader, and system properties that replace a JVM service at startup, such as `java.util.logging.manager`, have the same effect wherever they are set.
