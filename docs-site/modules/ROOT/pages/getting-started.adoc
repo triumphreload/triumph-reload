@@ -9,7 +9,7 @@ Paste this prompt into Claude Code, Codex, Cursor, Copilot, or any coding agent 
 ----
 Configure Triumph Reload (development-only code reloading for Grails 8/9 or Spring Boot 4.1/4.2 on JetBrains Runtime 21/25) in this project:
 
-1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC4'` for Grails 8 / Spring Boot 4.1 (or `version '2.0.0-M2'` for Grails 9 / Spring Boot 4.2) to the runnable application module's build.gradle (or build.gradle.kts).
+1. Apply plugin `id 'com.triumphinteractive.reload' version '1.0.0-RC5'` for Grails 8 / Spring Boot 4.1 (or `version '2.0.0-M3'` for Grails 9 / Spring Boot 4.2) to the runnable application module's build.gradle (or build.gradle.kts).
    - Keep existing Grails plugins; do not add a separate `org.springframework.boot` plugin on Grails apps.
    - Do not add manual `com.triumphinteractive.reload:*` dependencies (the plugin supplies aligned agent, engine, and framework adapters automatically).
    - Ensure `repositories { mavenCentral() }` is present in the app build, and include both `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement { repositories { ... } }` in `settings.gradle` (or `settings.gradle.kts`).
@@ -32,8 +32,8 @@ Usage, configuration, and reload behavior are the same across both lines; pick t
 [cols="1,2,2",options="header"]
 |===
 |Triumph Reload line |Target frameworks |Current version
-|`1.0.x` |Grails 8.0.2 / 8.1.1 (Groovy 5.1) or Spring Boot 4.1 |`1.0.0-RC4`
-|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+) or Spring Boot 4.2+ |`2.0.0-M2`
+|`1.0.x` |Grails 8.0.2 / 8.1.1 (Groovy 5.1) or Spring Boot 4.1 |`1.0.0-RC5`
+|`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+) or Spring Boot 4.2+ |`2.0.0-M3`
 |===
 
 == Grails 8 (`1.0.x`) or Grails 9 (`2.0.x`) Application
@@ -43,7 +43,7 @@ Add this line to the existing `plugins` block in `build.gradle`, and you're read
 [source,groovy]
 ----
 plugins {
-    id 'com.triumphinteractive.reload' version '1.0.0-RC4' // use '2.0.0-M2' for Grails 9
+    id 'com.triumphinteractive.reload' version '1.0.0-RC5' // use '2.0.0-M3' for Grails 9
 }
 ----
 
@@ -56,8 +56,8 @@ Keep your existing Spring Boot setup and Maven Central repository, and add the T
 [source,groovy]
 ----
 plugins {
-    id 'org.springframework.boot' version '4.1.3' // or '4.2.0' with Triumph '2.0.0-M2'
-    id 'com.triumphinteractive.reload' version '1.0.0-RC4'
+    id 'org.springframework.boot' version '4.1.3' // or '4.2.0' with Triumph '2.0.0-M3'
+    id 'com.triumphinteractive.reload' version '1.0.0-RC5'
 }
 ----
 

@@ -2,7 +2,10 @@
 
 > For Grails 9 / Spring Boot 4.2 / Groovy 6, see the `2.0.x` branch.
 
-## Unreleased
+## 1.0.0-RC5 (2026-12-23)
+
+- Published CPU-gated 2026-12-23 scale benchmarks across all 21 Grails 8 edits and the 3-save controller session (`0.06 to 1.33 s` resources/in-place/enhanced, `4.02 to 5.97 s` same-PID context rebuilds; 20 of 21 faster than Spring Boot DevTools including all 11 structural/config edits) plus the 11-edit Grails 9 snapshot.
+- Updated GitHub Actions workflow pins across all workflows (`actions/checkout` `v7.0.1`, `actions/setup-java` `v6.3.0`, `actions/setup-node` `v7.2.0`, `actions/upload-artifact` `v7.0.2`, `gradle/actions/setup-gradle` and `wrapper-validation` `v6.5.0`).
 
 - A literal edit in a Grails service or tag library that runs only during requests reloads in place again when the application is compiled with classic Groovy call sites, the Grails default. Since `1.0.0-RC3` it rebuilt the context.
 - Spring Boot context rebuilds now run the application's own `main` method and `SpringApplication` again instead of refreshing a bare context. `@Scheduled` methods, eager beans, `ApplicationArguments`, runners, initializers, and extra sources keep working after a rebuild, and WebFlux applications rebuild with a reactive context.
