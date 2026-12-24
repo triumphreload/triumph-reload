@@ -14,7 +14,9 @@ The proof tasks select JBR 21 by default. The JBR test/toolchain property is `-P
 
 ## Branches and Versions
 
-`1.0.x` is the default branch and covers Grails 8 and Spring Boot 4.1. `2.0.x` covers Grails 9 and Spring Boot 4.2. Open pull requests against `1.0.x`, unless the change applies only to `2.0.x`. Maintainers carry shared fixes from `1.0.x` to `2.0.x`. Don't rewrite shared history.
+`1.0.x` is the default branch and covers Grails 8 and Spring Boot 4.1. `2.0.x` covers Grails 9 and Spring Boot 4.2. Open pull requests against `1.0.x`, unless the change applies only to `2.0.x`.
+
+`1.0.x` and `2.0.x` are intentionally diverged release branches. Do not `git merge` `1.0.x` into `2.0.x` (or `2.0.x` into `1.0.x`): the two lines maintain separate `gradle.properties` baselines, `certified-distributions.txt` AST transform manifests, CI lanes, Grails 8 / Groovy 5 / Jackson 3.2 vs Grails 9 / Groovy 6 / Jackson 3.3 support, and branch-specific docs. Maintainers carry shared fixes across lines by cherry-picking or porting commits individually. Don't rewrite shared history.
 
 The root `gradle.properties` holds the version of each line. Keep plugin and library versions aligned. Grails integration targets Grails 8.0.0+; the [compatibility guide](COMPATIBILITY.md) distinguishes tested combinations from candidates.
 
