@@ -94,4 +94,39 @@ plugins {
 
 Keep `mavenCentral()` and `gradlePluginPortal()` in `pluginManagement` so the plugin resolves from either Maven Central or the Gradle Plugin Portal. Libraries resolve from Maven Central. Select JBR 25 with `./gradlew bootRun -Ptriumph.reload.jbr-version=25`, or inspect the resolved setup with `./gradlew triumphReloadInfo`.
 
+[#snapshots]
+== Using Snapshots
+
+To test unreleased fixes between releases, use the Maven Central snapshots repository. The Gradle Plugin Portal does not host `-SNAPSHOT` versions, so add `https://central.sonatype.com/repository/maven-snapshots/` to both `pluginManagement.repositories` in `settings.gradle` and `repositories` in `build.gradle`:
+
+[source,groovy]
+----
+// settings.gradle
+pluginManagement {
+    repositories {
+        maven { url = 'https://central.sonatype.com/repository/maven-snapshots/' }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+----
+
+[source,groovy]
+----
+// build.gradle
+plugins {
+    id 'com.triumphinteractive.reload' version '1.0.1-SNAPSHOT' // or '2.0.0-SNAPSHOT' for Grails 9 / Boot 4.2
+}
+
+repositories {
+    maven { url = 'https://central.sonatype.com/repository/maven-snapshots/' }
+    mavenCentral()
+}
+----
+
+Pass `--refresh-dependencies` (for example `./gradlew triumphReloadInfo --refresh-dependencies`) when you want Gradle to pull the newest snapshot immediately.
+
 When active on Grails, Triumph disables the native development compiler/plugin watcher by default. See xref:configuration.adoc[configuration] for the opt-out and xref:known-limitations.adoc[known limitations] for supported edits. Local-build installation belongs in xref:contributing.adoc[contributing].

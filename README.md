@@ -81,6 +81,10 @@ The plugin selects JBR for `bootRun` (leaving your compilation JDK unchanged), a
 
 Triumph watches Java and Groovy sources, views, configuration, and common web assets. You can add other file types, such as `json` or `sql`, with `triumphReload.additionalWatchedExtensions = ['json', 'sql']`. The [configuration guide](docs-site/modules/ROOT/pages/configuration.adoc) lists the default extensions.
 
+### Snapshots
+
+To test unreleased fixes (`1.0.1-SNAPSHOT` on `1.0.x` or `2.0.0-SNAPSHOT` on `2.0.x`), add `maven { url = 'https://central.sonatype.com/repository/maven-snapshots/' }` to both `pluginManagement.repositories` in `settings.gradle` and `repositories` in `build.gradle` (the Gradle Plugin Portal does not host `-SNAPSHOT` versions). Run with `--refresh-dependencies` to pick up the newest snapshot. See [using snapshots](docs-site/modules/ROOT/pages/getting-started.adoc#snapshots) for a complete snippet.
+
 ### Multi-project builds
 
 Apply the plugin to the runnable application module only. Triumph watches that project's own source roots, not the projects it depends on. After a change in a sibling project, restart `bootRun`: Gradle rebuilds the sibling and the application picks it up.

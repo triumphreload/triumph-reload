@@ -131,7 +131,7 @@ pluginManagement {
 ```
 
 ```groovy
-// build.gradle (use 2.0.0-SNAPSHOT on 2.0.x or 1.0.0-SNAPSHOT on 1.0.x)
+// build.gradle (use 2.0.0-SNAPSHOT on 2.0.x or 1.0.1-SNAPSHOT on 1.0.x)
 plugins {
     id 'com.triumphinteractive.reload' version '2.0.0-SNAPSHOT'
 }
@@ -143,7 +143,7 @@ repositories {
 ```
 
 Keep every Triumph dependency on the same snapshot version (for example `2.0.0-SNAPSHOT` on `2.0.x`,
-or `1.0.0-SNAPSHOT` on `1.0.x`). Release consumers use the release verification snippets below.
+or `1.0.1-SNAPSHOT` on `1.0.x`). Release consumers use the release verification snippets below.
 
 ## Prepare and Verify Locally
 
