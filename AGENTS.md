@@ -14,6 +14,12 @@ Never use em dashes or en dashes (including Unicode em/en dashes and HTML `mdash
 
 `1.0.x` (Grails 8 / Spring Boot 4.1 / Groovy 5, default branch) and `2.0.x` (Grails 9 / Spring Boot 4.2 / Groovy 6) are intentionally diverged release branches. Never `git merge` between `1.0.x` and `2.0.x`: the branches maintain separate `gradle.properties` baselines, `certified-distributions.txt` manifests, CI lanes, framework-specific code, and docs. Carry shared fixes across lines via cherry-pick or targeted port commits.
 
+## Snapshots
+
+Keep both maintained branches on their next `-SNAPSHOT` version in `gradle.properties` between releases (`1.0.1-SNAPSHOT` on `1.0.x`, `2.0.0-SNAPSHOT` on `2.0.x`) while `README.md`, `docs-site/`, and `skills/` continue to reference the latest published non-snapshot release.
+
+Regularly publish on-demand Maven Central snapshots via the manual `.github/workflows/publish-snapshot.yml` workflow (`workflow_dispatch`, `maven-central-snapshots` environment -> `https://central.sonatype.com/repository/maven-snapshots/`) after meaningful fixes or feature batches between releases so users can test unreleased changes without waiting for a release cut. Keep snapshot publishing manual (do not auto-publish on every push). The Gradle Plugin Portal rejects `-SNAPSHOT` versions, so snapshot consumers resolve both the plugin marker and libraries from the Central snapshots repository as documented in `RELEASING.md`.
+
 ## Supported minor patch policy
 
 Whenever rebuilding, rechecking, or preparing a release on a maintained line (`1.0.x` or `2.0.x`), bump every supported Grails minor (`8.0.x`, `8.1.x`, `9.0.x`, and future supported minors) to its latest published patch release on Maven Central (along with aligned Spring Boot, Groovy, and Jackson patch versions), certify any updated AST transform provider JARs in `certified-distributions.txt`, verify Jackson codec inventories, and retest on that latest patch. Staying on the latest patch of each supported minor is mandatory so Triumph Reload stays verified against security updates users adopt immediately.
