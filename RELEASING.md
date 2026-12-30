@@ -125,15 +125,16 @@ dependency resolution:
 pluginManagement {
     repositories {
         maven { url = 'https://central.sonatype.com/repository/maven-snapshots/' }
+        mavenCentral()
         gradlePluginPortal()
     }
 }
 ```
 
 ```groovy
-// build.gradle (use 2.0.0-SNAPSHOT on 2.0.x or 1.0.1-SNAPSHOT on 1.0.x)
+// build.gradle (use 1.0.1-SNAPSHOT on 1.0.x or 2.0.0-SNAPSHOT on 2.0.x)
 plugins {
-    id 'com.triumphinteractive.reload' version '2.0.0-SNAPSHOT'
+    id 'com.triumphinteractive.reload' version '1.0.1-SNAPSHOT'
 }
 
 repositories {

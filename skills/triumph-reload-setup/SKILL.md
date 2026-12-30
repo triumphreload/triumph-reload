@@ -12,14 +12,14 @@ Use this skill when adding or migrating a Grails 8+ or Spring Boot 4.1+ Gradle a
 
 - **Development-only:** Triumph Reload is strictly for local `bootRun` development. Never wire it into production `bootJar`, `bootWar`, or production container images.
 - **Supported frameworks:**
-  - `1.0.x` (`1.0.0`): Grails `8.0.2` / `8.1.1` (Groovy 5.1) or Spring Boot `4.1` (Java apps do not require Groovy).
-  - `2.0.x` (`2.0.0-M3`): Grails `9.0.0-M1` (Groovy 6.0) or Spring Boot `4.2` (Java apps do not require Groovy).
+  - `1.0.x` (`1.0.0`): Grails `8.0.0+` (latest verified patches `8.0.2` / `8.1.1`, Groovy 5.1) or Spring Boot `4.1+` (Java apps do not require Groovy).
+  - `2.0.x` (`2.0.0-M3`): Grails `9.0.0-M1+` (Groovy 6.0) or Spring Boot `4.2+` (Java apps do not require Groovy).
   - Earlier Grails versions are not supported.
 - **Runtime:** JetBrains Runtime (JBR) 21 (default) or 25. JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`). No IntelliJ IDEA license is required, and compilation/production toolchains stay unchanged.
 
 ## Step 1: Apply the Gradle Plugin
 
-Apply `com.triumphinteractive.reload` only to the runnable Grails 8 or Spring Boot 4.1 application project.
+Apply `com.triumphinteractive.reload` only to the runnable Grails 8/9 or Spring Boot 4.1/4.2 application project.
 
 ### Groovy DSL (`build.gradle`)
 
@@ -77,14 +77,14 @@ Inspect `build.gradle`, `build.gradle.kts`, `gradle.properties`, `application.ym
 3. **Competing reload Java agents:** Remove any `-javaagent:` entries for JRebel (`jrebel`), Spring Loaded (`springloaded`), HotswapAgent (`hotswap-agent`), Grails `gragent`, or manually configured `triumph-reload-agent` JARs from `bootRun.jvmArgs`.
 4. **Other third-party `-javaagent:` flags on `bootRun`:** Remove non-essential dev agents (APM, JaCoCo, etc.) from `bootRun`. IntelliJ IDEA debugger agents (`debugger-agent.jar`, `idea_rt.jar`) are permitted automatically, non-competing third-party agents can be explicitly opted in via `triumphReload.allowThirdPartyAgents = true` (`-Ptriumph.reload.allow-third-party-agents=true`), and Triumph places its own `-javaagent` first automatically (`1.0.0`+ / `2.0.0-M3`+). Avoid putting agents in `JAVA_TOOL_OPTIONS` or `JDK_JAVA_OPTIONS`, which the JVM starts before command-line agents.
 5. **Redundant JBR flags and launcher overrides:** Remove manual `-XX:+AllowEnhancedClassRedefinition` flags and any non-JBR `bootRun.javaLauncher` overrides so the plugin manages the JBR 21/25 launcher cleanly without touching `compileJava` / `compileGroovy` toolchains.
-6. **Grails native reload watcher:** On Grails 8, Triumph disables `GrailsApp.enableDevelopmentModeWatch` automatically when active. Do not set `-Dtriumph.reload.grails.native-reload=keep`, and remove legacy Grails reload hacks.
+6. **Grails native reload watcher:** On Grails 8 and 9, Triumph disables `GrailsApp.enableDevelopmentModeWatch` automatically when active. Do not set `-Dtriumph.reload.grails.native-reload=keep`, and remove legacy Grails reload hacks.
 7. **External build watchers:** Do not run a competing `./gradlew -t classes` watcher or IDE auto-HotSwap against a live Triumph `bootRun` session.
 
 ## Step 3: Optional Controls
 
 - **Select JBR 25:** `./gradlew bootRun -Ptriumph.reload.jbr-version=25` (or `triumphReload { jbrVersion = JavaLanguageVersion.of(25) }`).
 - **Browser live reload:** Enabled by default on loopback at `/__triumph` (page refresh, in-place CSS hot-swap, compile-error overlay). Disable with `systemProperty 'triumph.reload.browser.enabled', 'false'` inside `tasks.named('bootRun')`.
-- **Groovy compiler worker:** Enabled automatically (`auto`) on certified Grails 8 / Groovy 5 transforms and skipped on pure Java projects. Set `systemProperty 'triumph.reload.groovyWorker', 'off'` only if a custom AST transform reads application JVM process state.
+- **Groovy compiler worker:** Enabled automatically (`auto`) on certified Grails 8 / Groovy 5 and Grails 9 / Groovy 6 transforms and skipped on pure Java projects. Set `systemProperty 'triumph.reload.groovyWorker', 'off'` only if a custom AST transform reads application JVM process state.
 
 ## Step 4: Verify the Setup
 

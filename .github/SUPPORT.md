@@ -1,6 +1,6 @@
 # Getting Support for Triumph Reload
 
-Triumph Reload is free, Apache License 2.0 open-source software for development-time code reloading on Grails 8 and Spring Boot 4.1.
+Triumph Reload is free, Apache License 2.0 open-source software for development-time code reloading on Grails 8 & 9 and Spring Boot 4.1 & 4.2.
 
 ## Community resources
 

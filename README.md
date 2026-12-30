@@ -4,12 +4,12 @@ Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 
 
 | Triumph Reload line | Target frameworks | Current version |
 | --- | --- | --- |
-| `1.0.x` | Grails `8.0.2` / `8.1.1` (Groovy 5.1) or Spring Boot `4.1` | `1.0.0` |
-| `2.0.x` | Grails `9.0.0-M1` (Groovy 6.0) or Spring Boot `4.2` | `2.0.0-M3` |
+| `1.0.x` | Grails `8.0.0+` (verified on `8.0.2` / `8.1.1`, Groovy 5.1) or Spring Boot `4.1+` | `1.0.0` |
+| `2.0.x` | Grails `9.0.0-M1+` (Groovy 6.0) or Spring Boot `4.2+` | `2.0.0-M3` |
 
 JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK 21/25 build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA required. Triumph Reload builds on JBR's class redefinition with an automatic isolated Groovy compiler worker, fail-closed Spring and Grails safety policies, same-PID framework context rebuilds for structural changes, and loopback browser live reload. It is strictly a local development `bootRun` tool and is never intended for production workloads.
 
-> **Looking for sub-second reloading on every structural change?** Check out [JRebel](https://www.jrebel.com/): its commercial class-versioning engine is built for that. Triumph Reload is free, Apache 2.0 open source: fast in-place reloads (`0.06 to 1.33 s`) for views, resources, body edits, and proven enhanced changes, and clean same-PID context rebuilds (`4.02 to 5.97 s`) when framework structure changes.
+> **Looking for sub-second reloading on every structural change?** Check out [JRebel](https://www.jrebel.com/): its commercial class-versioning engine is built for that. Triumph Reload is free, Apache 2.0 open source: fast in-place reloads (`0.06 to 1.33 s`) for views, resources, body edits, and proven enhanced changes, and clean same-PID context rebuilds (`4.02 to 5.97 s`) when framework structure changes (measured on our 50-domain Grails 8 benchmark app).
 
 [Website](https://www.triumphreload.com) · [Documentation](https://www.triumphreload.com/docs/) · [Benchmarks](https://www.triumphreload.com/benchmarks/) · [Commercial Support](https://www.triumphreload.com/support/)
 
@@ -61,7 +61,7 @@ plugins {
 ./gradlew bootRun
 ```
 
-**Requirements:** Grails 8.0.2 / 8.1.1 or Spring Boot 4.1 (`1.0.x`), or Grails 9.0.0-M1 or Spring Boot 4.2 (`2.0.x`); Java 21-compatible classes; and JetBrains Runtime 21 (default) or 25 discoverable by Gradle.
+**Requirements:** Grails 8.0.0+ (latest verified patches `8.0.2` / `8.1.1`) or Spring Boot 4.1+ (`1.0.x`), or Grails 9.0.0-M1+ or Spring Boot 4.2+ (`2.0.x`); Java 21-compatible classes; and JetBrains Runtime 21 (default) or 25 discoverable by Gradle.
 
 If Gradle cannot find JBR locally (or if your `settings.gradle` does not include `mavenCentral()` in `pluginManagement`), configure `settings.gradle`:
 
@@ -112,7 +112,7 @@ Explore all 21 scenarios interactively at [www.triumphreload.com/benchmarks](htt
 
 ## Browser live reload and error overlay
 
-Loopback-only browser feedback is enabled by default under `/__triumph` when Triumph is active in Grails 8 or Spring Boot 4.1:
+Loopback-only browser feedback is enabled by default under `/__triumph` when Triumph is active in Grails 8/9 or Spring Boot 4.1/4.2:
 
 - Injects `/__triumph/client.js` into HTML responses and streams reload events over `/__triumph/events` (SSE).
 - Refreshes open tabs after successful reloads, hot-swaps `.css` stylesheets without a full page reload, and shows an in-browser compile-error overlay when a save fails to compile.

@@ -4,7 +4,7 @@ Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 
 
 [NOTE]
 ====
-*Need sub-second reloading on every edit, including structural framework changes?* Take a look at https://www.jrebel.com/[JRebel]: its commercial class-versioning engine is built for that. Triumph Reload is Apache 2.0 open source, delivering fast in-place reloads (`0.06 to 1.33 s`) for views, resources, body edits, and proven enhanced redefinitions, and clean same-PID context rebuilds (`4.02 to 5.97 s`) whenever GORM, Spring, or Grails structure changes.
+*Need sub-second reloading on every edit, including structural framework changes?* Take a look at https://www.jrebel.com/[JRebel]: its commercial class-versioning engine is built for that. Triumph Reload is Apache 2.0 open source, delivering fast in-place reloads (`0.06 to 1.33 s`) for views, resources, body edits, and proven enhanced redefinitions, and clean same-PID context rebuilds (`4.02 to 5.97 s`) whenever GORM, Spring, or Grails structure changes (measured on our 50-domain Grails 8 benchmark app).
 ====
 
 Use Triumph Reload during development, not for running production workloads.

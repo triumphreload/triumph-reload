@@ -15,6 +15,10 @@ The application still starts in these cases, but every edit of a class rebuilds 
 
 An agent that starts after the Triumph agent doesn't have this effect. Its class-file transformers must be deterministic.
 
+== JetBrains Runtime 25 on `2.0.0-M3`
+
+In `2.0.0-M3` (`2.0.x`), running with JetBrains Runtime 25 can hit a `ClassCircularityError` on `jdk/internal/vm/ContinuationSupport` while the agent cleans up obsolete class loaders. This is fixed in `1.0.0` (`1.0.x`) and `2.0.0-SNAPSHOT` (`2.0.x`). Use JBR 21 (the default) with `2.0.0-M3`.
+
 == Build Files
 
 Changes to `build.gradle`, `settings.gradle`, their `.kts` forms, `gradle.properties`, a version catalog, or `pom.xml` aren't picked up while the application runs. They change dependencies, the classpath, or the launch itself. Restart `bootRun`.

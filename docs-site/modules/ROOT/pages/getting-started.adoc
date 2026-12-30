@@ -32,7 +32,7 @@ Usage, configuration, and reload behavior are the same across both lines; pick t
 [cols="1,2,2",options="header"]
 |===
 |Triumph Reload line |Target frameworks |Current version
-|`1.0.x` |Grails 8.0.2 / 8.1.1 (Groovy 5.1) or Spring Boot 4.1 |`1.0.0`
+|`1.0.x` |Grails 8.0.0+ (verified on 8.0.2 / 8.1.1, Groovy 5.1) or Spring Boot 4.1+ |`1.0.0`
 |`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+) or Spring Boot 4.2+ |`2.0.0-M3`
 |===
 
@@ -70,7 +70,7 @@ The Triumph plugin adds `triumph-reload-spring` automatically.
 ./gradlew bootRun
 ----
 
-Requirements: Grails 8.0.2 / 8.1.1 or Spring Boot 4.1 (`1.0.x`), or Grails 9.0.0-M1 or Spring Boot 4.2 (`2.0.x`; Java Spring Boot applications do not require Groovy); Java 21-compatible classes; enhanced JBR 21 (default) or 25 discoverable by Gradle. Earlier Grails versions are not supported.
+Requirements: Grails 8.0.0+ (latest verified patches 8.0.2 / 8.1.1) or Spring Boot 4.1+ (`1.0.x`), or Grails 9.0.0-M1+ or Spring Boot 4.2+ (`2.0.x`; Java Spring Boot applications do not require Groovy); Java 21-compatible classes; enhanced JBR 21 (default) or 25 discoverable by Gradle. Earlier Grails versions are not supported.
 
 The plugin selects the JBR application launcher, adds `-XX:+AllowEnhancedClassRedefinition` and one plugin-owned Triumph `-javaagent`, and configures `bootRun` for framework auto-attach. It supplies the engine, adapter, source roots, class/resource output paths, automatic Groovy compiler worker (`auto`), asynchronous baseline warmup, loopback browser live reload (`/__triumph`), and watch timing defaults. You don't need to configure these yourself. Gradle itself may run on another compatible JDK; the plugin selects the application runtime, not the compilation toolchain.
 
