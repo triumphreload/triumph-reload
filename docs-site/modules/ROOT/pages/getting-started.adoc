@@ -33,7 +33,7 @@ Usage, configuration, and reload behavior are the same across both lines; pick t
 |===
 |Triumph Reload line |Target frameworks |Current version
 |`2.0.x` |Grails 9.0.0-M1+ (Groovy 6.0.1+) or Spring Boot 4.2+ |`2.0.0-M3`
-|`1.0.x` |Grails 8.0.2 / 8.1.1 (Groovy 5.1) or Spring Boot 4.1 |`1.0.0`
+|`1.0.x` |Grails 8.0.0+ (verified on 8.0.2 / 8.1.1, Groovy 5.1) or Spring Boot 4.1+ |`1.0.0`
 |===
 
 == Grails 9 Application

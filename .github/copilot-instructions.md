@@ -5,7 +5,7 @@ Read and follow [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.
 ## Engineering standards
 
 - Target Java 21 for source compilation; active reload proofs require JetBrains Runtime (JBR) 21 (default) or 25 with `-XX:+AllowEnhancedClassRedefinition`.
-- Keep changes focused on `1.0.x` without unrelated formatting or refactors.
+- Keep changes focused on `2.0.x` without unrelated formatting or refactors.
 - Java compilation treats lint warnings as errors.
 - Keep framework-specific logic in `triumph-reload-grails` or `triumph-reload-spring` and shared policy/transaction logic in `triumph-reload-engine`.
 - Unsupported or unproven structural changes must fail closed before class mutation.

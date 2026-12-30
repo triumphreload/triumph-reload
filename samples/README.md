@@ -4,7 +4,7 @@ These development applications exercise Triumph Reload's public behavior. They a
 
 | Fixture | Purpose | Main verification |
 | --- | --- | --- |
-| `grails-sample` | Surgical Grails 8.0.0+ HTTP reload, policy, and recovery cases | `:verification-runner:proveReloads` |
+| `grails-sample` | Surgical Grails 9.0.0-M1+ HTTP reload, policy, and recovery cases | `:verification-runner:proveReloads` |
 | `spring-sample` | Surgical Spring Boot HTTP reload and policy cases | `:verification-runner:proveReloads` |
 | [grails-scale](grails-scale/README.md) | 50-domain Grails layer proofs and four-way comparison | `:verification-runner:proveScaleReloads` and `:verification-runner:proveScaleComparison` |
 | `reload-bench` | Engine-only compilation and redefinition benchmark | `:samples:reload-bench:runBench` |

@@ -1,6 +1,6 @@
 # Architecture
 
-Triumph Reload is a development-time reload engine for Grails 8.0.0+ and Spring Boot applications. Sources target Java 21. Active reload requires JetBrains Runtime (JBR) 21 or 25 and `-XX:+AllowEnhancedClassRedefinition`; JBR 21 is the default. Gradle can run on another compatible JDK because the plugin selects the application toolchain.
+Triumph Reload is a development-time reload engine for Grails 9.0.0-M1+ and Spring Boot 4.2+ applications (use the `1.0.x` line for Grails 8.0.0+ and Spring Boot 4.1+). Sources target Java 21. Active reload requires JetBrains Runtime (JBR) 21 or 25 and `-XX:+AllowEnhancedClassRedefinition`; JBR 21 is the default. Gradle can run on another compatible JDK because the plugin selects the application toolchain.
 
 ## Modules
 

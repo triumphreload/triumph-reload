@@ -15,7 +15,7 @@ The proof harness starts local HTTP servers, compiles fixture applications, edit
 | `.\gradlew.bat :verification-runner:test` | Runner, privacy, ownership, cleanup, and measurement regression tests |
 | `.\gradlew.bat :verification-runner:realGradleTest "-Ptriumph.realGradleTests=true"` | Opt-in comparison-harness integration: real Gradle daemon reuse and owned cleanup |
 | `.\gradlew.bat :verification-runner:proveReloads` | Surgical Spring/Grails HTTP reload proofs, enhanced policies and denials, JVMTI controls, engine checks, benchmark, and proxy characterization |
-| `.\gradlew.bat :verification-runner:proveScaleReloads` | Grails 8.0.0+ 50-domain fixture: controller, service, domain, GSP, TagLib, interceptor, i18n, and URL mappings |
+| `.\gradlew.bat :verification-runner:proveScaleReloads` | Grails 9.0.0-M1+ 50-domain fixture: controller, service, domain, GSP, TagLib, interceptor, i18n, and URL mappings |
 | `.\gradlew.bat :verification-runner:proveScaleComparison` | Triumph, native Grails, enhanced JDWP HotSwap, and DevTools against the same fixture edits |
 
 Root aliases `proveReloads`, `proveScaleReloads`, and `proveScaleComparison` invoke these same tasks. None is part of ordinary `test`, `check`, or `build`. The comparison also needs the JDK's `jdk.jdi` module. Its defaults are five modes, 21 edits, five measured iterations, and one warmup per cell. Do not start that default. It takes hours and is forbidden until a Triumph-only slice is clean. Select modes and edits with `-Ptriumph.comparisonModes` and `-Ptriumph.comparisonChanges`. Use the [fixture guide](../samples/grails-scale/README.md) for selectors.
