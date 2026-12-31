@@ -150,7 +150,7 @@ or `1.0.1-SNAPSHOT` on `1.0.x`). Release consumers use the release verification 
 
 1. On the target release branch (`2.0.x` or `1.0.x`), set the shared release version in the root `gradle.properties` (`version=<version>`); otherwise keep the branch `-SNAPSHOT` version. Do not override only a subproject version: consumer tests also read that file.
 2. Finalize the `CHANGELOG.md` entry and verify the documented compatibility limits.
-3. Run the following commands from the repository root (on Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`). They only build or write local files.
+3. Run the following commands from the repository root (in Windows Command Prompt, use `.\gradlew.bat` in place of `./gradlew`). They only build or write local files.
 
 ```bash
 ./gradlew publishAllPublicationsToTestLocalRepository # root-wide: publication config

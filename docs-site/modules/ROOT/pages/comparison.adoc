@@ -83,7 +83,7 @@ Full report: {repo-url}/verification/results/2026-12-23-grails9-scale-e15e294.md
 
 == Reproduce and Audit
 
-Run a Triumph-only single-iteration slice first from the repository root (on Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`); see the {repo-url}/verification/README.md[verification guide] for runner controls:
+Run a Triumph-only single-iteration slice first from the repository root (in Windows Command Prompt, use `.\gradlew.bat` in place of `./gradlew`); see the {repo-url}/verification/README.md[verification guide] for runner controls:
 
 [source,bash]
 ----

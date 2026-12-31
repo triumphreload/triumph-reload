@@ -1,6 +1,6 @@
 # Verification
 
-Run commands from the repository root. On Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`. Unit tests and build checks are separate from the opt-in reload proof suites.
+Run commands from the repository root. In Windows Command Prompt, use `.\gradlew.bat` in place of `./gradlew`. Unit tests and build checks are separate from the opt-in reload proof suites.
 
 ## Prerequisites
 
