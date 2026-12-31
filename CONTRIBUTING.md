@@ -32,7 +32,7 @@ Contributions are provided under the repository's [Apache License 2.0](LICENSE).
 
 ## Build and Test
 
-Run from the repository root. On Windows, use `.\gradlew.bat` in place of `./gradlew`.
+Run from the repository root. In Windows Command Prompt, use `.\gradlew.bat` in place of `./gradlew`.
 
 ```bash
 ./gradlew :triumph-reload-core:build

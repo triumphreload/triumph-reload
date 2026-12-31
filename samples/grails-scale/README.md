@@ -4,7 +4,7 @@ A 50-domain Grails 8.0.0 application used for Triumph Reload testing. It is a sc
 
 ## Run
 
-From the repository root, on enhanced JBR 21 (or supported JBR 25; on Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`):
+From the repository root, on enhanced JBR 21 (or supported JBR 25; in Windows Command Prompt, use `.\gradlew.bat` in place of `./gradlew`):
 
 ```bash
 ./gradlew :samples:grails-scale:bootRun

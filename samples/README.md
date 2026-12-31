@@ -17,6 +17,6 @@ These development applications exercise Triumph Reload's public behavior. They a
 ./gradlew :samples:grails-scale:bootRun
 ```
 
-Run one application at a time unless you've assigned distinct ports. On Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`. Add `-Ptriumph.reload.jbr-version=25` where the launch supports the JBR override. The fixtures attach the agent and framework adapters through project dependencies rather than applying a plugin from the same build.
+Run one application at a time unless you've assigned distinct ports. In Windows Command Prompt, use `.\gradlew.bat` in place of `./gradlew`. Add `-Ptriumph.reload.jbr-version=25` where the launch supports the JBR override. The fixtures attach the agent and framework adapters through project dependencies rather than applying a plugin from the same build.
 
 See [verification](../verification/README.md) before running proof suites: they edit and restore fixture sources, start local servers, and require exclusive access to the checkout. Runtime options use `triumph.reload.*`. Compare observed HTTP output, not just an engine success message.

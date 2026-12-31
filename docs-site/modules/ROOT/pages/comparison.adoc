@@ -83,7 +83,7 @@ All 21 Triumph rows are from the CPU-gated `9be9466` run (`2026-12-23`, Grails `
 
 == Reproduce and Audit
 
-Run a Triumph-only single-iteration slice first from the repository root (on Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`); see the {repo-url}/verification/README.md[verification guide] for runner controls:
+Run a Triumph-only single-iteration slice first from the repository root (in Windows Command Prompt, use `.\gradlew.bat` in place of `./gradlew`); see the {repo-url}/verification/README.md[verification guide] for runner controls:
 
 [source,bash]
 ----
