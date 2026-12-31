@@ -11,12 +11,12 @@ These development applications exercise Triumph Reload's public behavior. They a
 | `devtools-baseline` | Spring Boot DevTools comparison fixture | `:verification-runner:proveReloads` |
 | `tcp-failover-proxy` | JDK-only external TCP proxy characterization | `:samples:tcp-failover-proxy:test` and proof suite |
 
-```powershell
-.\gradlew.bat :samples:spring-sample:bootRun
-.\gradlew.bat :samples:grails-sample:bootRun
-.\gradlew.bat :samples:grails-scale:bootRun
+```bash
+./gradlew :samples:spring-sample:bootRun
+./gradlew :samples:grails-sample:bootRun
+./gradlew :samples:grails-scale:bootRun
 ```
 
-Run one application at a time unless you've assigned distinct ports. Use `./gradlew` on POSIX and add `-Ptriumph.reload.jbr-version=25` where the launch supports the JBR override. The fixtures attach the agent and framework adapters through project dependencies rather than applying a plugin from the same build.
+Run one application at a time unless you've assigned distinct ports. On Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`. Add `-Ptriumph.reload.jbr-version=25` where the launch supports the JBR override. The fixtures attach the agent and framework adapters through project dependencies rather than applying a plugin from the same build.
 
 See [verification](../verification/README.md) before running proof suites: they edit and restore fixture sources, start local servers, and require exclusive access to the checkout. Runtime options use `triumph.reload.*`. Compare observed HTTP output, not just an engine success message.

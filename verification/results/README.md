@@ -47,8 +47,8 @@ Covers all 21 edit scenarios across Triumph Reload, Grails native reload, enhanc
 
 Before committing any new measurement report or CSV, sanitize local paths and machine details, add the files to this manifest, and run the privacy check:
 
-```powershell
-.\gradlew.bat :verification-runner:run --args="privacy"
+```bash
+./gradlew :verification-runner:run --args="privacy"
 ```
 
 See [verification/README.md](../README.md) for runner controls and methodology.

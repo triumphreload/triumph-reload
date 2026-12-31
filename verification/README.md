@@ -1,6 +1,6 @@
 # Verification
 
-Run commands from the repository root. On POSIX systems, replace `.\gradlew.bat` with `./gradlew`. Unit tests and build checks are separate from the opt-in reload proof suites.
+Run commands from the repository root. On Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`. Unit tests and build checks are separate from the opt-in reload proof suites.
 
 ## Prerequisites
 
@@ -12,11 +12,11 @@ The proof harness starts local HTTP servers, compiles fixture applications, edit
 
 | Command | Scope |
 | --- | --- |
-| `.\gradlew.bat :verification-runner:test` | Runner, privacy, ownership, cleanup, and measurement regression tests |
-| `.\gradlew.bat :verification-runner:realGradleTest "-Ptriumph.realGradleTests=true"` | Opt-in comparison-harness integration: real Gradle daemon reuse and owned cleanup |
-| `.\gradlew.bat :verification-runner:proveReloads` | Surgical Spring/Grails HTTP reload proofs, enhanced policies and denials, JVMTI controls, engine checks, benchmark, and proxy characterization |
-| `.\gradlew.bat :verification-runner:proveScaleReloads` | Grails 9.0.0-M1+ 50-domain fixture: controller, service, domain, GSP, TagLib, interceptor, i18n, and URL mappings |
-| `.\gradlew.bat :verification-runner:proveScaleComparison` | Triumph, native Grails, enhanced JDWP HotSwap, and DevTools against the same fixture edits |
+| `./gradlew :verification-runner:test` | Runner, privacy, ownership, cleanup, and measurement regression tests |
+| `./gradlew :verification-runner:realGradleTest "-Ptriumph.realGradleTests=true"` | Opt-in comparison-harness integration: real Gradle daemon reuse and owned cleanup |
+| `./gradlew :verification-runner:proveReloads` | Surgical Spring/Grails HTTP reload proofs, enhanced policies and denials, JVMTI controls, engine checks, benchmark, and proxy characterization |
+| `./gradlew :verification-runner:proveScaleReloads` | Grails 9.0.0-M1+ 50-domain fixture: controller, service, domain, GSP, TagLib, interceptor, i18n, and URL mappings |
+| `./gradlew :verification-runner:proveScaleComparison` | Triumph, native Grails, enhanced JDWP HotSwap, and DevTools against the same fixture edits |
 
 Root aliases `proveReloads`, `proveScaleReloads`, and `proveScaleComparison` invoke these same tasks. None is part of ordinary `test`, `check`, or `build`. The comparison also needs the JDK's `jdk.jdi` module. Its defaults are five modes, 21 edits, five measured iterations, and one warmup per cell. Do not start that default. It takes hours and is forbidden until a Triumph-only slice is clean. Select modes and edits with `-Ptriumph.comparisonModes` and `-Ptriumph.comparisonChanges`. Use the [fixture guide](../samples/grails-scale/README.md) for selectors.
 
@@ -24,8 +24,8 @@ Root aliases `proveReloads`, `proveScaleReloads`, and `proveScaleComparison` inv
 
 Run Triumph alone first, one iteration, no warmup, and only the edits under decision:
 
-```powershell
-.\gradlew.bat :verification-runner:proveScaleComparison "-Ptriumph.comparisonModes=TRIUMPH" "-Ptriumph.comparisonIterations=1" "-Ptriumph.comparisonWarmups=0" "-Ptriumph.comparisonChanges=controller-body,controller-signature"
+```bash
+./gradlew :verification-runner:proveScaleComparison "-Ptriumph.comparisonModes=TRIUMPH" "-Ptriumph.comparisonIterations=1" "-Ptriumph.comparisonWarmups=0" "-Ptriumph.comparisonChanges=controller-body,controller-signature"
 ```
 
 Read the log after each change and stop if any of these happen:
@@ -42,11 +42,11 @@ Framework proofs require changed HTTP behavior and the expected engine route. In
 
 ## Portable Engine Runner
 
-```powershell
-.\gradlew.bat :verification-runner:run --args="discovery"
-.\gradlew.bat :verification-runner:run --args="stock"
-.\gradlew.bat :verification-runner:run --args="run"
-.\gradlew.bat :verification-runner:run --args="privacy"
+```bash
+./gradlew :verification-runner:run --args="discovery"
+./gradlew :verification-runner:run --args="stock"
+./gradlew :verification-runner:run --args="run"
+./gradlew :verification-runner:run --args="privacy"
 ```
 
 `discovery` inspects available JBR installations. `stock` is a negative structural-redefinition control, not a supported application runtime. `run` exercises the real engine, enhanced JBR evolution, and publication privacy without replacing the framework HTTP suites. The runner can select a JBR executable with `--jbr`, `TRIUMPH_JBR_JAVA`, or `JBR_JAVA`. A manually installed runtime must be JBR 21 or 25 and accept `-XX:+AllowEnhancedClassRedefinition`.

@@ -30,10 +30,10 @@ Whenever rebuilding, rechecking, or preparing a release on a maintained line (`1
 
 Do not start a full `proveScaleComparison`. The default is five modes, 21 edits, five measured iterations, and one warmup. That is hours. It is forbidden until a Triumph-only slice is clean.
 
-Run Triumph alone first, one iteration, no warmup, and only the edits you are deciding:
+Run Triumph alone first, one iteration, no warmup, and only the edits you are deciding (on Windows PowerShell or Command Prompt, use `.\gradlew.bat` in place of `./gradlew`):
 
-```powershell
-.\gradlew.bat :verification-runner:proveScaleComparison "-Ptriumph.comparisonModes=TRIUMPH" "-Ptriumph.comparisonIterations=1" "-Ptriumph.comparisonWarmups=0" "-Ptriumph.comparisonChanges=controller-body,controller-signature"
+```bash
+./gradlew :verification-runner:proveScaleComparison "-Ptriumph.comparisonModes=TRIUMPH" "-Ptriumph.comparisonIterations=1" "-Ptriumph.comparisonWarmups=0" "-Ptriumph.comparisonChanges=controller-body,controller-signature"
 ```
 
 Read the log after each change. Stop the process if any of these happen:
