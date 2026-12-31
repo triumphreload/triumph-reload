@@ -4,16 +4,16 @@ A 50-domain Grails 8.0.0 application used for Triumph Reload testing. It is a sc
 
 ## Run
 
-From the repository root, on enhanced JBR 21 (or supported JBR 25):
+From the repository root, on enhanced JBR 21 (or supported JBR 25; on Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`):
 
-```powershell
-./gradlew.bat :samples:grails-scale:bootRun
+```bash
+./gradlew :samples:grails-scale:bootRun
 ```
 
 Alternatively:
 
-```powershell
-./gradlew.bat :samples:grails-scale:runGrailsScale
+```bash
+./gradlew :samples:grails-scale:runGrailsScale
 ```
 
 The app listens on [http://localhost:8099/](http://localhost:8099/). `GET /` lists all 50 resources with counts. `GET /probe` is the machine-parseable status line.
@@ -27,7 +27,7 @@ The app listens on [http://localhost:8099/](http://localhost:8099/). `GET /` lis
 - `grails-app/i18n/messages.properties` and `UrlMappings`
 - Domain and command constraints, `application.yml`, and `BootStrap.init`
 
-Regenerate committed domain/service/controller/view sources with `py -3 samples/grails-scale/generate-artefacts.py` or `./gradlew.bat :samples:grails-scale:generateScaleArtefacts`. The app works without running the generator. Triumph is attached through project dependencies on the engine and Grails adapter, not through same-build plugin application.
+Regenerate committed domain/service/controller/view sources with `python3 samples/grails-scale/generate-artefacts.py` or `./gradlew :samples:grails-scale:generateScaleArtefacts`. The app works without running the generator. Triumph is attached through project dependencies on the engine and Grails adapter, not through same-build plugin application.
 
 ## How to read the comparison
 
@@ -43,9 +43,9 @@ All four modes ran on JBR 21 with `-XX:+AllowEnhancedClassRedefinition`. HotSwap
 
 Triumph disables Grails' native development compiler/plugin watcher by default, but development mode and GSP recompile-on-refresh remain enabled. Plugin watched-resource notifications run after Triumph publication; files outside Triumph's watched roots are still lost when that watcher is disabled. The comparison runtime-verifies the watcher as disabled for `TRIUMPH`, `HOTSWAP`, and `DEVTOOLS`, and enabled for `GRAILS_NATIVE` and `DEVTOOLS_BOOTRUN`.
 
-```powershell
-.\gradlew.bat proveScaleReloads
-.\gradlew.bat proveScaleComparison
+```bash
+./gradlew proveScaleReloads
+./gradlew proveScaleComparison
 ```
 
 The task default is `TRIUMPH,GRAILS_NATIVE,HOTSWAP,DEVTOOLS,DEVTOOLS_BOOTRUN` with five measured iterations and one warmup per cell. Do not start that default. Run Triumph alone first, one iteration, no warmup, and only the edits under decision. Stop if the log shows a full-application compile such as `compiled 159 of 159`, a body or resource edit over 30 seconds, or applied HTTP that is still stale. Fix Triumph before the other modes. Proof runs share an exclusive checkout lock. The stop rule is in [verification/README.md](../../verification/README.md).

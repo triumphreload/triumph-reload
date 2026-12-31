@@ -111,8 +111,8 @@ The existing `com.gradleup.nmcp.settings` plugin is version `1.6.2`. Its setting
 applies Nmcp to projects and aggregates their existing Maven publications, including the Gradle
 plugin marker. The documented snapshot task reuses the same `centralPortal` credentials:
 
-```powershell
-.\gradlew.bat publishAggregationToCentralSnapshots
+```bash
+./gradlew publishAggregationToCentralSnapshots
 ```
 
 This uploads artifacts; run it only when authorized, or use the manual snapshot workflow.
@@ -150,12 +150,12 @@ or `1.0.1-SNAPSHOT` on `1.0.x`). Release consumers use the release verification 
 
 1. On the target release branch (`2.0.x` or `1.0.x`), set the shared release version in the root `gradle.properties` (`version=<version>`); otherwise keep the branch `-SNAPSHOT` version. Do not override only a subproject version: consumer tests also read that file.
 2. Finalize the `CHANGELOG.md` entry and verify the documented compatibility limits.
-3. Run the following commands from the repository root. They only build or write local files.
+3. Run the following commands from the repository root (on Windows PowerShell or Command Prompt, replace `./gradlew` with `.\gradlew.bat`). They only build or write local files.
 
-```powershell
-.\gradlew.bat publishAllPublicationsToTestLocalRepository # root-wide: publication config
-.\gradlew.bat build # root-wide: release verification
-.\gradlew.bat nmcpZipAggregation
+```bash
+./gradlew publishAllPublicationsToTestLocalRepository # root-wide: publication config
+./gradlew build # root-wide: release verification
+./gradlew nmcpZipAggregation
 ```
 
 Inspect `build/tmp/test-maven-repo`, each published module's `build/libs` directory, and
@@ -167,8 +167,8 @@ Check developers, descriptions, SCM, and Apache-2.0 license metadata in the POMs
 
 These commands upload artifacts. Do not run them during release-readiness verification.
 
-```powershell
-.\gradlew.bat publishAggregationToCentralPortal
+```bash
+./gradlew publishAggregationToCentralPortal
 ```
 
 Nmcp stages the existing Maven publications through the Central Portal publisher API. The deployment
@@ -176,8 +176,8 @@ uses `USER_MANAGED`: wait for validation, review it in the Central Portal, then 
 there. Wait until all implementation coordinates resolve from Maven Central before publishing the
 plugin, because the plugin depends on those libraries.
 
-```powershell
-.\gradlew.bat :triumph-reload-gradle:publishPlugins
+```bash
+./gradlew :triumph-reload-gradle:publishPlugins
 ```
 
 The Plugin Publish plugin reuses `pluginMaven` and `triumphReloadPluginMarkerMaven`; there is no
@@ -195,9 +195,9 @@ are not supported. The plugin selects the framework adapter; do not add it manua
 First check from the release revision that Maven Central serves all eight modules and every dependency of the plugin. No
 single application covers that, because each one resolves only its own adapter:
 
-```powershell
-.\gradlew.bat :triumph-reload-gradle:generatePomFileForPluginMavenPublication
-.\.github\scripts\check-central.ps1 -Version <version> -PluginPom triumph-reload-gradle\build\publications\pluginMaven\pom-default.xml
+```bash
+./gradlew :triumph-reload-gradle:generatePomFileForPluginMavenPublication
+pwsh -File .github/scripts/check-central.ps1 -Version <version> -PluginPom triumph-reload-gradle/build/publications/pluginMaven/pom-default.xml
 ```
 
 Then run these commands in both applications:

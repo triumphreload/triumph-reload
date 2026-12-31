@@ -1,6 +1,8 @@
 = Triumph Reload
 
-Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 & 4.2** applications on JetBrains Runtime (JBR) 21 or 25 (`1.0.x` for Grails 8 / Boot 4.1; `2.0.x` for Grails 9 / Boot 4.2). JBR is JetBrains' free, open-source (GPLv2+CE) OpenJDK distribution bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA license required and strictly for local development `bootRun` (never for production workloads). Triumph Reload pairs JBR's class redefinition with incremental compilation (using an automatic isolated Groovy compiler worker), fail-closed Spring/Grails safety proofs, same-PID context replacement for structural changes, and automatic live reloads, CSS hot-swaps, and compile-error overlays in local browser tabs.
+Fast development-time code reloading for **Grails 8 & 9** and **Spring Boot 4.1 & 4.2** applications on JetBrains Runtime (JBR) 21 or 25 (`1.0.x` for Grails 8 / Boot 4.1; `2.0.x` for Grails 9 / Boot 4.2). It is strictly for local development `bootRun`, never for production workloads.
+
+JetBrains Runtime is JetBrains' free, open-source (GPLv2+CE) OpenJDK 21/25 build bundling DCEVM (`-XX:+AllowEnhancedClassRedefinition`), usable standalone with no IntelliJ IDEA license required. Triumph Reload builds on JBR's class redefinition with an automatic isolated Groovy compiler worker, fail-closed Spring and Grails safety policies, same-PID context rebuilds for structural changes, and loopback browser live reload, CSS hot-swap, and compile-error overlays.
 
 [NOTE]
 ====
@@ -22,7 +24,7 @@ Visible times from source write to matching HTTP 200 response on a 50-domain, 15
 |Structural & config edits (11 edits) |4.02 to 5.97 s (same PID) |Timeout (0/11) |6.49 to 8.07 s
 |===
 
-Triumph Reload applies all **21 of 21** scenarios in the same PID, beating Spring Boot DevTools on **20 of 21** (including all 11 structural/config edits by 1.21 to 3.21 s) and beating JBR enhanced JDWP HotSwap on `controller-body`, all 3 GSP views, and all 11 structural edits where HotSwap times out. Read the xref:comparison.adoc[full per-version comparison (Grails 9 and Grails 8), CPU-gated methodology, and limits].
+Triumph Reload applies all **21 of 21** scenarios in the same PID, beating Spring Boot DevTools on **20 of 21** (including all 11 structural/config edits by 1.21 to 3.21 s; `58.9 s` vs `121.9 s`, times added up). Where enhanced JDWP HotSwap can apply an edit (10 of 21), HotSwap was sooner on 6 by 33 to 246 ms and Triumph was sooner on 4 (`controller-body` and all 3 GSP views) by 52 to 166 ms, while HotSwap timed out on all 11 structural edits. Read the xref:comparison.adoc[full per-version comparison (Grails 8 and Grails 9), CPU-gated methodology, and limits].
 
 == Open Source & Commercial Support
 
